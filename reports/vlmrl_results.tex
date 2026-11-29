@@ -64,9 +64,10 @@
 \item \textbf{An untrained reasoning model, told where the object is, transfers as well as our best clone.} With short
   reasoning, the text history and the task's object relative to the hand each turn (part of Metaworld's observation),
   the base Qwen3.5-9B scores 0.18 on ML10's held-out tasks zero-shot (clones 0.02; the goal-given clone 0.22), including
-  lever-pull and sweep-into, which no clone solves. \textbf{RL from it raises the held-out tasks}: ML10 0.12 $\to$ 0.23
-  over 30 steps (0.26 with the goal offset; door-close 0.52 $\to$ 0.96), ML45 0.15 $\to$ 0.19--0.24, the first held-out
-  gain from training in this project (Section~\ref{sec:whatnext}).
+  lever-pull and sweep-into, which no clone solves. \textbf{RL from it raises ML10's held-out tasks}: 0.12 $\to$ 0.26 over
+  60 steps with the object's position only, 0.11 $\to$ 0.33 with the goal offset at the start (sweep-into 0.47, door-close
+  1.00), the first held-out gain from training in this project. On ML45 held-out rose to 0.24 at step 20 and fell back
+  to 0.11 by step 60 (Section~\ref{sec:whatnext}).
 \item \textbf{RL alone learns one or two ML10 tasks} (drawer-close, some reach; 0.08--0.14 on the training tasks), also
   with twice the groups per step: cloning is needed for motor skills (Section~\ref{sec:rlonly}).
 \item \textbf{RL from a good clone needs a low learning rate and refines rather than generalizes.} At lr 1e-5 it erodes
@@ -809,16 +810,22 @@ text history and the object's position, on ML10 (with and without the goal offse
 0.09 / 0.11, and on ML45 \textbf{0.20 on the 45 training tasks and 0.15 on the held-out ones} (door-lock 0.44,
 door-unlock 0.35), above our best ML45 clone (0.12) without any training.
 
-\textbf{RL from this base raises the held-out tasks with the training tasks.} For the first time in this project, RL on
-the training tasks improves the held-out ones (Fig.~\ref{fig:rlobj}): on ML10, held-out success goes 0.12 $\to$ 0.23 over
-30 RL steps with the object's position only (no goal: nothing beyond the benchmark's observation), and 0.11 $\to$ 0.26
-with the goal offset at the start, while the training tasks go 0.05 $\to$ 0.10 and 0.09 $\to$ 0.17. On ML45 the training
-tasks go 0.20 $\to$ 0.28 and the held-out tasks 0.15 $\to$ 0.19--0.24. The ML10 gain is concentrated: door-close rises
-from 0.52 to 0.96 (0.43 $\to$ 1.00 with the goal), lever-pull reaches 0.06--0.17, and drawer-open, shelf-place and
-sweep-into stay near 0. With 100 episodes per set, differences below about 0.08 are noise. The clones' RL went the
-other way: it sharpened what was cloned and left held-out tasks at 0.02. Here the policy starts from the base model's
-general reasoning and RL refines that procedure (find the object, move to it, act on it), which carries over. The runs
-continue to step 60.
+\textbf{RL from this base raises the held-out tasks with the training tasks, on ML10.} For the first time in this
+project, RL on the training tasks improves the held-out ones (Fig.~\ref{fig:rlobj}). On ML10 with the object's position
+only (nothing beyond the benchmark's observation), held-out success goes 0.12 $\to$ 0.23 by step 30 and 0.26 at step 60
+(0.24 pooled over steps 30--60), while the training tasks go 0.05 $\to$ 0.15; the gain is door-close (0.52 $\to$ 1.00)
+and lever-pull (0.17). With the goal offset at the start, held-out goes 0.11 $\to$ 0.26 (step 30) $\to$ 0.33 (step 60;
+0.34 at step 50) and spreads across tasks: door-close 1.00, sweep-into 0.47, lever-pull 0.06--0.17, and the first
+drawer-open and shelf-place successes; training tasks 0.09 $\to$ 0.20. The clones' RL went the other way: it sharpened
+what was cloned and left held-out tasks at 0.02. Here the policy starts from the base model's general reasoning and RL
+refines that procedure (find the object, move to it, act on it), which carries over.
+
+\textbf{On ML45 the held-out gain did not hold.} Training tasks 0.20 $\to$ 0.26--0.30, held-out 0.15 $\to$ 0.24 at step 20,
+then back down to 0.11 at step 60 (door-lock 0.44 $\to$ 0.11, door-unlock 0.35 $\to$ 0.45). With 45 tasks and 8 groups
+per step each task is trained every few steps, and the policy drifts toward the training tasks' motions, as the 4B's
+short-lived door-close did. Running: the same with a KL penalty to the base model (\code{kl\_coef=0.05}; cheap with LoRA,
+the base is the model with adapters off) and with the goal offset at the start; both ML10 runs continue to step 120.
+With 100 episodes per set, differences below about 0.08 are noise.
 
 \begin{figure}[h]
 \centering\includegraphics[width=\linewidth]{figures/rlobj.pdf}
