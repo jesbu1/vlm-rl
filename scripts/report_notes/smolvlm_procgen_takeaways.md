@@ -1336,6 +1336,7 @@
       BC30 seed 6 step 25: 40.1% (train 11x11 43.8, held-out 11x11 39.1, 15x15 37.5; rollouts 62%). KL seed 6 at step 25: 37.5.
       BC30 seed 6 step 30: 37.5% (train 11x11 42.2, held-out 11x11 35.9, 15x15 34.4; rollouts 57%).
       BC30 seed 6 step 35: 40.1% (train 11x11 40.6, held-out 11x11 39.1, 15x15 40.6; rollouts 54%).
+      BC30 seed 6 step 40 (final): 38.5% (train 11x11 43.8, held-out 11x11 39.1, 15x15 32.8; rollouts 55%). Steps 30-40 mean: 38.7.
       BC30 seed 5 clone (step 0): 15.6% (train 11x11 17.2, held-out 11x11 12.5, 15x15 17.2).
       BC30 seed 5 step 5: 17.2% (train 11x11 20.3, held-out 11x11 12.5, 15x15 18.8; rollouts 37%).
       BC30 seed 5 step 10: 21.4% (train 11x11 26.6, held-out 11x11 17.2, 15x15 20.3; rollouts 42%). KL seed 5 at step 10: 17.7.
