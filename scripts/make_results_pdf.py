@@ -95,6 +95,7 @@ RUNS = {
     # RL from the base 9B with short reasoning, text history and the object's position (camera frame, scene notes)
     "ro9_ml10": (MW, "group:metaworld-rlobj-q35-9b-ml10"), "rog9_ml10": (MW, "group:metaworld-rlobjgoal-q35-9b-ml10"),
     "ro9_ml45": (MW, "group:metaworld-rlobj-q35-9b-ml45"),
+    "rog9_ml45": (MW, "group:metaworld-rlobjgoal-q35-9b-ml45"),
     # RL from good clones: lower lr / only above-average rollouts (adv_min=0); baselines p5_seeds10, m5_bc200 (lr 1e-5)
     "rl_push_lr": (MW, "group:metaworld-rlfix-push450-lr2e-6"), "rl_push_pos": (MW, "group:metaworld-rlfix-push450-posadv"),
     "rl_ml10_lr": (MW, "group:metaworld-rlfix-ml10-lr2e-6"), "rl_ml10_pos": (MW, "group:metaworld-rlfix-ml10-posadv"),
@@ -794,7 +795,7 @@ def fig_rlobj(D):
     training and held-out tasks against the clones' held-out level."""
     import matplotlib.pyplot as plt
     runs = [("ro9_ml10", "ML10, object position", "ML10"), ("rog9_ml10", "ML10, object + goal at the start", "ML10"),
-            ("ro9_ml45", "ML45, object position", "ML45")]
+            ("ro9_ml45", "ML45, object position", "ML45"), ("rog9_ml45", "ML45, object + goal at the start", "ML45")]
     runs = [(i, k, n, b) for i, (k, n, b) in enumerate(runs) if k in D and series(D[k], "eval/heldout_tasks/success")[0]]
     if not runs:
         return

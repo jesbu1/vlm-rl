@@ -73,6 +73,7 @@ METAWORLD_PUSH = [("gain 0.5: Qwen3.5-4B, BC (30 steps) then RL", "metaworld-g05
                   ("gain 1.0: Qwen3.5-4B, BC then RL, pref_mw_obj", "metaworld-bc3-q35-push", None)]
 METAWORLD_ML45 = [("goal offset in text + text history: BC 400 then RL", "metaworld-goalhist-q35-ml45", None),
                   ("9B RL from base: short reasoning, history, object position", "metaworld-rlobj-q35-9b-ml45", None),
+                  ("9B RL from base: same + goal offset at the start", "metaworld-rlobjgoal-q35-9b-ml45", None),
                   ("clone on 10 random training tasks (eval on the 5 held-out)", "metaworld-ntasks-ml45-rand10", None),
                   ("clone on 20 random training tasks", "metaworld-ntasks-ml45-rand20", None),
                   ("clone on 10 look-alike training tasks", "metaworld-ntasks-ml45-near10", None),
