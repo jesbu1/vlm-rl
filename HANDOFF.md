@@ -36,7 +36,8 @@ code.
   tasks with the training tasks**, the first held-out gain from training in this project: over 30 RL steps ML10
   held-out 0.12 → 0.23 (object only) / 0.11 → 0.26 (plus the goal offset at the start; door-close 0.52 → 0.96–1.00),
   ML45 held-out 0.15 → 0.19–0.24 with training 0.20 → 0.28 (`metaworld-rlobj-q35-9b-ml10`, `-ml45`,
-  `metaworld-rlobjgoal-q35-9b-ml10`, running to step 60). The ML10 gain is mostly door-close. Probe results:
+  `metaworld-rlobjgoal-q35-9b-ml10`, plus `metaworld-rlobjgoal-q35-9b-ml45` and `metaworld-rlobjkl-q35-9b-ml45` (KL 0.05
+  to the base); all running toward convergence, capped at 300 steps). The ML10 gain is mostly door-close. Probe results:
   `reports/data/probes.json`, table in the PDF. **This is the route to push next** (more steps, ML45, larger base).
 - **More tasks do not fix it.** Clones on 10 random ML45 training tasks transfer as much as on all 45 (0.11 vs 0.12 on
   ML45's held-out tasks); 20 random tasks give 0.04, and 10 tasks hand-picked as motion look-alikes 0.01.
