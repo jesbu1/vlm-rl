@@ -15,7 +15,8 @@ code.
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
   read the instruction: with another task's instruction their training-task success falls by half or more. They fail
   held-out tasks because those need motions no training task demonstrated (ML10 never shows pulling a drawer open).
-- **Best lead: state the goal once and keep the text history.** The first turn gives the goal relative to the hand in
+  Cloning replays motions task by task; the held-out gains came from RL with reasoning from the base model (below).
+- **Earlier lead (cloning): state the goal once and keep the text history.** The first turn gives the goal relative to the hand in
   text, and every earlier turn's text stays in context (only the latest image). On ML10 this raised the held-out tasks
   from 0.02 to **0.22** (door-close 0.84, sweep-into 0.18) and the training tasks from 0.61 to 0.70. The policy
   dead-reckons: it replies with the remaining offset each turn, and "move the hand to the goal" carries over to
@@ -31,9 +32,12 @@ code.
   Qwen3.5-9B with a short reason before each move, camera-aligned axes (`env_kwargs.action_frame=camera`), the scene's
   conventions stated (`scene_notes`), the text history and the task's object relative to the hand each turn
   (`object_text`; Metaworld's observation has it, the ML benchmarks hide only the goal) scores **0.18 on ML10's held-out
-  tasks** (clones 0.02), including lever-pull and sweep-into, which no clone solves. RL from it on the training tasks
-  is running (`metaworld-rlobj-q35-9b-ml10`, `-ml45`, `metaworld-rlobjgoal-q35-9b-ml10`): does held-out rise with the
-  training tasks (PEAR) or specialize away (our clones)? Probe results: `reports/data/probes.json`, table in the PDF.
+  tasks** (clones 0.02), including lever-pull and sweep-into, which no clone solves. **RL from it raises the held-out
+  tasks with the training tasks**, the first held-out gain from training in this project: over 30 RL steps ML10
+  held-out 0.12 → 0.23 (object only) / 0.11 → 0.26 (plus the goal offset at the start; door-close 0.52 → 0.96–1.00),
+  ML45 held-out 0.15 → 0.19–0.24 with training 0.20 → 0.28 (`metaworld-rlobj-q35-9b-ml10`, `-ml45`,
+  `metaworld-rlobjgoal-q35-9b-ml10`, running to step 60). The ML10 gain is mostly door-close. Probe results:
+  `reports/data/probes.json`, table in the PDF. **This is the route to push next** (more steps, ML45, larger base).
 - **More tasks do not fix it.** Clones on 10 random ML45 training tasks transfer as much as on all 45 (0.11 vs 0.12 on
   ML45's held-out tasks); 20 random tasks give 0.04, and 10 tasks hand-picked as motion look-alikes 0.01.
 - **Other lead:** **reasoning learned by RL.** RL from the *base* model (no cloning), with one or two
@@ -238,11 +242,13 @@ Numbers to reproduce on your machines (Qwen3.5-4B, LoRA on the MLPs):
 
 1. **Read "What would improve held-out tasks?" in the PDF first.** Diagnosis: imitation learns to replay, task by task
    (motions and perception), as π₀.₅ does in PEAR's LIBERO-Pro comparison (0.75% on unseen tasks vs PEAR's 57.4%).
-   The route with evidence of zero-shot task transfer is PEAR's: RL only, from a base model that can reason, with long
-   reasoning. Running at handoff: Qwen3.5-9B RL-only reasoning on ML10 (`metaworld-rlreason-q35-9b-ml10`), zero-shot
-   thinking probes of Qwen3.5-9B / 27B / 35B-A3B (`vlmrl-probe-think-*-ml10`, results in each job's S3 prefix as
-   `metrics.json`), and clones on 10 / 20 random and 10 look-alike ML45 training tasks (`metaworld-ntasks-ml45-*`:
-   does transfer follow the number of tasks or their coverage of the held-out motions?).
+   The route that transfers is PEAR's: RL only, from a base model that can reason. At our scale it needed, all generic:
+   camera-aligned axes (`action_frame=camera`), the scene's conventions stated (`scene_notes`), the text history
+   (`max_frames=null max_images=1`) and the task's object relative to the hand (`object_text`), with a short reason
+   before each move (`compact_rel_reason`, 256 tokens). Push it: run the `metaworld-rlobj-q35-9b-*` settings longer
+   (they were at step 30 of 60 at handoff), with 16 groups per step, on ML45 (the end goal), and from a larger base
+   (Qwen3.5-35B-A3B was the best zero-shot short reasoner but does not fit a 48 GB trainer GPU; use 80 GB GPUs or
+   quantized LoRA). Long native thinking finishes too rarely and costs too much per RL step at this scale.
 2. **Make the RL-reasoning transfer stick.** It appeared (door-close 0.52 at step 30) and vanished by step 40 as RL
    specialized the motion to the training tasks. It is cheap to rerun: no cloning, ~30–60 RL steps on ML10 (~4–8 h;
    `compact_rel_reason`, `lr=1e-5`, `temperature=1.0`, evals every 5 steps with the larger eval sets). Try a lower lr, a

@@ -64,7 +64,9 @@
 \item \textbf{An untrained reasoning model, told where the object is, transfers as well as our best clone.} With short
   reasoning, the text history and the task's object relative to the hand each turn (part of Metaworld's observation),
   the base Qwen3.5-9B scores 0.18 on ML10's held-out tasks zero-shot (clones 0.02; the goal-given clone 0.22), including
-  lever-pull and sweep-into, which no clone solves. RL from it is running (Section~\ref{sec:whatnext}).
+  lever-pull and sweep-into, which no clone solves. \textbf{RL from it raises the held-out tasks}: ML10 0.12 $\to$ 0.23
+  over 30 steps (0.26 with the goal offset; door-close 0.52 $\to$ 0.96), ML45 0.15 $\to$ 0.19--0.24, the first held-out
+  gain from training in this project (Section~\ref{sec:whatnext}).
 \item \textbf{RL alone learns one or two ML10 tasks} (drawer-close, some reach; 0.08--0.14 on the training tasks), also
   with twice the groups per step: cloning is needed for motor skills (Section~\ref{sec:rlonly}).
 \item \textbf{RL from a good clone needs a low learning rate and refines rather than generalizes.} At lr 1e-5 it erodes
@@ -806,6 +808,24 @@ text history and the object's position, on ML10 (with and without the goal offse
 (the untrained model, 100 episodes per set) confirm the probes: ML10 0.05 / 0.12 (door-close 0.52), with the goal offset
 0.09 / 0.11, and on ML45 \textbf{0.20 on the 45 training tasks and 0.15 on the held-out ones} (door-lock 0.44,
 door-unlock 0.35), above our best ML45 clone (0.12) without any training.
+
+\textbf{RL from this base raises the held-out tasks with the training tasks.} For the first time in this project, RL on
+the training tasks improves the held-out ones (Fig.~\ref{fig:rlobj}): on ML10, held-out success goes 0.12 $\to$ 0.23 over
+30 RL steps with the object's position only (no goal: nothing beyond the benchmark's observation), and 0.11 $\to$ 0.26
+with the goal offset at the start, while the training tasks go 0.05 $\to$ 0.10 and 0.09 $\to$ 0.17. On ML45 the training
+tasks go 0.20 $\to$ 0.28 and the held-out tasks 0.15 $\to$ 0.19--0.24. The ML10 gain is concentrated: door-close rises
+from 0.52 to 0.96 (0.43 $\to$ 1.00 with the goal), lever-pull reaches 0.06--0.17, and drawer-open, shelf-place and
+sweep-into stay near 0. With 100 episodes per set, differences below about 0.08 are noise. The clones' RL went the
+other way: it sharpened what was cloned and left held-out tasks at 0.02. Here the policy starts from the base model's
+general reasoning and RL refines that procedure (find the object, move to it, act on it), which carries over. The runs
+continue to step 60.
+
+\begin{figure}[h]
+\centering\includegraphics[width=\linewidth]{figures/rlobj.pdf}
+\caption{RL from the untrained Qwen3.5-9B with short reasoning, camera-aligned axes, scene notes, the text history and
+the task's object relative to the hand (100 episodes per eval). Dashed: the clones' held-out level.}
+\label{fig:rlobj}
+\end{figure}
 
 \begin{table}[h]
 \centering\small

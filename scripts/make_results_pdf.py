@@ -789,6 +789,45 @@ def fig_ntasks(D):
     save(fig, "ntasks.pdf")
 
 
+def fig_rlobj(D):
+    """RL from the base 9B (short reasoning, camera axes, scene notes, text history, the object's position): eval on the
+    training and held-out tasks against the clones' held-out level."""
+    import matplotlib.pyplot as plt
+    runs = [("ro9_ml10", "ML10, object position", "ML10"), ("rog9_ml10", "ML10, object + goal at the start", "ML10"),
+            ("ro9_ml45", "ML45, object position", "ML45")]
+    runs = [(i, k, n, b) for i, (k, n, b) in enumerate(runs) if k in D and series(D[k], "eval/heldout_tasks/success")[0]]
+    if not runs:
+        return
+    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.4))
+    panels = [(axes[0], "eval/train_tasks/success", "Training tasks", None),
+              (axes[1], "eval/heldout_tasks/success", "Held-out tasks", None),
+              (axes[2], "eval/heldout_tasks/task/door-close-v3/success", "ML10 held-out: door-close", "ML10")]
+    for ax, key, title, only in panels:
+        ends = []
+        for i, k, name, bench in runs:
+            if only and bench != only:
+                continue
+            xs, ys = series(D[k], key)
+            if not xs:
+                continue
+            line(ax, xs, ys, C[i], name, marker="o")
+            ends.append((xs[-1], ys[-1], f"{ys[-1]:.2f}", C[i]))
+        ax.set_title(title, fontsize=8.5)
+        ax.set_xlabel("RL step (0 = untrained)")
+        ax.set_ylim(0, 1.0 if "door" in key else 0.45)
+        end_labels(ax, ends, xpad=2)
+    for y, txt in ((0.02, "ML10 clones 0.02"), (0.12, "ML45 best clone 0.12")):
+        axes[1].axhline(y, color=MUTED, lw=0.9, ls=(0, (3, 2)), zorder=0)
+        axes[1].text(0.5, y + 0.008, txt, fontsize=6.2, color=MUTED)
+    axes[2].axhline(0.04, color=MUTED, lw=0.9, ls=(0, (3, 2)), zorder=0)
+    axes[2].text(0.5, 0.06, "clones 0.04", fontsize=6.2, color=MUTED)
+    axes[0].set_ylabel("Eval success (100 episodes)")
+    h, l = axes[0].get_legend_handles_labels()
+    fig.legend(h, l, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.12), fontsize=7)
+    fig.tight_layout(w_pad=2)
+    save(fig, "rlobj.pdf")
+
+
 # ----------------------------------------------------------------------------- tables
 
 def tex_escape(s):
@@ -856,7 +895,7 @@ def build():
     style()
     for fn in (fig_maze_procgen, fig_maze_fixed, fig_reach_models, fig_reach_exploration, fig_push_reward,
                fig_push_clones, fig_push_rl, fig_ml10, fig_rl_fixes, fig_recipe, fig_pertask, fig_reasoning, fig_advmode,
-               fig_goalhist, fig_rlonly, fig_ntasks):
+               fig_goalhist, fig_rlonly, fig_ntasks, fig_rlobj):
         fn(D)
     fig_expert_gain()
     write_tables(D)
@@ -888,7 +927,7 @@ if __name__ == "__main__":
         style()
         for fn in (fig_maze_procgen, fig_maze_fixed, fig_reach_models, fig_reach_exploration, fig_push_reward,
                    fig_push_clones, fig_push_rl, fig_ml10, fig_rl_fixes, fig_recipe, fig_pertask, fig_reasoning, fig_advmode,
-               fig_goalhist, fig_rlonly, fig_ntasks):
+               fig_goalhist, fig_rlonly, fig_ntasks, fig_rlobj):
             fn(D)
         fig_expert_gain()
         write_tables(D)
