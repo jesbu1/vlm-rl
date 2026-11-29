@@ -1328,6 +1328,7 @@
       KL seed 6 step 25: 37.5% (train 11x11 39.1, held-out 11x11 35.9, 15x15 37.5; rollouts 48%).
       KL seed 6 step 30: 39.6% (train 11x11 42.2, held-out 11x11 40.6, 15x15 35.9; rollouts 57%).
       KL seed 6 step 35: 40.6% (train 11x11 42.2, held-out 11x11 40.6, 15x15 39.1; rollouts 52%).
+      KL seed 6 step 40 (final): 40.6% (train 11x11 40.6, held-out 11x11 40.6, 15x15 40.6; rollouts 59%). Steps 30-40 mean: 40.3.
       BC30 seed 6 clone (step 0): 17.7% (train 11x11 14.1, held-out 11x11 21.9, 15x15 17.2).
       BC30 seed 6 step 5: 21.4% (train 11x11 23.4, held-out 11x11 20.3, 15x15 20.3; rollouts 35%).
       BC30 seed 6 step 10: 20.3% (train 11x11 18.8, held-out 11x11 21.9, 15x15 20.3; rollouts 40%). KL seed 6 at step 10: 20.8.
@@ -1337,6 +1338,7 @@
       BC30 seed 6 step 30: 37.5% (train 11x11 42.2, held-out 11x11 35.9, 15x15 34.4; rollouts 57%).
       BC30 seed 6 step 35: 40.1% (train 11x11 40.6, held-out 11x11 39.1, 15x15 40.6; rollouts 54%).
       BC30 seed 6 step 40 (final): 38.5% (train 11x11 43.8, held-out 11x11 39.1, 15x15 32.8; rollouts 55%). Steps 30-40 mean: 38.7.
+    - Seven-seed verdict (steps 30-40 greedy means, seeds 0-6): KL 0.01 to clone 38.2 vs BC30 37.4. Paired difference +0.8, SE 1.1, t=0.7; KL wins 4 of 7 pairs. Unchanged conclusion: KL to the clone does not raise the ~38% plateau; its only benefit is stability (0 of 7 KL seeds slid late vs 4 of 7 BC30 seeds). No further seeds of this pair queued.
       BC30 seed 5 clone (step 0): 15.6% (train 11x11 17.2, held-out 11x11 12.5, 15x15 17.2).
       BC30 seed 5 step 5: 17.2% (train 11x11 20.3, held-out 11x11 12.5, 15x15 18.8; rollouts 37%).
       BC30 seed 5 step 10: 21.4% (train 11x11 26.6, held-out 11x11 17.2, 15x15 20.3; rollouts 42%). KL seed 5 at step 10: 17.7.
