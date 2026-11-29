@@ -136,6 +136,21 @@ def test_simulators_of_one_task_share_a_renderer(renderable):
     env.close()
 
 
+def test_envs_in_one_process_share_renderers(renderable):
+    """The trainer's training env and its training-task eval env render the same task classes with one GL context each;
+    closing one env keeps the other's renderers."""
+    a = M.MetaWorldVecEnv("ML10", image_size=32, render_size=(64, 48))
+    b = M.MetaWorldVecEnv("ML10", image_size=32, render_size=(64, 48))
+    st = _state("ML10", "train", "reach-v3")
+    a.reset([st]); b.reset([st])
+    assert a._renderers["reach-v3"] is b._renderers["reach-v3"]
+    assert M._RENDERERS[("reach-v3", 64, 48)][1] == 2
+    a.close()
+    assert b.reset([st])[0].image.std() > 10                       # still renders
+    b.close()
+    assert ("reach-v3", 64, 48) not in M._RENDERERS
+
+
 def test_corner_view_is_rotated_not_mirrored(renderable):
     """The corner camera is rolled 180 degrees; the frame must be its 180-degree rotation. Checked against the camera's
     own projection: in a correct (unmirrored) view, world +z goes up the image and the camera's world "right" axis

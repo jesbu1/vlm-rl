@@ -176,6 +176,13 @@ class TaskSampler:
         return out
 
 
+# (task class, width, height) -> [renderer, number of MetaWorldVecEnv using it]. Shared by every env in the process: the
+# trainer holds a training env and one env per eval set, and on ML45 per-env renderers were ~95 GL contexts (~12 GB on
+# the trainer's GPU; a 9B run with long text-history sequences ran out of memory). Rendering is sequential, so sharing
+# is safe; the last env to close a renderer frees it.
+_RENDERERS: dict[tuple, list] = {}
+
+
 class MetaWorldVecEnv:
     """Batched Metaworld with exact reset-to-task. One simulator per (split, task) is pooled and reused."""
 
@@ -260,7 +267,11 @@ class MetaWorldVecEnv:
         if r is None:
             import mujoco
             w, h = self.render_size
-            r = self._renderers[name] = mujoco.Renderer(env.model, height=h, width=w)
+            entry = _RENDERERS.get((name, w, h))
+            if entry is None:
+                entry = _RENDERERS[(name, w, h)] = [mujoco.Renderer(env.model, height=h, width=w), 0]
+            entry[1] += 1
+            r = self._renderers[name] = entry[0]
         r._model = env.model   # update_scene() reads the model from here
         r.update_scene(env.data, camera=self.camera)
         return r.render()
@@ -379,8 +390,15 @@ class MetaWorldVecEnv:
     def close(self):
         for e in self._envs + [e for pool in self._pool.values() for e in pool]:
             e.close()
-        for r in self._renderers.values():
-            r.close()
+        w, h = self.render_size
+        for name in self._renderers:
+            entry = _RENDERERS.get((name, w, h))
+            if entry is None:
+                continue
+            entry[1] -= 1
+            if entry[1] <= 0:
+                entry[0].close()
+                del _RENDERERS[(name, w, h)]
         self._envs, self._pool, self._renderers = [], {}, {}
 
 
