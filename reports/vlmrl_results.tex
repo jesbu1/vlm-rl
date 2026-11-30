@@ -827,9 +827,16 @@ button-press-topdown ($\approx$0.3) and none of the seven other training tasks: 
 told (here the object is a distractor puck), nor the grasping tasks (pick-place, basketball, peg-insert-side). Held-out:
 door-close 1.00 and lever-pull $\approx$0.1. So RL from the reasoning base learns the tasks its plan already fits and
 carries them over, but does not discover grasping. \emph{ML10 with the goal offset} (running): training tasks 0.29--0.35
-from step 70, held-out 0.24--0.33. \emph{ML45}: the held-out dip to 0.11 at step 60 was transient; by step 90 the
-object-only run is at 0.31 / 0.23 and with the goal offset at 0.31 / 0.26 (0.28 at step 60; door-lock 0.56, door-unlock
-0.90). A KL penalty to the base (\code{kl\_coef=0.05}) is at 0.22 / 0.20 at step 40, no better so far. With 100 episodes
+from step 70, held-out 0.24--0.33. \emph{ML45, object position only, converged}: training tasks 0.32 and held-out 0.20 (means over steps 90--140;
+range 0.16--0.23), from 0.20 and 0.15 untrained. Eleven of the 44 training tasks are solid at the end (faucets,
+windows, buttons, door-close, drawer-close, handle-press, coffee-button: pressing, turning and sliding to a stop), 28
+stay at 0 (every grasping and push-to-goal task). The held-out gain is small and all on the door look-alikes
+(door-unlock 0.35 $\to$ 0.76, door-lock 0.44 $\to$ 0.26). On both benchmarks RL from the reasoning base learns the tasks
+its plan already fits and never discovers grasping. Cloning is the mirror image: it learns grasping (pick-place 0.73)
+and does not transfer. Running: clones told the object's position (and the goal offset), so the motions they copy are
+relative to the object rather than to each task's scene. Still converging: ML10 with the goal offset (0.33--0.37 /
+0.29--0.31 at steps 120--150), ML45 with the goal offset (held-out 0.28 at step 80, 0.14 at step 110) and ML45 with a
+KL penalty to the base (\code{kl\_coef=0.05}; 0.23 / 0.25 at step 70). With 100 episodes
 per set, differences below about 0.08 are noise.
 
 \begin{figure}[h]

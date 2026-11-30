@@ -97,6 +97,9 @@ RUNS = {
     "ro9_ml45": (MW, "group:metaworld-rlobj-q35-9b-ml45"),
     "rog9_ml45": (MW, "group:metaworld-rlobjgoal-q35-9b-ml45"),
     "rok9_ml45": (MW, "group:metaworld-rlobjkl-q35-9b-ml45"),      # same as ro9_ml45 + KL 0.05 to the base
+    # clones (4B recipe) told the object's position (and the goal offset at the start), text history, camera axes
+    "oc_ml10": (MW, "group:metaworld-objclone-q35-ml10"), "ogc_ml10": (MW, "group:metaworld-objgoalclone-q35-ml10"),
+    "ogc_ml45": (MW, "group:metaworld-objgoalclone-q35-ml45"),
     # RL from good clones: lower lr / only above-average rollouts (adv_min=0); baselines p5_seeds10, m5_bc200 (lr 1e-5)
     "rl_push_lr": (MW, "group:metaworld-rlfix-push450-lr2e-6"), "rl_push_pos": (MW, "group:metaworld-rlfix-push450-posadv"),
     "rl_ml10_lr": (MW, "group:metaworld-rlfix-ml10-lr2e-6"), "rl_ml10_pos": (MW, "group:metaworld-rlfix-ml10-posadv"),
