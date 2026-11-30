@@ -33,9 +33,11 @@ code.
   conventions stated (`scene_notes`), the text history and the task's object relative to the hand each turn
   (`object_text`; Metaworld's observation has it, the ML benchmarks hide only the goal) scores **0.18 on ML10's held-out
   tasks** (clones 0.02), including lever-pull and sweep-into, which no clone solves. **RL from it raises the held-out
-  tasks with the training tasks**, the first held-out gain from training in this project: over 30 RL steps ML10
-  held-out 0.12 → 0.23 (object only) / 0.11 → 0.26 (plus the goal offset at the start; door-close 0.52 → 0.96–1.00),
-  ML45 held-out 0.15 → 0.19–0.24 with training 0.20 → 0.28 (`metaworld-rlobj-q35-9b-ml10`, `-ml45`,
+  tasks with the training tasks**, the first held-out gain from training in this project. Converged (plateau rule):
+  ML10 held-out 0.12 → 0.24 with the object only, **0.11 → 0.30 with the goal offset at the start** (training
+  0.09 → 0.34, learning pick-place 0.31 and push 0.43); ML45 training 0.20 → 0.31–0.32 but held-out only 0.15–0.20 →
+  0.20–0.21, because on ML45 only pressing and turning tasks are learned (8 groups per step over 45 tasks; a 24-group
+  continuation is running) (`metaworld-rlobj-q35-9b-ml10`, `-ml45`,
   `metaworld-rlobjgoal-q35-9b-ml10`, plus `metaworld-rlobjgoal-q35-9b-ml45` and `metaworld-rlobjkl-q35-9b-ml45` (KL 0.05
   to the base); all running toward convergence, capped at 300 steps). The ML10 gain is mostly door-close. Probe results:
   `reports/data/probes.json`, table in the PDF. **This is the route to push next** (more steps, ML45, larger base).

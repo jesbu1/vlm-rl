@@ -97,6 +97,7 @@ RUNS = {
     "ro9_ml45": (MW, "group:metaworld-rlobj-q35-9b-ml45"),
     "rog9_ml45": (MW, "group:metaworld-rlobjgoal-q35-9b-ml45"),
     "rok9_ml45": (MW, "group:metaworld-rlobjkl-q35-9b-ml45"),      # same as ro9_ml45 + KL 0.05 to the base
+    "rog24_ml45": (MW, "group:metaworld-rlobjgoal24-q35-9b-ml45"),  # rog9_ml45 continued from step 140 with 24 groups/step
     # clones (4B recipe) told the object's position (and the goal offset at the start), text history, camera axes
     "oc_ml10": (MW, "group:metaworld-objclone-q35-ml10"), "ogc_ml10": (MW, "group:metaworld-objgoalclone-q35-ml10"),
     "ogc_ml45": (MW, "group:metaworld-objgoalclone-q35-ml45"),

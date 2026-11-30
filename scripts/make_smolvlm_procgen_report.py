@@ -76,6 +76,7 @@ METAWORLD_ML45 = [("goal offset in text + text history: BC 400 then RL", "metawo
                   ("9B RL from base: short reasoning, history, object position", "metaworld-rlobj-q35-9b-ml45", None),
                   ("9B RL from base: same + goal offset at the start", "metaworld-rlobjgoal-q35-9b-ml45", None),
                   ("9B RL from base: object position + KL 0.05 to the base", "metaworld-rlobjkl-q35-9b-ml45", None),
+                  ("9B RL: object + goal, continued from step 140 with 24 groups/step", "metaworld-rlobjgoal24-q35-9b-ml45", None),
                   ("clone on 10 random training tasks (eval on the 5 held-out)", "metaworld-ntasks-ml45-rand10", None),
                   ("clone on 20 random training tasks", "metaworld-ntasks-ml45-rand20", None),
                   ("clone on 10 look-alike training tasks", "metaworld-ntasks-ml45-near10", None),

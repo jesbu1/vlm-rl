@@ -64,10 +64,11 @@
 \item \textbf{An untrained reasoning model, told where the object is, transfers as well as our best clone.} With short
   reasoning, the text history and the task's object relative to the hand each turn (part of Metaworld's observation),
   the base Qwen3.5-9B scores 0.18 on ML10's held-out tasks zero-shot (clones 0.02; the goal-given clone 0.22), including
-  lever-pull and sweep-into, which no clone solves. \textbf{RL from it raises ML10's held-out tasks}: 0.12 $\to$ 0.26 over
-  60 steps with the object's position only, 0.11 $\to$ 0.33 with the goal offset at the start (sweep-into 0.47, door-close
-  1.00), the first held-out gain from training in this project. On ML45 held-out rose to 0.24 at step 20 and fell back
-  to 0.11 by step 60 (Section~\ref{sec:whatnext}).
+  lever-pull and sweep-into, which no clone solves. \textbf{RL from it raises ML10's held-out tasks}, the first held-out
+  gain from training in this project. Converged: with the object's position only, 0.12 $\to$ 0.24 held-out (training
+  0.05 $\to$ 0.16); with the goal offset at the start as well, 0.11 $\to$ \textbf{0.30} held-out (training 0.09 $\to$ 0.34,
+  including pick-place 0.31 and push 0.43). On ML45 the training tasks rise (0.20 $\to$ 0.32) but held-out barely moves
+  (0.15--0.20 $\to$ 0.20--0.21): only pressing and turning tasks are learned there (Section~\ref{sec:whatnext}).
 \item \textbf{RL alone learns one or two ML10 tasks} (drawer-close, some reach; 0.08--0.14 on the training tasks), also
   with twice the groups per step: cloning is needed for motor skills (Section~\ref{sec:rlonly}).
 \item \textbf{RL from a good clone needs a low learning rate and refines rather than generalizes.} At lr 1e-5 it erodes
@@ -833,10 +834,19 @@ windows, buttons, door-close, drawer-close, handle-press, coffee-button: pressin
 stay at 0 (every grasping and push-to-goal task). The held-out gain is small and all on the door look-alikes
 (door-unlock 0.35 $\to$ 0.76, door-lock 0.44 $\to$ 0.26). On both benchmarks RL from the reasoning base learns the tasks
 its plan already fits and never discovers grasping. Cloning is the mirror image: it learns grasping (pick-place 0.73)
-and does not transfer. Running: clones told the object's position (and the goal offset), so the motions they copy are
-relative to the object rather than to each task's scene. Still converging: ML10 with the goal offset (0.33--0.37 /
-0.29--0.31 at steps 120--150), ML45 with the goal offset (held-out 0.28 at step 80, 0.14 at step 110) and ML45 with a
-KL penalty to the base (\code{kl\_coef=0.05}; 0.23 / 0.25 at step 70). With 100 episodes
+and does not transfer. \emph{ML10 with the goal offset at the start, converged: training tasks 0.34 and held-out 0.30} (means over steps
+120--170; 0.29--0.31 held-out in every one of those evals), from 0.09 and 0.11 untrained: the best held-out result in
+this project, stable over its last 50 steps. Told the goal, RL from the base does learn grasping and pushing on ML10:
+pick-place 0.31, push 0.43, sweep 0.68 (all from 0), with window-open 1.00 and drawer-close 0.98; basketball, door-open
+and reach stay at 0. Held-out: door-close 1.00, sweep-into 0.29, lever-pull 0.08, drawer-open and shelf-place 0.01--0.02.
+\emph{ML45 with the goal offset, converged}: training tasks 0.31, held-out 0.21 (steps 90--140; 0.14--0.29), from 0.13 and
+0.20 untrained, so no held-out gain. Thirteen training tasks are solid at the end, all pressing and turning; 28 of 44
+stay at 0, every grasping task among them, and ML45's held-out tasks other than the two door tasks (bin-picking,
+box-close, hand-insert) need grasping. With 8 groups per step spread over 45 tasks, each task is trained about once
+every six steps, against more than once per step on ML10: the likely reason grasping is learned on ML10 and not on
+ML45. Running: the ML45 run continued from its step-140 checkpoint with 24 groups per step; clones told the object's
+position (and the goal offset), so the motions they copy are relative to the object rather than to each task's scene;
+and ML45 with a KL penalty to the base (\code{kl\_coef=0.05}; 0.23 / 0.15 at step 90, no better). With 100 episodes
 per set, differences below about 0.08 are noise.
 
 \begin{figure}[h]
