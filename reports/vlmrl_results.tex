@@ -61,6 +61,11 @@
 \item \textbf{More training tasks do not fix held-out tasks.} Clones on 10 random ML45 training tasks transfer as much as on
   all 45 (0.11 vs 0.12 on ML45's held-out tasks), on 20 less (0.04), on 10 hand-picked look-alikes least (0.01).
   Section~\ref{sec:whatnext}.
+\item \textbf{Best result: clones told where the object is transfer.} Cloning the scripted experts with the task's object
+  relative to the hand every turn (Metaworld's own observation), the goal offset at the start, camera-aligned axes and
+  the text history: ML10 \textbf{0.89 training / 0.34 held-out}, ML45 \textbf{0.78 / 0.30}, zero-shot (image-only clones
+  0.60 / 0.02 and 0.49 / 0.12). Object only, no goal: ML10 0.74 / 0.17. Held-out drawer-open (0.41) and shelf-place
+  (0.30), never solved before, are solved (Section~\ref{sec:whatnext}).
 \item \textbf{An untrained reasoning model, told where the object is, transfers as well as our best clone.} With short
   reasoning, the text history and the task's object relative to the hand each turn (part of Metaworld's observation),
   the base Qwen3.5-9B scores 0.18 on ML10's held-out tasks zero-shot (clones 0.02; the goal-given clone 0.22), including
@@ -844,9 +849,27 @@ and reach stay at 0. Held-out: door-close 1.00, sweep-into 0.29, lever-pull 0.08
 stay at 0, every grasping task among them, and ML45's held-out tasks other than the two door tasks (bin-picking,
 box-close, hand-insert) need grasping. With 8 groups per step spread over 45 tasks, each task is trained about once
 every six steps, against more than once per step on ML10: the likely reason grasping is learned on ML10 and not on
-ML45. Running: the ML45 run continued from its step-140 checkpoint with 24 groups per step; clones told the object's
-position (and the goal offset), so the motions they copy are relative to the object rather than to each task's scene;
-and ML45 with a KL penalty to the base (\code{kl\_coef=0.05}; 0.23 / 0.15 at step 90, no better). With 100 episodes
+ML45. A KL penalty to the base (\code{kl\_coef=0.05}) converged lower (0.24 / 0.17). Running: the ML45 run continued
+from its step-140 checkpoint with 24 groups per step.
+
+\textbf{Clones told where the object is transfer.} The same 4B cloning recipe (400 cloning steps on the scripted experts),
+with the object's position relative to the hand every turn, camera-aligned axes and the text history
+(Fig.~\ref{fig:objclone}). Right after cloning, ML10: training tasks 0.74 and held-out 0.17 with the object only (image-only
+clone: 0.60 / 0.02), and \textbf{0.89 / 0.34 with the goal offset at the start as well}; ML45 with object and goal:
+\textbf{0.78 / 0.30} (image-only: 0.49 / 0.12). The training tasks are now near the scripted experts' ceilings through
+this interface (0.91 and 0.82), and held-out tasks that nothing solved before are solved: on ML10 drawer-open 0.41,
+shelf-place 0.30, sweep-into 1.00, lever-pull 0.11; on ML45 door-unlock 0.80, door-lock 0.56, and the first box-close,
+hand-insert and bin-picking successes. Told where the object is, a clone can copy motions relative to it (go to the
+object, close, lift, go to the goal) instead of memorizing each task's scene; that is what transfers. The object's
+position is part of the benchmark's own observation. RL from these clones (lr 2e-6) is running, and ML45 with the
+object only.
+
+\begin{figure}[h]
+\centering\includegraphics[width=\linewidth]{figures/objclone.pdf}
+\caption{Clones (Qwen3.5-4B, 400 cloning steps) by what the text tells them each turn, evaluated right after cloning
+(ML10: 200 / 100 episodes, ML45: 270 / 100). Dashed: the scripted experts through the same interface.}
+\label{fig:objclone}
+\end{figure} With 100 episodes
 per set, differences below about 0.08 are noise.
 
 \begin{figure}[h]
@@ -907,6 +930,7 @@ ML10 held-out tasks, one frame & $\approx$0 everywhere & too few training tasks 
 Text history without the goal & ML10 held-out 0.01 & memory alone does not find held-out goals \\
 More (or similar) training tasks & ML45 held-out 0.11 / 0.04 / 0.12 with 10 / 20 / 45 tasks & not count-driven; 10 chosen look-alikes 0.01 \\
 Policy states the goal itself (cloned) & ML10 held-out 0.01--0.03 & estimates memorized per task: 26--31\,cm off on held-out tasks \\
+KL to the base in RL from the base & ML45 0.24 / 0.17 converged & lower than without it (0.32 / 0.20) \\
 RL alone on ML10, 32 groups/step & 0.08--0.10 (steps 40--170) & same plateau as 16 groups: multi-phase motions never sampled \\
 \bottomrule
 \end{tabular}\par}

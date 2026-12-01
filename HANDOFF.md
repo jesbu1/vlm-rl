@@ -28,7 +28,14 @@ code.
   memorizes each task's goal instead of learning to find a marker.
 - **Is cloning necessary? So far yes.** RL alone learns one or two ML10 tasks (drawer-close, a little reach; ~0.10 on
   the training tasks), with 16 or 32 groups per step, and nothing on ML45.
-- **Newest and most promising: an untrained reasoning model, told where the object is.** Zero-shot, no training:
+- **Best result: clones told where the object is transfer.** The standard 4B cloning recipe (400 steps), but every
+  turn states the task's object relative to the hand (`+env_kwargs.object_text=true`; Metaworld's own observation), the
+  goal offset at the start (`+env_kwargs.goal_text=true`), camera-aligned axes (`+env_kwargs.action_frame=camera`) and
+  the text history (`max_frames=null max_images=1`). Right after cloning: **ML10 0.89 / 0.34** (training / held-out),
+  **ML45 0.78 / 0.30**, against 0.60 / 0.02 and 0.49 / 0.12 for image-only clones; object only (no goal) ML10 0.74 / 0.17.
+  Held-out drawer-open 0.41 and shelf-place 0.30, never solved before. Runs: `metaworld-objgoalclone-q35-ml10`, `-ml45`,
+  `metaworld-objclone-q35-ml10`, `-ml45` (RL from them running). This is the recipe to build on.
+- **Also transfers: an untrained reasoning model, told where the object is.** Zero-shot, no training:
   Qwen3.5-9B with a short reason before each move, camera-aligned axes (`env_kwargs.action_frame=camera`), the scene's
   conventions stated (`scene_notes`), the text history and the task's object relative to the hand each turn
   (`object_text`; Metaworld's observation has it, the ML benchmarks hide only the goal) scores **0.18 on ML10's held-out
@@ -122,6 +129,9 @@ docker run --rm --gpus '"device=0,1"' --shm-size 32g -e WANDB_API_KEY -e WANDB_E
     --only 'metaworld_ml10' --set bc_steps=400 --set lr=2e-6 --group mytest-ml10
 ```
 
+- **Best recipe so far** (object and goal in text): add `--set env_kwargs.prompt_style=compact_rel --set
+  +env_kwargs.action_frame=camera --set +env_kwargs.object_text=true --set +env_kwargs.goal_text=true --set
+  max_frames=null --set max_images=1` to the command above.
 - `--only` is a regex over run names. Use `'metaworld_ml1$'` for ML1: `'metaworld_ml1'` also matches ml10.
 - Keys missing from a preset need `+key=value`, and keys inside `eval_sets` need `++` (Hydra struct mode).
 - Re-running the same command resumes unfinished runs from `resume/state.pt`.
@@ -236,6 +246,9 @@ Numbers to reproduce on your machines (Qwen3.5-4B, LoRA on the MLPs):
 | ML10, 400 cloning steps, `train_seeds=10` | 0.69 | 0.00–0.02 |
 | ML45, 400 cloning steps | 0.57 | 0.12 (door-lock 0.44, door-unlock 0.20) |
 | ML45, 800 cloning steps | 0.73 | 0.06 |
+| **ML10, object + goal in text, camera axes, text history, 400 cloning steps** | **0.89** | **0.34** (sweep-into 1.0, drawer-open 0.41, shelf-place 0.30) |
+| **ML45, the same** | **0.78** | **0.30** (door-unlock 0.80, door-lock 0.56) |
+| ML10, object in text only (no goal), same otherwise | 0.74 | 0.17 |
 | ML10, goal once in text + text history, 400 cloning steps | 0.70 | 0.22 (door-close 0.81, sweep-into 0.20) |
 | ML10, text history without the goal, 400 cloning steps | 0.66 | 0.01 |
 | ML10, policy states the goal itself (`compact_rel_locate`), one frame / text history | 0.65 / 0.69 | 0.03 / 0.01 (goal error 31 / 26 cm; training tasks 3.4 / 1.3 cm) |

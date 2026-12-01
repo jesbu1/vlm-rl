@@ -101,6 +101,7 @@ RUNS = {
     # clones (4B recipe) told the object's position (and the goal offset at the start), text history, camera axes
     "oc_ml10": (MW, "group:metaworld-objclone-q35-ml10"), "ogc_ml10": (MW, "group:metaworld-objgoalclone-q35-ml10"),
     "ogc_ml45": (MW, "group:metaworld-objgoalclone-q35-ml45"),
+    "oc_ml45": (MW, "group:metaworld-objclone-q35-ml45"),
     # RL from good clones: lower lr / only above-average rollouts (adv_min=0); baselines p5_seeds10, m5_bc200 (lr 1e-5)
     "rl_push_lr": (MW, "group:metaworld-rlfix-push450-lr2e-6"), "rl_push_pos": (MW, "group:metaworld-rlfix-push450-posadv"),
     "rl_ml10_lr": (MW, "group:metaworld-rlfix-ml10-lr2e-6"), "rl_ml10_pos": (MW, "group:metaworld-rlfix-ml10-posadv"),
@@ -834,6 +835,38 @@ def fig_rlobj(D):
     save(fig, "rlobj.pdf")
 
 
+def fig_objclone(D):
+    """Clones (4B recipe, 400 cloning steps) by what the text tells them: training and held-out tasks, right after
+    cloning (RL step 0)."""
+    import matplotlib.pyplot as plt
+    panels = [("ML10", [("pt_ml10_400", "image only"), ("gh_ml10", "goal offset + history"),
+                        ("oc_ml10", "object position + history"), ("ogc_ml10", "object + goal + history")], 0.91),
+              ("ML45", [("pt_ml45_400", "image only"), ("gh_ml45", "goal offset + history"),
+                        ("oc_ml45", "object position + history"), ("ogc_ml45", "object + goal + history")], 0.82)]
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.2), sharex=True)
+    for ax, (bench, rows, expert) in zip(axes, panels):
+        rows = [(k, n) for k, n in rows if k in D and series(D[k], "eval/heldout_tasks/success")[0]]
+        for y, (k, n) in enumerate(rows):
+            tr, ho = at(D[k], "eval/train_tasks/success", 0), at(D[k], "eval/heldout_tasks/success", 0)
+            ax.plot([ho, tr], [y, y], color=GRID, lw=2.2, zorder=1, solid_capstyle="round")
+            ax.plot([tr], [y], "o", ms=6, mfc="white", mec=C[0], mew=1.4, zorder=3, label="training tasks" if y == 0 else None)
+            ax.plot([ho], [y], "o", ms=6, color=C[1], mec="white", mew=0.8, zorder=3, label="held-out tasks" if y == 0 else None)
+            ax.text(ho, y + 0.28, f"{ho:.2f}", fontsize=6.5, color=INK2, ha="center")
+            ax.text(tr, y + 0.28, f"{tr:.2f}", fontsize=6.5, color=INK2, ha="center")
+        ax.axvline(expert, color=MUTED, lw=0.9, ls=(0, (3, 2)), zorder=0)
+        ax.text(expert + 0.01, -0.42, "scripted expert", fontsize=6.2, color=MUTED, ha="left")
+        ax.set_yticks(range(len(rows)), [n for _, n in rows], fontsize=7)
+        ax.set_ylim(-0.5, len(rows) - 0.3)
+        ax.set_xlim(0, 1.0)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(f"{bench} clones", fontsize=8.5)
+        ax.set_xlabel("Success right after cloning")
+    h, l = axes[0].get_legend_handles_labels()
+    fig.legend(h, l, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.12), fontsize=7)
+    fig.tight_layout(w_pad=2)
+    save(fig, "objclone.pdf")
+
+
 # ----------------------------------------------------------------------------- tables
 
 def tex_escape(s):
@@ -901,7 +934,7 @@ def build():
     style()
     for fn in (fig_maze_procgen, fig_maze_fixed, fig_reach_models, fig_reach_exploration, fig_push_reward,
                fig_push_clones, fig_push_rl, fig_ml10, fig_rl_fixes, fig_recipe, fig_pertask, fig_reasoning, fig_advmode,
-               fig_goalhist, fig_rlonly, fig_ntasks, fig_rlobj):
+               fig_goalhist, fig_rlonly, fig_ntasks, fig_rlobj, fig_objclone):
         fn(D)
     fig_expert_gain()
     write_tables(D)
@@ -933,7 +966,7 @@ if __name__ == "__main__":
         style()
         for fn in (fig_maze_procgen, fig_maze_fixed, fig_reach_models, fig_reach_exploration, fig_push_reward,
                    fig_push_clones, fig_push_rl, fig_ml10, fig_rl_fixes, fig_recipe, fig_pertask, fig_reasoning, fig_advmode,
-               fig_goalhist, fig_rlonly, fig_ntasks, fig_rlobj):
+               fig_goalhist, fig_rlonly, fig_ntasks, fig_rlobj, fig_objclone):
             fn(D)
         fig_expert_gain()
         write_tables(D)
