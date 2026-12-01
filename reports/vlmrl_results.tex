@@ -861,8 +861,14 @@ this interface (0.91 and 0.82), and held-out tasks that nothing solved before ar
 shelf-place 0.30, sweep-into 1.00, lever-pull 0.11; on ML45 door-unlock 0.80, door-lock 0.56, and the first box-close,
 hand-insert and bin-picking successes. Told where the object is, a clone can copy motions relative to it (go to the
 object, close, lift, go to the goal) instead of memorizing each task's scene; that is what transfers. The object's
-position is part of the benchmark's own observation. RL from these clones (lr 2e-6) is running, and ML45 with the
-object only.
+position is part of the benchmark's own observation. \emph{ML45 with the object only} (no goal): 0.78 / 0.16 right after
+cloning (door-lock 0.50, bin-picking 0.09, box-close 0.05).
+
+\textbf{RL from these clones} (lr 2e-6, running to convergence) lifts the training tasks to or past the scripted experts
+through the same interface: ML10 with object and goal 0.89 $\to$ 0.96 (expert 0.91), object only 0.74 $\to$ 0.91, ML45
+with object and goal 0.78 $\to$ 0.85 (expert 0.82). Held-out tasks move less: ML45 0.30 $\to$ 0.33--0.38 (0.36 pooled over
+steps 50--100), ML10 with the goal 0.34 $\to$ 0.41 at steps 90--100 and back to 0.30 at step 120, ML10 object only flat
+at 0.16--0.19.
 
 \begin{figure}[h]
 \centering\includegraphics[width=\linewidth]{figures/objclone.pdf}
