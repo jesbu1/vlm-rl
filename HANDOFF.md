@@ -34,7 +34,8 @@ code.
   the text history (`max_frames=null max_images=1`). Right after cloning: **ML10 0.89 / 0.34** (training / held-out),
   **ML45 0.78 / 0.30**, against 0.60 / 0.02 and 0.49 / 0.12 for image-only clones; object only (no goal) ML10 0.74 / 0.17.
   Held-out drawer-open 0.41 and shelf-place 0.30, never solved before. **RL from these clones (lr 2e-6) raises both**:
-  ML10 0.98 / 0.42 at step 180, ML45 0.85 / 0.44 at step 130, both still rising (drawer-open 0.59, box-close 0.32).
+  ML10 converged at 0.99 / 0.38 (peak 0.42; drawer-open ~0.5, shelf-place ~0.3), ML45 0.85 / 0.42–0.44 and still
+  rising (box-close 0.36, door-lock 0.78–0.89).
   Runs: `metaworld-objgoalclone-q35-ml10`, `-ml45`, `metaworld-objclone-q35-ml10` (converged 0.91 / 0.19), `-ml45`
   (running toward convergence, 300-step cap). This is the recipe to build on.
 - **Also transfers: an untrained reasoning model, told where the object is.** Zero-shot, no training:
