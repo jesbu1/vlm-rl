@@ -37,7 +37,10 @@ code.
   converged at ML10 0.99 / 0.38 (peak 0.42; drawer-open ~0.5, shelf-place ~0.3) and ML45 0.86 / 0.41 (peak 0.48;
   box-close ~0.45, door-lock 0.56–0.89). Object only, no goal: ML10 0.91 / 0.19, ML45 0.84 / 0.15.
   Runs: `metaworld-objgoalclone-q35-ml10`, `-ml45`, `metaworld-objclone-q35-ml10`, `-ml45`
-  (all converged). This is the recipe to build on.
+  (all converged). This is the recipe to build on. Running at handoff: the same with Qwen3.5-9B
+  (`metaworld-objgoalclone-q35-9b-ml10`, `-ml45`), and 9B clones with a one-sentence reason before each move
+  (`bc_rationale=true`, `compact_rel_reason`, `scene_notes`; `metaworld-objgoalreasonclone-q35-9b-ml10`, `-ml45`), to
+  combine the clones' grasping with the reasoning route's transfer (door-close).
 - **Also transfers: an untrained reasoning model, told where the object is.** Zero-shot, no training:
   Qwen3.5-9B with a short reason before each move, camera-aligned axes (`env_kwargs.action_frame=camera`), the scene's
   conventions stated (`scene_notes`), the text history and the task's object relative to the hand each turn
