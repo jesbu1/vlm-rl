@@ -850,8 +850,11 @@ and reach stay at 0. Held-out: door-close 1.00, sweep-into 0.29, lever-pull 0.08
 stay at 0, every grasping task among them, and ML45's held-out tasks other than the two door tasks (bin-picking,
 box-close, hand-insert) need grasping. With 8 groups per step spread over 45 tasks, each task is trained about once
 every six steps, against more than once per step on ML10: the likely reason grasping is learned on ML10 and not on
-ML45. A KL penalty to the base (\code{kl\_coef=0.05}) converged lower (0.24 / 0.17). Running: the ML45 run continued
-from its step-140 checkpoint with 24 groups per step.
+ML45. A KL penalty to the base (\code{kl\_coef=0.05}) converged lower (0.24 / 0.17). Continued from its step-140 checkpoint
+with 24 groups per step (three times the signal per task), the ML45 run goes on learning: over 100 more steps the
+training tasks rise 0.31 $\to$ 0.43 and held-out 0.25 $\to$ 0.26--0.32 (steps 70--100), and it now learns push (0.40),
+sweep-into (0.50), handle-pull (0.50) and door-open (0.33), which it never did with 8 groups; grasping (pick-place) is
+still not learned. ML45 was short of signal per task. It continues toward convergence.
 
 \textbf{Clones told where the object is transfer.} The same 4B cloning recipe (400 cloning steps on the scripted experts),
 with the object's position relative to the hand every turn, camera-aligned axes and the text history
@@ -875,7 +878,10 @@ held-out tasks. ML45 with object and goal, converged: training
 box-close $\approx$0.45, door-lock 0.56--0.89, door-unlock 0.65--0.90, hand-insert $\approx$0.1, bin-picking $\le$0.04. ML10 with the object only converged at
 training 0.91 and held-out 0.19 (0.16--0.21 over steps 100--150; sweep-into 0.82--0.94). ML45 with the object only converged at training
 0.84 and held-out 0.15 (steps 90--140; 0.16 right after cloning): without the goal, RL adds nothing on ML45's held-out
-tasks.
+tasks. \emph{Qwen3.5-9B with the same recipe} (object and goal): right after cloning ML10 0.85 / 0.38 and ML45
+0.81 / 0.37, against the 4B's 0.89 / 0.34 and 0.78 / 0.30: a little more transfer (ML10 door-close 0.17 and lever-pull
+0.28, which the 4B clone lost; ML45 bin-picking 0.30 after 30 RL steps, held-out 0.43). Both are running to
+convergence, as are 9B clones that state a one-sentence reason before each move (\code{bc\_rationale}).
 
 \begin{figure}[h]
 \centering\includegraphics[width=\linewidth]{figures/objclone.pdf}
