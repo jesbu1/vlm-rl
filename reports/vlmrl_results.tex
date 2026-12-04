@@ -881,7 +881,8 @@ training 0.91 and held-out 0.19 (0.16--0.21 over steps 100--150; sweep-into 0.82
 tasks. \emph{Qwen3.5-9B with the same recipe} (object and goal): right after cloning ML10 0.85 / 0.38 and ML45
 0.81 / 0.37, against the 4B's 0.89 / 0.34 and 0.78 / 0.30. On ML10 the 9B converged at training 0.93 and held-out 0.33
 (steps 80--130; drawer-open 0.6--0.8, sweep-into $\approx$0.8, lever-pull $\approx$0.2), not above the 4B's 0.99 / 0.38: at
-convergence the larger model does not transfer more. ML45 (running): 0.86 / 0.41 at step 110 (bin-picking 0.30).
+convergence the larger model does not transfer more. ML45, converged: training 0.85, held-out 0.37 (steps 80--130;
+peak 0.41, bin-picking up to 0.35), against the 4B's 0.86 / 0.41: the same.
 \emph{9B clones that state a one-sentence reason before each move} (\code{bc\_rationale}, written by the base model):
 right after cloning ML10 0.85 / 0.25 and ML45 0.80 / 0.25, below the answer-only 9B clones (0.38, 0.37); with RL 0.29 and
 0.28 by step 30 (ML10 door-close 0.22, which the answer-only clones lose). Running to convergence.
