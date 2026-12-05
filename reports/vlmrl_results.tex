@@ -854,7 +854,8 @@ ML45. A KL penalty to the base (\code{kl\_coef=0.05}) converged lower (0.24 / 0.
 with 24 groups per step (three times the signal per task), the ML45 run goes on learning: over 100 more steps the
 training tasks rise 0.31 $\to$ 0.43 and held-out 0.25 $\to$ 0.26--0.32 (steps 70--100), and it now learns push (0.40),
 sweep-into (0.50), handle-pull (0.50) and door-open (0.33), which it never did with 8 groups; grasping (pick-place) is
-still not learned. ML45 was short of signal per task. It continues toward convergence.
+still not learned. Converged at training 0.43 and held-out 0.23 (steps 100--150; 0.19--0.30): more signal per task
+taught it more training tasks but did not move the held-out ones.
 
 \textbf{Clones told where the object is transfer.} The same 4B cloning recipe (400 cloning steps on the scripted experts),
 with the object's position relative to the hand every turn, camera-aligned axes and the text history
