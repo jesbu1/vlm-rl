@@ -885,8 +885,9 @@ tasks. \emph{Qwen3.5-9B with the same recipe} (object and goal): right after clo
 convergence the larger model does not transfer more. ML45, converged: training 0.85, held-out 0.37 (steps 80--130;
 peak 0.41, bin-picking up to 0.35), against the 4B's 0.86 / 0.41: the same.
 \emph{9B clones that state a one-sentence reason before each move} (\code{bc\_rationale}, written by the base model):
-right after cloning ML10 0.85 / 0.25 and ML45 0.80 / 0.25, below the answer-only 9B clones (0.38, 0.37); with RL 0.29 and
-0.28 by step 30 (ML10 door-close 0.22, which the answer-only clones lose). Running to convergence.
+right after cloning ML10 0.85 / 0.25 and ML45 0.80 / 0.25, below the answer-only 9B clones (0.38, 0.37). ML10 converged at
+training 0.95 and held-out 0.25 (steps 110--160), below the answer-only clones (9B 0.33, 4B 0.38): cloned reasons cost
+transfer here, as they did in the image-only setting. ML45 (running): 0.79 / 0.38 at step 110 (box-close 0.50).
 
 \begin{figure}[h]
 \centering\includegraphics[width=\linewidth]{figures/objclone.pdf}
