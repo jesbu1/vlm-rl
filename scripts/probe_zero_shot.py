@@ -80,6 +80,8 @@ def main() -> None:
     ap.add_argument("--env_kwargs", default="{}", help="JSON, as env_kwargs in the training config")
     ap.add_argument("--sets", default="train_tasks=train:50,heldout_tasks=test:50", help="name=eval_split:episodes,...")
     ap.add_argument("--thinking", action="store_true", help="chat_template_kwargs.enable_thinking=true")
+    ap.add_argument("--chat_template_kwargs", default="{}",
+                    help='JSON merged into the chat template kwargs, e.g. \'{"reasoning_effort": "low"}\' for PEAR')
     ap.add_argument("--max_new_tokens", type=int, default=8192)
     ap.add_argument("--temperature", type=float, default=0.0, help="0 = greedy")
     ap.add_argument("--top_p", type=float, default=1.0)
@@ -95,7 +97,8 @@ def main() -> None:
     os.makedirs(a.out, exist_ok=True)
     wait_ready(a.vllm_url)
     gen = VLLMServerGenerator(a.vllm_url, a.model, os.path.join(a.out, "unused_adapters"),
-                              chat_template_kwargs={"enable_thinking": bool(a.thinking)}, request_timeout=a.request_timeout)
+                              chat_template_kwargs={"enable_thinking": bool(a.thinking), **json.loads(a.chat_template_kwargs)},
+                              request_timeout=a.request_timeout)
     kw = json.loads(a.env_kwargs)
     tasks, names, itfs = [], [], []
     for name, split, n in parse_sets(a.sets):
@@ -108,7 +111,8 @@ def main() -> None:
     t0 = time.time()
     out = rollout_pooled(lambda convs: gen.generate(convs, a.max_new_tokens, a.temperature, a.top_p),
                          tasks, a.max_images, on_invalid=a.on_invalid, max_frames=max_frames, thinking=a.thinking)
-    m = {"model": a.model, "thinking": a.thinking, "max_new_tokens": a.max_new_tokens, "temperature": a.temperature,
+    m = {"model": a.model, "thinking": a.thinking, "chat_template_kwargs": json.loads(a.chat_template_kwargs),
+         "max_new_tokens": a.max_new_tokens, "temperature": a.temperature, "max_frames": a.max_frames, "max_images": a.max_images,
          "env_kwargs": kw, "seconds": time.time() - t0}
     for name, trajs, itf in zip(names, out, itfs):
         m.update(summarize(trajs, name, itf))
