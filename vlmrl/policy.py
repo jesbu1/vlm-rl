@@ -84,12 +84,15 @@ class HFPolicy:
                  lora_rank: int = 0, lora_alpha: int = 32, lora_targets: str = "all-linear",
                  processor_kwargs: dict | None = None, logprob_chunk: int = 1024,
                  chat_template_kwargs: dict | None = None, freeze: str = "", fp32_master: bool = True,
-                 fp32_frozen: bool = False):
+                 fp32_frozen: bool = False, device_map: str | None = None):
         """Full fine-tuning (``lora_rank=0``): parameters whose name fully matches the regex ``freeze`` stay
         frozen; with ``fp32_master`` the trainable ones are kept in fp32 while the forward pass runs under
         bf16/fp16 autocast. (Plain bf16 weights silently drop most updates: at lr 1e-6 an Adam step is
         ~1e-4 of a typical weight, far below bf16's ~4e-3 relative resolution.) LoRA adapters are fp32
-        already (PEFT)."""
+        already (PEFT).
+
+        ``device_map`` (e.g. ``"balanced"``): split the model over every visible GPU (accelerate), for models whose
+        weights do not fit one GPU (a 27B model in bf16 is ~55 GB). Inputs go to the first GPU."""
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         self.device = device or ("cuda" if torch.cuda.is_available() else
@@ -103,7 +106,12 @@ class HFPolicy:
         kw = {"dtype": self.dtype}
         if attn_implementation:
             kw["attn_implementation"] = attn_implementation
-        self.model = AutoModelForImageTextToText.from_pretrained(model_name, **kw).to(self.device)
+        self.device_map = device_map
+        if device_map:
+            self.device = "cuda:0" if self.device == "cuda" else self.device
+            self.model = AutoModelForImageTextToText.from_pretrained(model_name, device_map=device_map, **kw)
+        else:
+            self.model = AutoModelForImageTextToText.from_pretrained(model_name, **kw).to(self.device)
         self.model.config.use_cache = False
         if gradient_checkpointing:
             self.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
@@ -389,7 +397,10 @@ class HFPolicy:
         if getattr(self, "_ref", None) is None:
             from transformers import AutoModelForImageTextToText
             src = getattr(self, "ref_path", None) or self.model_name   # ref_path: e.g. the BC clone (kl_ref=clone)
-            self._ref = AutoModelForImageTextToText.from_pretrained(src, dtype=self.dtype).to(self.device)
+            if getattr(self, "device_map", None):
+                self._ref = AutoModelForImageTextToText.from_pretrained(src, dtype=self.dtype, device_map=self.device_map)
+            else:
+                self._ref = AutoModelForImageTextToText.from_pretrained(src, dtype=self.dtype).to(self.device)
             self._ref.eval().requires_grad_(False)
         return self._logprobs(self._ref, batch)[0]
 
@@ -405,6 +416,8 @@ class HFPolicy:
             out = model(**inputs, use_cache=False, logits_to_keep=T - first + 1)
         # some models ignore logits_to_keep (e.g. MiniCPM-V 4.6 returns all T positions): keep the last ones
         logits = out.logits[:, -(T - first + 1):][:, :-1]
+        if getattr(self, "device_map", None):   # split model: the LM head (so the logits) may be on another GPU
+            logits = logits.to(self.device)
         targets = inputs["input_ids"][:, first:]
         mask = mask[:, first:].to(self.device)
         if not topk and gather_ids is None:

@@ -121,8 +121,9 @@ def main(argv=None):
     ap.add_argument("--gpus", type=int, default=None, help="GPUs per machine (overrides the config)")
     ap.add_argument("--vcpus", type=int, default=None, help="vCPUs per machine (overrides the config)")
     ap.add_argument("--memory_mib", type=int, default=None, help="memory per machine (overrides the config)")
-    ap.add_argument("--gpus_per_lane", type=int, default=None, choices=(1, 2),
-                    help="2: trainer + vLLM GPU per lane; 1: shared GPU (default: 1 if gpus == 1 else 2)")
+    ap.add_argument("--gpus_per_lane", type=int, default=None, choices=(1, 2, 4),
+                    help="2: trainer + vLLM GPU per lane; 1: shared GPU; 4: two each, for models too large for one GPU "
+                         "(default: 1 if gpus == 1 else 2)")
     ap.add_argument("--shards", type=int, default=None, help="machines (default: ceil(#runs / lanes))")
     ap.add_argument("--group", default="", help="override the sweep's group (wandb group + run dirs)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Hydra override for every run")

@@ -213,3 +213,11 @@ def test_wait_ready_rejects_another_jobs_server(monkeypatch):
         def poll(self):
             return None
     sweep.wait_ready("http://localhost:1", Alive(), model="other/model")   # the right model: returns
+
+
+def test_four_gpu_lanes_split_trainer_and_server():
+    lanes = sweep.lanes_for(2, {"vllm_port": 9000}, gpus_per_lane=4)
+    assert lanes == [{"train_gpu": "0,1", "vllm_gpu": "2,3", "vllm_port": 9000},
+                     {"train_gpu": "4,5", "vllm_gpu": "6,7", "vllm_port": 9001}]
+    cfg = yaml.safe_load(open(os.path.join(ROOT, "configs/sweeps/metaworld_pear.yaml")))
+    assert "--tensor-parallel-size" in cfg["vllm_args"]["mit-han-lab/Qwen3.8-27B-PEAR"]

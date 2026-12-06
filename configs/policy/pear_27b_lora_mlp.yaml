@@ -1,0 +1,10 @@
+# @package _global_
+# PEAR's released checkpoint (mit-han-lab/Qwen3.8-27B-PEAR: Qwen3_5ForConditionalGeneration, 27B, RL-trained on LIBERO and
+# RoboDojo), LoRA rank 64 on the language model's MLPs as in qwen35_4b_lora_mlp. The bf16 weights (~55 GB) do not fit one
+# 48 GB GPU, so the trainer splits the model over two (device_map) and vLLM serves it with tensor parallelism over two
+# more: submit with --gpus 4 --gpus_per_lane 4 and a sweep whose vllm_args give --tensor-parallel-size 2
+# (configs/sweeps/metaworld_pear.yaml). PEAR's chat template thinks by default (reasoning_effort xhigh | medium | low).
+defaults:
+  - qwen35_4b_lora_mlp
+model: mit-han-lab/Qwen3.8-27B-PEAR
+device_map: balanced

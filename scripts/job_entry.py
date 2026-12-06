@@ -6,7 +6,8 @@ that file is absent, from environment variables:
 
     sweep      VLMRL_SWEEP       sweep file in the repo, e.g. configs/sweeps/sagemaker_gemma4_fft.yaml
     lanes      VLMRL_LANES       parallel lanes (default: #GPUs // gpus_per_lane)
-    gpus_per_lane  VLMRL_GPUS_PER_LANE  2 (trainer + vLLM GPU) or 1 (shared); default 1 on a 1-GPU machine, else 2
+    gpus_per_lane  VLMRL_GPUS_PER_LANE  2 (trainer + vLLM GPU), 1 (shared) or 4 (two each, a model split over two);
+                   default 1 on a 1-GPU machine, else 2
     group      VLMRL_GROUP       optional wandb group / run-dir name override
     overrides  VLMRL_OVERRIDES   optional JSON list of Hydra overrides for every run, e.g. ["steps=2"]
     only       VLMRL_ONLY        optional run-name regex

@@ -1,0 +1,28 @@
+# The Metaworld recipe (configs/sweeps/metaworld_recipe.yaml) from PEAR's checkpoint, or another model too large for one
+# 48 GB GPU, on 4-GPU lanes: the trainer splits the model over two GPUs (policy device_map), vLLM serves it over the other
+# two (--tensor-parallel-size 2). Submit with --gpus 4 --gpus_per_lane 4 (one run per g6e.12xlarge), e.g.
+#   --only 'metaworld_ml10' --set policy=pear_27b_lora_mlp ...
+group: metaworld-pear
+project: vlm-rl-metaworld
+vllm_port: 8011
+vllm_gpu_util: 0.9            # the server has its two GPUs to itself; 27B bf16 weights take ~55 of the 96 GB
+overrides:
+  - policy=pear_27b_lora_mlp
+  - env_kwargs.prompt_style=compact_rel
+  - +env_kwargs.train_seeds=10
+  - reward=pref_mw_obj
+  - loss_agg=traj_mean
+  - temperature=1.0
+  - max_new_tokens=128
+  - bc_episodes=64
+  - bc_lr=5e-5
+  - lr=1e-5
+  - steps=100
+  - save_every=50
+  - resume_every=5
+  - "wandb_tags='metaworld,pear,bc,rl'"
+grid:
+  experiment: [metaworld_ml10, metaworld_ml45]
+vllm_args:
+  mit-han-lab/Qwen3.8-27B-PEAR: [--mm-processor-cache-gb, "0", --tensor-parallel-size, "2"]
+  Qwen/Qwen3.5-27B: [--mm-processor-cache-gb, "0", --tensor-parallel-size, "2"]

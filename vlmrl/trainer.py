@@ -89,6 +89,7 @@ class TrainConfig:
     bc_rationale_tokens: int = 64
     bc_rationale_temperature: float = 0.3
     micro_batch_size: int = 1                           # sequences per forward/backward
+    device_map: str | None = None                       # e.g. "balanced": split the model over the visible GPUs (27B+)
     # generation
     max_new_tokens: int = 256
     temperature: float = 1.0
@@ -236,7 +237,7 @@ class Trainer:
             gradient_checkpointing=cfg.gradient_checkpointing, lora_rank=cfg.lora_rank,
             lora_alpha=cfg.lora_alpha, lora_targets=cfg.lora_targets, processor_kwargs=cfg.processor_kwargs,
             chat_template_kwargs=cfg.chat_template_kwargs, freeze=cfg.freeze, fp32_master=cfg.fp32_master,
-            fp32_frozen=cfg.fp32_frozen)
+            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map)
         if cfg.rollout_backend not in ("hf", "vllm"):
             raise ValueError(f"unknown rollout_backend {cfg.rollout_backend!r}")
         params = [p for p in self.policy.model.parameters() if p.requires_grad]

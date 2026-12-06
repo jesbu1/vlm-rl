@@ -173,6 +173,9 @@ cloud storage and are not shared**: re-create a clone with the commands here (~9
   camera, +dz up). With the default world axes, Qwen3.5-9B's thinking loops on the axis description.
 - Fewer training tasks: `+env_kwargs.train_tasks=[door-open,dial-turn,...]` (training and the training-task eval use
   only these; held-out tasks unchanged).
+- 27B models (PEAR's checkpoint `policy=pear_27b_lora_mlp`) on 48 GB GPUs: `configs/sweeps/metaworld_pear.yaml` with
+  `--gpus 4 --gpus_per_lane 4` (trainer split over two GPUs, vLLM tensor-parallel over two). LoRA alone is not enough: the
+  frozen bf16 base (~55 GB) must still fit.
 - Zero-shot probe of any base model, vLLM only (no trainer copy, so 27B+ fits): `scripts/probe_zero_shot.py`.
 - Diagnostics: `+env_kwargs.swap_instructions=true` (each task gets another task's instruction) and
   `+env_kwargs.goal_marker_scale=0` (hides the goal markers; 1.0 is Metaworld's size).

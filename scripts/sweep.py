@@ -150,8 +150,13 @@ def stop_server(proc, timeout=60):
 
 def lanes_for(n: int, sweep: dict, gpus_per_lane: int = 2) -> list[dict]:
     """GPU/port assignment per lane: lane i trains on GPU 2i, serves on GPU 2i+1 (1 lane = the sweep file's GPUs).
-    ``gpus_per_lane=1``: trainer and vLLM server share GPU i (the server gets ``vllm_gpu_util_shared`` of it)."""
+    ``gpus_per_lane=1``: trainer and vLLM server share GPU i (the server gets ``vllm_gpu_util_shared`` of it).
+    ``gpus_per_lane=4``: lane i trains on GPUs 4i, 4i+1 (the model split over both: policy ``device_map``) and serves on
+    GPUs 4i+2, 4i+3 (pass ``--tensor-parallel-size 2`` in the sweep's ``vllm_args``): models too large for one GPU."""
     port = int(sweep.get("vllm_port", 8011))
+    if gpus_per_lane == 4:
+        return [{"train_gpu": f"{4 * i},{4 * i + 1}", "vllm_gpu": f"{4 * i + 2},{4 * i + 3}", "vllm_port": port + i}
+                for i in range(max(1, n))]
     if gpus_per_lane == 1:
         return [{"train_gpu": i, "vllm_gpu": i, "vllm_port": port + i, "shared": True} for i in range(max(1, n))]
     if n <= 1:
@@ -221,8 +226,8 @@ def main():
     ap.add_argument("sweep")
     ap.add_argument("--dry_run", action="store_true")
     ap.add_argument("--lanes", type=int, default=1, help="parallel lanes (2 GPUs each)")
-    ap.add_argument("--gpus_per_lane", type=int, default=2, choices=(1, 2),
-                    help="1: trainer and vLLM server share one GPU per lane")
+    ap.add_argument("--gpus_per_lane", type=int, default=2, choices=(1, 2, 4),
+                    help="1: trainer and vLLM server share one GPU per lane; 4: two GPUs each (a model split over two)")
     ap.add_argument("--out_root", default="runs", help="run dirs go to <out_root>/<group>/<run>")
     ap.add_argument("--sync_root", default="", help="weights handed to vLLM go to <sync_root>/<group>/<run>")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",

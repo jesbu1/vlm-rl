@@ -74,6 +74,7 @@ python scripts/batch_submit.py configs/sweeps/batch_small_fft.yaml              
 | `--only REGEX` | only runs whose name matches, e.g. `--only qwen3vl2b` |
 | `--gpus`, `--vcpus`, `--memory_mib` | machine size for this submit (overrides the config), e.g. 1-GPU machines |
 | `--gpus_per_lane 1` | trainer and vLLM server share one GPU (default when `gpus=1`) |
+| `--gpus_per_lane 4` | two GPUs each: the trainer splits the model over two (policy `device_map`), vLLM serves it over two (`--tensor-parallel-size 2` in the sweep's `vllm_args`); for models too large for one GPU, e.g. PEAR's 27B on 48 GB GPUs (`configs/sweeps/metaworld_pear.yaml`, `--gpus 4`) |
 | `--set`, `--group`, `--max_hours`, `--tag`, `--dry_run` | as for `scripts/sagemaker_submit.py` |
 
 Every submit registers a new revision of the job definition (`<ecr_repository>-gpu<gpus>`) pointing at the
