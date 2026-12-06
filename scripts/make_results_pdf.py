@@ -922,6 +922,41 @@ def table_probes():
     return "\n".join(lines)
 
 
+def table_converged(D):
+    """Converged runs of the object/goal-in-text study: start (RL step 0: right after cloning, or the untrained model) and
+    the mean of the last six evals (training and held-out tasks)."""
+    rows = [("RL from the untrained 9B (short reasoning)", [
+                ("ML10, object", "ro9_ml10"), ("ML10, object + goal", "rog9_ml10"),
+                ("ML45, object", "ro9_ml45"), ("ML45, object + goal", "rog9_ml45"),
+                ("ML45, object + KL 0.05 to the base", "rok9_ml45"), ("ML45, object + goal, 24 groups/step", "rog24_ml45")]),
+            ("4B clone, then RL (lr 2e-6)", [
+                ("ML10, object", "oc_ml10"), ("ML10, object + goal", "ogc_ml10"),
+                ("ML45, object", "oc_ml45"), ("ML45, object + goal", "ogc_ml45")]),
+            ("9B clone, then RL", [
+                ("ML10, object + goal", "ogc9_ml10"), ("ML45, object + goal", "ogc9_ml45"),
+                ("ML10, object + goal, a reason before each move", "ogr9_ml10"),
+                ("ML45, object + goal, a reason before each move", "ogr9_ml45")])]
+    lines = [r"\begin{tabular}{lrrrrr}", r"\toprule",
+             r"Run & Steps & \multicolumn{2}{c}{Training tasks} & \multicolumn{2}{c}{Held-out tasks} \\",
+             r" & & start & converged & start & converged \\", r"\midrule"]
+    for head, items in rows:
+        lines.append(rf"\multicolumn{{6}}{{l}}{{\emph{{{head}}}}} \\")
+        for name, k in items:
+            if k not in D:
+                continue
+            xs, tr = series(D[k], "eval/train_tasks/success")
+            _, ho = series(D[k], "eval/heldout_tasks/success")
+            if len(xs) < 6:
+                continue
+            ev = sorted({x: (a, b) for x, a, b in zip(xs, tr, ho)}.items())
+            last = ev[-6:]
+            ctr, cho = sum(a for _, (a, _) in last) / 6, sum(b for _, (_, b) in last) / 6
+            lines.append(f"\\quad {tex_escape(name)} & {int(ev[-1][0])} & {ev[0][1][0]:.2f} & {ctr:.2f} & {ev[0][1][1]:.2f} & "
+                         f"\\textbf{{{cho:.2f}}} \\\\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines)
+
+
 def write_tables(D):
     os.makedirs(TAB, exist_ok=True)
     for name, fn in (("clones", table_clones), ("runs", table_runs)):
@@ -929,6 +964,8 @@ def write_tables(D):
             f.write(fn(D) + "\n")
     with open(os.path.join(TAB, "probes.tex"), "w") as f:
         f.write(table_probes() + "\n")
+    with open(os.path.join(TAB, "converged.tex"), "w") as f:
+        f.write(table_converged(D) + "\n")
 
 
 # ----------------------------------------------------------------------------- build

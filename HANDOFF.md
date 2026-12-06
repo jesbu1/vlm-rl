@@ -1,6 +1,6 @@
 # Handoff: VLM RL on Metaworld (ML10 / ML45)
 
-State as of 2026-11-26. Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
+State as of 2026-12-06 (every run finished; nothing running). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
 result with figures and the reasoning behind each decision. The [docs site](docs/index.md) (`mkdocs serve`) explains the
 code.
 
@@ -8,10 +8,14 @@ code.
 
 - **Goal:** get a VLM policy to work on Metaworld **ML10 / ML45** with as little engineering as possible: no per-task
   code, only levers that apply to every task.
-- **What works:** cloning Metaworld's scripted experts (behaviour cloning, "BC") through our text interface, on many
-  task variations, then optional RL. With Qwen3.5-4B (LoRA) this gives **0.73 on ML45's 45 training tasks** (the experts
-  score 0.82 through the same interface) and **0.69 on ML10's 10 training tasks**.
-- **What doesn't yet:** **held-out tasks.** The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
+- **What works (best recipe):** clone Metaworld's scripted experts with Qwen3.5-4B (LoRA), telling the policy every turn
+  where the task's object is relative to the hand (Metaworld's own observation) and, at the first turn, where the goal
+  is, with camera-aligned axes and the text history; then RL at lr 2e-6 until it plateaus. Converged: **ML10 0.99
+  training / 0.38 held-out, ML45 0.86 / 0.41**, zero-shot on the held-out tasks (image-only clones: 0.60 / 0.02 and
+  0.49 / 0.12; the experts score 0.91 and 0.82 on the training tasks through this interface). All converged numbers:
+  the "converged" table in the PDF. The flags are under "Running things" below.
+- **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
+  stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
   read the instruction: with another task's instruction their training-task success falls by half or more. They fail
   held-out tasks because those need motions no training task demonstrated (ML10 never shows pulling a drawer open).

@@ -880,14 +880,32 @@ box-close $\approx$0.45, door-lock 0.56--0.89, door-unlock 0.65--0.90, hand-inse
 training 0.91 and held-out 0.19 (0.16--0.21 over steps 100--150; sweep-into 0.82--0.94). ML45 with the object only converged at training
 0.84 and held-out 0.15 (steps 90--140; 0.16 right after cloning): without the goal, RL adds nothing on ML45's held-out
 tasks. \emph{Qwen3.5-9B with the same recipe} (object and goal): right after cloning ML10 0.85 / 0.38 and ML45
-0.81 / 0.37, against the 4B's 0.89 / 0.34 and 0.78 / 0.30. On ML10 the 9B converged at training 0.93 and held-out 0.33
-(steps 80--130; drawer-open 0.6--0.8, sweep-into $\approx$0.8, lever-pull $\approx$0.2), not above the 4B's 0.99 / 0.38: at
+0.81 / 0.37, against the 4B's 0.89 / 0.34 and 0.78 / 0.30. On ML10 the 9B converged at training 0.93 and held-out 0.32
+(steps 90--140; drawer-open 0.6--0.8, sweep-into $\approx$0.8, lever-pull $\approx$0.2), not above the 4B's 0.99 / 0.38: at
 convergence the larger model does not transfer more. ML45, converged: training 0.85, held-out 0.37 (steps 80--130;
 peak 0.41, bin-picking up to 0.35), against the 4B's 0.86 / 0.41: the same.
 \emph{9B clones that state a one-sentence reason before each move} (\code{bc\_rationale}, written by the base model):
 right after cloning ML10 0.85 / 0.25 and ML45 0.80 / 0.25, below the answer-only 9B clones (0.38, 0.37). ML10 converged at
-training 0.95 and held-out 0.25 (steps 110--160), below the answer-only clones (9B 0.33, 4B 0.38): cloned reasons cost
-transfer here, as they did in the image-only setting. ML45 (running): 0.79 / 0.38 at step 110 (box-close 0.50).
+training 0.95 and held-out 0.25 (steps 110--160), below the answer-only clones (9B 0.32, 4B 0.38): cloned reasons cost
+transfer here, as they did in the image-only setting. On ML45 the reasoning clone converged at 0.81 / 0.36, the same
+held-out level as the answer-only 9B clone (0.37) with a different profile (box-close up to 0.68, hand-insert up to
+0.41, door-lock lower).
+
+\begin{table}[h]
+\centering\small
+\input{tables/converged.tex}
+\caption{Every run of the object/goal-in-text study, run until training and held-out success plateaued (3-eval means no
+higher than 60 steps earlier). Start: RL step 0 (right after cloning, or the untrained model). Converged: mean of the last
+six evals (100 held-out episodes each; differences below about 0.05 are noise). Object: the task's object relative to
+the hand every turn; goal: the goal offset at the first turn; all with camera-aligned axes and the text history.}
+\label{tab:converged}
+\end{table}
+
+\takeaway{Telling the policy where the task's object is (and the goal, at the start) is what made held-out tasks
+transfer: the 4B clone then RL converges at 0.38 (ML10) and 0.41 (ML45) held-out, against 0.02 and 0.12 for
+image-only clones, with training tasks at or above the scripted experts. RL from an untrained reasoning model given the
+same information transfers too (0.30 on ML10) but learns fewer training tasks. Neither a 9B model nor cloned reasons
+beat the 4B answer-only clone.}
 
 \begin{figure}[h]
 \centering\includegraphics[width=\linewidth]{figures/objclone.pdf}
