@@ -112,10 +112,15 @@ def rollout_pooled(generate: Generate, tasks: Sequence[RolloutTask], max_images:
                    last_tokens: Callable[[], list[int]] | None = None,
                    max_frames: int | None = None,
                    last_logprobs: Callable[[], list] | None = None,
-                   thinking: bool = False, last_gen_ids: Callable[[], list] | None = None) -> list[list[Trajectory]]:
+                   thinking: bool = False, last_gen_ids: Callable[[], list] | None = None,
+                   history_answers_only: bool = False) -> list[list[Trajectory]]:
     """``rollout`` over several tasks at once (e.g. eval sets on different mazes): each round, the
     unfinished episodes of *all* tasks share one ``generate`` call, then every task steps its own env on
-    its active slots. Returns one trajectory list per task, in task order."""
+    its active slots. Returns one trajectory list per task, in task order.
+
+    ``history_answers_only`` (with ``thinking``): earlier replies stay in the context as their final answers only, not
+    their reasoning (long thinking over 15 turns would overflow the context; PEAR keeps it within a 256k budget).
+    ``Turn.response`` keeps the full reply."""
     assert on_invalid in ("terminate", "noop")
     obs, trajs = [], []
     for task in tasks:
@@ -146,7 +151,8 @@ def rollout_pooled(generate: Generate, tasks: Sequence[RolloutTask], max_images:
         still = []
         for j, ((i, k), text, a) in enumerate(zip(active, texts, parsed)):
             tr = trajs[i][k]
-            tr.messages.append({"role": "assistant", "content": [{"type": "text", "text": scrub_media_tokens(text)}]})
+            kept = answers[j] if history_answers_only and answers[j] is not None else text
+            tr.messages.append({"role": "assistant", "content": [{"type": "text", "text": scrub_media_tokens(kept)}]})
             if j not in res_of:                      # invalid action -> episode over (PEAR)
                 # state is unchanged: carry the latest step info + scalar obs extras (e.g. "dist")
                 info = dict(tr.turns[-1].result.info) if tr.turns else {}

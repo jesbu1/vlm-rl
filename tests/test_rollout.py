@@ -298,3 +298,18 @@ def test_expert_rollout_dart_noise_perturbs_execution_not_labels(umaze, rng):
     turns = [t for tr in trajs for t in tr.turns]
     assert all(np.allclose(itf.parse_action(t.response), itf.parse_action(itf.format_action(expert))) for t in turns)
     assert all(not np.allclose(t.action[:2], itf.parse_action(t.response)[:2]) for t in turns)   # executed: noisy
+
+
+def test_history_answers_only_keeps_answers_in_context_and_full_replies_on_turns(umaze, rng):
+    from vlmrl.rollout import rollout_pooled, RolloutTask
+    itf = umaze.interface
+    reply = "long reasoning here</think>" + itf.format_action(np.array([0.2, 0.1]))
+    task = RolloutTask(umaze.make_vec_env(), itf, umaze.train_sampler.sample(2, rng), [0, 1], 3)
+    trajs = rollout_pooled(lambda convs: [reply for _ in convs], [task], thinking=True, history_answers_only=True)[0]
+    for tr in trajs:
+        said = [m["content"][0]["text"] for m in tr.messages if m["role"] == "assistant"]
+        assert said and all("reasoning" not in x for x in said)
+        assert all(t.response == reply for t in tr.turns)
+    task = RolloutTask(umaze.make_vec_env(), itf, umaze.train_sampler.sample(1, rng), [0], 2)
+    full = rollout_pooled(lambda convs: [reply for _ in convs], [task], thinking=True)[0][0]
+    assert any("reasoning" in m["content"][0]["text"] for m in full.messages if m["role"] == "assistant")

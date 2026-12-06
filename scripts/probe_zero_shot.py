@@ -87,6 +87,8 @@ def main() -> None:
     ap.add_argument("--top_p", type=float, default=1.0)
     ap.add_argument("--max_frames", type=int, default=1, help="earlier turns kept in context (-1 = all)")
     ap.add_argument("--max_images", type=int, default=None)
+    ap.add_argument("--history_answers_only", action="store_true",
+                    help="with --thinking: earlier replies stay in context as their final answers only")
     ap.add_argument("--on_invalid", default="noop", choices=("noop", "terminate"))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--request_timeout", type=float, default=3600.0, help="seconds per generation request")
@@ -110,7 +112,8 @@ def main() -> None:
     max_frames = None if a.max_frames < 0 else a.max_frames
     t0 = time.time()
     out = rollout_pooled(lambda convs: gen.generate(convs, a.max_new_tokens, a.temperature, a.top_p),
-                         tasks, a.max_images, on_invalid=a.on_invalid, max_frames=max_frames, thinking=a.thinking)
+                         tasks, a.max_images, on_invalid=a.on_invalid, max_frames=max_frames, thinking=a.thinking,
+                         history_answers_only=a.history_answers_only)
     m = {"model": a.model, "thinking": a.thinking, "chat_template_kwargs": json.loads(a.chat_template_kwargs),
          "max_new_tokens": a.max_new_tokens, "temperature": a.temperature, "max_frames": a.max_frames, "max_images": a.max_images,
          "env_kwargs": kw, "seconds": time.time() - t0}
