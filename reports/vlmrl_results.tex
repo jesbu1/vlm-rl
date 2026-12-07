@@ -937,6 +937,40 @@ without a readable move on training tasks.}
 settings): at step 40 it has learned drawer-close (0.64) and nothing else (training tasks 0.04; the 4B had 0.10, with
 some reach and window-open), and 0 on every held-out task.
 
+\section{Starting from PEAR's checkpoint}
+\label{sec:pear}
+PEAR's released model (\code{mit-han-lab/Qwen3.8-27B-PEAR}: the Qwen3.5 architecture at 27B, RL-trained on LIBERO and
+RoboDojo) was never trained on Metaworld. Zero-shot with our interface (camera axes, scene notes, text history with
+earlier replies kept as their answers only, the object's position every turn and the goal at the start), thinking at
+temperature 0.6:
+
+\begin{center}\small
+\begin{tabular}{llrr}
+\toprule
+Benchmark (episodes) & Reasoning effort & Training tasks & Held-out tasks \\
+\midrule
+ML10 (30 + 30) & low (about 250 tokens per move) & 0.30 & 0.50 \\
+ML10 (30 + 30) & xhigh (about 1.5k tokens per move) & 0.40 & \textbf{0.67} \\
+ML10 (100 + 100, the RL run's step-0 eval) & low & 0.24 & 0.37 \\
+ML45 (90 + 50) & low & 0.37 & 0.28 \\
+ML45 (100 + 100, the RL run's step-0 eval) & low & 0.43 & 0.34 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Untrained, PEAR transfers to held-out tasks about as well as our best trained policy (the object-and-goal clone after
+RL: 0.38 on ML10, 0.41 on ML45), and better at xhigh effort: on ML10 it solves door-close and drawer-open every time,
+sweep-into 0.60 and lever-pull 0.33 (shelf-place 0). Its training-task success is lower than our clones' (0.24--0.43 vs
+0.86--0.99): it reasons its way to many tasks but lacks the clones' precise grasping (pick-place 0.33 on ML45, push
+0.2). PEAR's robot RL gives the transfer our training could not; our object-relative cloning gives the precision.
+
+\textbf{Training it on 48 GB GPUs.} LoRA does not by itself make a 27B model fit: the frozen bf16 base (about 55 GB) must
+be in memory. Runs use 4-GPU lanes (\code{--gpus\_per\_lane 4}, \code{configs/sweeps/metaworld\_pear.yaml}): the trainer
+splits the model over two L40S (\code{device\_map}, with \code{device\_max\_memory} leaving the first GPU room for
+MuJoCo's renderers) and vLLM serves it over the other two (tensor parallel). One RL step (8 groups of 8 episodes,
+low-effort thinking) takes about 25 minutes of rollouts and 40 minutes of training. Running: RL from PEAR on ML10 and
+ML45 (low effort, object and goal), to convergence.
+
 \section{Methodology lessons}
 \label{sec:noise}
 \begin{itemize}

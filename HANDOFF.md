@@ -14,6 +14,11 @@ code.
   training / 0.38 held-out, ML45 0.86 / 0.41**, zero-shot on the held-out tasks (image-only clones: 0.60 / 0.02 and
   0.49 / 0.12; the experts score 0.91 and 0.82 on the training tasks through this interface). All converged numbers:
   the "converged" table in the PDF. The flags are under "Running things" below.
+- **PEAR's checkpoint transfers best, untrained.** `mit-han-lab/Qwen3.8-27B-PEAR` with the same interface (object + goal,
+  history, camera axes, scene notes; thinking): zero-shot ML10 held-out 0.50 at low reasoning effort and **0.67 at
+  xhigh** (30 episodes; 0.37 on 100 at low), ML45 held-out 0.28–0.34, with lower training-task success than our clones
+  (0.24–0.43). RL from it on ML10 / ML45 runs on 4-GPU L40S lanes (no H100s needed; see "Running things"). PDF section
+  "Starting from PEAR's checkpoint".
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
   stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do

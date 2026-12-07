@@ -917,7 +917,7 @@ def table_probes():
     for r in rows:
         if r.get("pending"):
             continue
-        lines.append(f"{r['model'].replace('Qwen3.5-', '')} & {r['reasoning']} & {r['frame']} & {yes(r['notes'])} & "
+        lines.append(f"{r['model'].replace('Qwen3.5-', '').replace('PEAR-27B', 'PEAR (27B)')} & {r['reasoning']} & {r['frame']} & {yes(r['notes'])} & "
                      f"{yes(r['history'])} & {yes(r['object'])} & {yes(r['goal'])} & {r['train']:.2f} & "
                      f"{r['heldout']:.2f} & {r['invalid_train']:.2f} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}"]
