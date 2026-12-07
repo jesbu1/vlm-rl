@@ -658,5 +658,83 @@
   },
   "max_new_tokens": 12288,
   "temperature": 0.6
+ },
+ {
+  "model": "Qwen3.5-27B",
+  "reasoning": "thinking",
+  "frame": "camera",
+  "notes": true,
+  "history": true,
+  "object": true,
+  "goal": true,
+  "job": "vlmrl-probe-q35-27b-objgoal2-ml10",
+  "train": 0.5,
+  "heldout": 0.5,
+  "invalid_train": 0.13186702186702187,
+  "invalid_heldout": 0.0690873015873016,
+  "reply_chars": 21859.934246575343,
+  "episodes": [
+   30,
+   30
+  ],
+  "train_tasks": {
+   "basketball-v3": 0.0,
+   "button-press-topdown-v3": 0.5,
+   "door-open-v3": 0.0,
+   "drawer-close-v3": 1.0,
+   "peg-insert-side-v3": 0.0,
+   "push-v3": 0.6666666666666666,
+   "reach-v3": 1.0,
+   "sweep-v3": 1.0,
+   "window-open-v3": 1.0
+  },
+  "heldout_tasks": {
+   "door-close-v3": 1.0,
+   "drawer-open-v3": 0.2857142857142857,
+   "lever-pull-v3": 0.0,
+   "shelf-place-v3": 0.0,
+   "sweep-into-v3": 0.8
+  },
+  "max_new_tokens": 12288,
+  "temperature": 0.6
+ },
+ {
+  "model": "PEAR-27B",
+  "reasoning": "xhigh, PEAR protocol",
+  "frame": "world",
+  "notes": false,
+  "history": true,
+  "object": false,
+  "goal": false,
+  "job": "vlmrl-probe-pear-native2-ml10",
+  "train": 0.03333333333333333,
+  "heldout": 0.06666666666666667,
+  "invalid_train": 0.24999999999999997,
+  "invalid_heldout": 0.2577777777777778,
+  "reply_chars": 19276.37528604119,
+  "episodes": [
+   30,
+   30
+  ],
+  "train_tasks": {
+   "basketball-v3": 0.0,
+   "button-press-topdown-v3": 0.0,
+   "door-open-v3": 0.0,
+   "drawer-close-v3": 0.5,
+   "peg-insert-side-v3": 0.0,
+   "push-v3": 0.0,
+   "reach-v3": 0.0,
+   "sweep-v3": 0.0,
+   "window-open-v3": 0.0
+  },
+  "heldout_tasks": {
+   "door-close-v3": 0.0,
+   "drawer-open-v3": 0.14285714285714285,
+   "lever-pull-v3": 0.0,
+   "shelf-place-v3": 0.0,
+   "sweep-into-v3": 0.2
+  },
+  "max_new_tokens": 12288,
+  "temperature": 0.6
  }
 ]

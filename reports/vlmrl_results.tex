@@ -962,7 +962,15 @@ ML45 (100 + 100, the RL run's step-0 eval) & low & 0.43 & 0.34 \\
 RL: 0.38 on ML10, 0.41 on ML45), and better at xhigh effort: on ML10 it solves door-close and drawer-open every time,
 sweep-into 0.60 and lever-pull 0.33 (shelf-place 0). Its training-task success is lower than our clones' (0.24--0.43 vs
 0.86--0.99): it reasons its way to many tasks but lacks the clones' precise grasping (pick-place 0.33 on ML45, push
-0.2). PEAR's robot RL gives the transfer our training could not; our object-relative cloning gives the precision.
+0.2).
+
+\textbf{Most of that comes from the interface and the model's size, not from PEAR's robot training.} The base model PEAR was
+trained from, Qwen3.5-27B, with the same interface and thinking: ML10 0.50 / 0.50 (train push 0.67, sweep 1.00; held-out
+door-close 1.00, sweep-into 0.80, drawer-open 0.29, lever-pull 0). PEAR is ahead on the held-out drawer-open (1.00) and
+lever-pull (0.33), which its LIBERO training plausibly helps, and behind on push and sweep; with 30 episodes per set,
+0.67 against 0.50 is within noise. PEAR with its own protocol (state JSON with absolute positions, every image in
+context, no object or goal positions) scores 0.03 / 0.07 with 25\% of replies unfinished: on Metaworld the interface
+matters far more than which 27B checkpoint reads it.
 
 \textbf{Training it on 48 GB GPUs.} LoRA does not by itself make a 27B model fit: the frozen bf16 base (about 55 GB) must
 be in memory. Runs use 4-GPU lanes (\code{--gpus\_per\_lane 4}, \code{configs/sweeps/metaworld\_pear.yaml}): the trainer
