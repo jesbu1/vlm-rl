@@ -68,7 +68,8 @@ def rollout(generate: Generate, env: VecEnv, interface: TextInterface, start_sta
             on_invalid: str = "terminate", max_context_tokens: int | None = None,
             last_tokens: Callable[[], list[int]] | None = None,
             max_frames: int | None = None, last_logprobs: Callable[[], list] | None = None,
-            thinking: bool = False, last_gen_ids: Callable[[], list] | None = None) -> list[Trajectory]:
+            thinking: bool = False, last_gen_ids: Callable[[], list] | None = None,
+            history_answers_only: bool = False) -> list[Trajectory]:
     """Run ``len(start_states)`` episodes in lock-step. Each round, every unfinished episode gets one
     generation (batched) and one env step (batched over the still-active slots).
 
@@ -83,7 +84,7 @@ def rollout(generate: Generate, env: VecEnv, interface: TextInterface, start_sta
     """
     return rollout_pooled(generate, [RolloutTask(env, interface, start_states, group_ids, max_turns)],
                           max_images, on_invalid, max_context_tokens, last_tokens, max_frames, last_logprobs,
-                          thinking, last_gen_ids)[0]
+                          thinking, last_gen_ids, history_answers_only)[0]
 
 
 def final_answer(text: str, thinking: bool = False) -> str | None:
@@ -151,7 +152,9 @@ def rollout_pooled(generate: Generate, tasks: Sequence[RolloutTask], max_images:
         still = []
         for j, ((i, k), text, a) in enumerate(zip(active, texts, parsed)):
             tr = trajs[i][k]
-            kept = answers[j] if history_answers_only and answers[j] is not None else text
+            # a reply that never finished its reasoning has no answer: keep nothing of it (the next observation says the
+            # move was invalid), not its unfinished thinking (up to max_new_tokens, which overflowed a 32k context)
+            kept = (answers[j] or "") if history_answers_only else text
             tr.messages.append({"role": "assistant", "content": [{"type": "text", "text": scrub_media_tokens(kept)}]})
             if j not in res_of:                      # invalid action -> episode over (PEAR)
                 # state is unchanged: carry the latest step info + scalar obs extras (e.g. "dist")

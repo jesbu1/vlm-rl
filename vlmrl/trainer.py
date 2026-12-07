@@ -90,6 +90,9 @@ class TrainConfig:
     bc_rationale_temperature: float = 0.3
     micro_batch_size: int = 1                           # sequences per forward/backward
     device_map: str | None = None                       # e.g. "balanced": split the model over the visible GPUs (27B+)
+    # with thinking and a text history: earlier replies stay in the context as their final answers only (the trained
+    # reply keeps its reasoning: per-turn samples train the generated ids)
+    history_answers_only: bool = False
     # generation
     max_new_tokens: int = 256
     temperature: float = 1.0
@@ -503,7 +506,7 @@ class Trainer:
         out = rollout_pooled(self._gen(c.eval_temperature), tasks, c.max_images, on_invalid=c.eval_on_invalid or c.on_invalid,
                              max_context_tokens=c.max_context_tokens,
                              last_tokens=lambda: getattr(self.generator, "last_num_tokens", []),
-                             max_frames=c.max_frames, thinking=self._thinking)
+                             max_frames=c.max_frames, thinking=self._thinking, history_answers_only=c.history_answers_only)
         by_set = {s["name"]: trajs for s, trajs in zip(self.eval_sets, out)}
         m = {}
         for es, (name, trajs) in zip(self.eval_sets, by_set.items()):
@@ -526,7 +529,8 @@ class Trainer:
                        c.max_images, on_invalid=c.on_invalid, max_context_tokens=c.max_context_tokens,
                        last_tokens=lambda: getattr(self.generator, "last_num_tokens", []), max_frames=c.max_frames,
                        last_logprobs=lambda: getattr(self.generator, "last_logprobs", []), thinking=self._thinking,
-                       last_gen_ids=lambda: getattr(self.generator, "last_gen_ids", []))
+                       last_gen_ids=lambda: getattr(self.generator, "last_gen_ids", []),
+                       history_answers_only=c.history_answers_only)
 
     def dump_episode(self, tr, tag, step=None):
         """Write a video (mp4 or gif) + transcript to out_dir/episodes; returns (transcript, video path or None)."""

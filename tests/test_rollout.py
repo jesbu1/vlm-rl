@@ -310,6 +310,11 @@ def test_history_answers_only_keeps_answers_in_context_and_full_replies_on_turns
         said = [m["content"][0]["text"] for m in tr.messages if m["role"] == "assistant"]
         assert said and all("reasoning" not in x for x in said)
         assert all(t.response == reply for t in tr.turns)
+    unfinished = "thinking that never ends"
+    task = RolloutTask(umaze.make_vec_env(), itf, umaze.train_sampler.sample(1, rng), [0], 2)
+    tr = rollout_pooled(lambda convs: [unfinished for _ in convs], [task], on_invalid="noop", thinking=True,
+                        history_answers_only=True)[0][0]
+    assert all(m["content"][0]["text"] == "" for m in tr.messages if m["role"] == "assistant")   # nothing kept
     task = RolloutTask(umaze.make_vec_env(), itf, umaze.train_sampler.sample(1, rng), [0], 2)
     full = rollout_pooled(lambda convs: [reply for _ in convs], [task], thinking=True)[0][0]
     assert any("reasoning" in m["content"][0]["text"] for m in full.messages if m["role"] == "assistant")
