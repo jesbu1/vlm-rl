@@ -130,6 +130,8 @@ def main(argv=None):
     ap.add_argument("--only", default="", metavar="REGEX", help="only runs whose name matches")
     ap.add_argument("--max_hours", type=float, default=None, help="per-machine time limit (default: config max_hours)")
     ap.add_argument("--name", default="", help="job name (default: vlmrl-<group>-<timestamp>)")
+    ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                    help="extra container environment for this job, e.g. MUJOCO_GL=osmesa (CPU rendering)")
     ap.add_argument("--allow_missing_secrets", action="store_true")
     ap.add_argument("--dry_run", action="store_true")
     ap.add_argument("--image", action="store_true", help="print the image URI for this commit and exit")
@@ -156,6 +158,11 @@ def main(argv=None):
     shards = a.shards or max(1, math.ceil(n_runs / lanes))
     names = list(cfg.get("secret_env") or [])
     env = sm.secret_env(names, allow_missing=a.allow_missing_secrets or a.dry_run)
+    for kv in a.env:
+        k, _, v = kv.partition("=")
+        if not k or not _:
+            ap.error(f"--env needs KEY=VALUE, got {kv!r}")
+        env[k] = v
     name = a.name or sm.job_name(group)
     jd = job_definition(cfg, image)
     print(f"{n_runs} runs -> {shards} machine(s) x {lanes} lane(s), {gpl} GPU(s) per lane")
