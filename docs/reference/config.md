@@ -85,6 +85,7 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | `bc_rationale_temperature` | `float` | `0.3` |  |
 | `micro_batch_size` | `int` | `1` | sequences per forward/backward |
 | `device_map` | `str \| None` | `null` | e.g. "balanced": split the model over the visible GPUs (27B+) |
+| `device_max_memory` | `dict` | `{}` | with device_map: weights per GPU, e.g. {0: 20GiB, 1: 44GiB} |
 
 ## reply keeps its reasoning: per-turn samples train the generated ids)
 

@@ -84,7 +84,7 @@ class HFPolicy:
                  lora_rank: int = 0, lora_alpha: int = 32, lora_targets: str = "all-linear",
                  processor_kwargs: dict | None = None, logprob_chunk: int = 1024,
                  chat_template_kwargs: dict | None = None, freeze: str = "", fp32_master: bool = True,
-                 fp32_frozen: bool = False, device_map: str | None = None):
+                 fp32_frozen: bool = False, device_map: str | None = None, max_memory: dict | None = None):
         """Full fine-tuning (``lora_rank=0``): parameters whose name fully matches the regex ``freeze`` stay
         frozen; with ``fp32_master`` the trainable ones are kept in fp32 while the forward pass runs under
         bf16/fp16 autocast. (Plain bf16 weights silently drop most updates: at lr 1e-6 an Adam step is
@@ -92,7 +92,8 @@ class HFPolicy:
         already (PEFT).
 
         ``device_map`` (e.g. ``"balanced"``): split the model over every visible GPU (accelerate), for models whose
-        weights do not fit one GPU (a 27B model in bf16 is ~55 GB). Inputs go to the first GPU."""
+        weights do not fit one GPU (a 27B model in bf16 is ~55 GB). Inputs go to the first GPU. ``max_memory`` caps the
+        weights per GPU (``{0: "20GiB", 1: "44GiB"}``), e.g. to leave the first GPU room for MuJoCo's renderers."""
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         self.device = device or ("cuda" if torch.cuda.is_available() else
@@ -107,9 +108,11 @@ class HFPolicy:
         if attn_implementation:
             kw["attn_implementation"] = attn_implementation
         self.device_map = device_map
+        self.max_memory = {int(k): str(v) for k, v in (max_memory or {}).items()} or None
         if device_map:
             self.device = "cuda:0" if self.device == "cuda" else self.device
-            self.model = AutoModelForImageTextToText.from_pretrained(model_name, device_map=device_map, **kw)
+            self.model = AutoModelForImageTextToText.from_pretrained(model_name, device_map=device_map,
+                                                                     max_memory=self.max_memory, **kw)
         else:
             self.model = AutoModelForImageTextToText.from_pretrained(model_name, **kw).to(self.device)
         self.model.config.use_cache = False
@@ -398,7 +401,8 @@ class HFPolicy:
             from transformers import AutoModelForImageTextToText
             src = getattr(self, "ref_path", None) or self.model_name   # ref_path: e.g. the BC clone (kl_ref=clone)
             if getattr(self, "device_map", None):
-                self._ref = AutoModelForImageTextToText.from_pretrained(src, dtype=self.dtype, device_map=self.device_map)
+                self._ref = AutoModelForImageTextToText.from_pretrained(src, dtype=self.dtype, device_map=self.device_map,
+                                                                        max_memory=getattr(self, "max_memory", None))
             else:
                 self._ref = AutoModelForImageTextToText.from_pretrained(src, dtype=self.dtype).to(self.device)
             self._ref.eval().requires_grad_(False)

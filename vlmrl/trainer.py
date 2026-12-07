@@ -90,6 +90,7 @@ class TrainConfig:
     bc_rationale_temperature: float = 0.3
     micro_batch_size: int = 1                           # sequences per forward/backward
     device_map: str | None = None                       # e.g. "balanced": split the model over the visible GPUs (27B+)
+    device_max_memory: dict = field(default_factory=dict)  # with device_map: weights per GPU, e.g. {0: 20GiB, 1: 44GiB}
     # with thinking and a text history: earlier replies stay in the context as their final answers only (the trained
     # reply keeps its reasoning: per-turn samples train the generated ids)
     history_answers_only: bool = False
@@ -240,7 +241,8 @@ class Trainer:
             gradient_checkpointing=cfg.gradient_checkpointing, lora_rank=cfg.lora_rank,
             lora_alpha=cfg.lora_alpha, lora_targets=cfg.lora_targets, processor_kwargs=cfg.processor_kwargs,
             chat_template_kwargs=cfg.chat_template_kwargs, freeze=cfg.freeze, fp32_master=cfg.fp32_master,
-            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map)
+            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map,
+            max_memory=dict(cfg.device_max_memory) if cfg.device_max_memory else None)
         if cfg.rollout_backend not in ("hf", "vllm"):
             raise ValueError(f"unknown rollout_backend {cfg.rollout_backend!r}")
         params = [p for p in self.policy.model.parameters() if p.requires_grad]
