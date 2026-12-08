@@ -976,8 +976,13 @@ matters far more than which 27B checkpoint reads it.
 be in memory. Runs use 4-GPU lanes (\code{--gpus\_per\_lane 4}, \code{configs/sweeps/metaworld\_pear.yaml}): the trainer
 splits the model over two L40S (\code{device\_map}, with \code{device\_max\_memory} leaving the first GPU room for
 MuJoCo's renderers) and vLLM serves it over the other two (tensor parallel). One RL step (8 groups of 8 episodes,
-low-effort thinking) takes about 25 minutes of rollouts and 40 minutes of training. Running: RL from PEAR on ML10 and
-ML45 (low effort, object and goal), to convergence.
+low-effort thinking) takes about 25 minutes of rollouts and 30--40 minutes of training.
+
+\textbf{RL from PEAR} (low effort, object and goal; running to convergence). On ML10 it specializes: training tasks 0.21
+$\to$ 0.27 over 30 steps while held-out tasks fall 0.36 $\to$ 0.26 (drawer-open 0.50 $\to$ 0.14), the same drift as
+RL-only reasoning from the 4B. On ML45, with 45 training tasks, held-out tasks rise with the training ones: 0.33 $\to$ 0.41
+and 0.34 $\to$ 0.44 by step 40 (door-lock 1.00, door-unlock 0.80, hand-insert up to 0.29), level with our best ML45
+policy (0.41) after 40 steps.
 
 \section{Methodology lessons}
 \label{sec:noise}
