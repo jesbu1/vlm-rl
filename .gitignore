@@ -238,3 +238,9 @@ site/
 
 # SageMaker: account-specific settings (account ids, roles, buckets, tags) stay local; see configs/sagemaker/example.yaml
 configs/sagemaker/local*.yaml
+
+# LaTeX scratch files of the results PDF build
+reports/*.aux
+reports/*.log
+reports/*.out
+reports/*.toc

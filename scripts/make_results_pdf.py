@@ -981,9 +981,13 @@ def build():
         fn(D)
     fig_expert_gain()
     write_tables(D)
+    import tempfile
+    # an empty TEXMFHOME: packages in the user's own tree (~/Library/texmf) newer than the installed LaTeX kernel broke
+    # the build (array.sty 2026-06 on a 2025-11 format: "Undefined control sequence \vcenter@text")
+    env = {**os.environ, "TEXMFHOME": tempfile.mkdtemp(prefix="texmf-empty-")}
     for _ in range(2):   # twice: table of contents and references
         r = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "vlmrl_results.tex"], cwd=OUT,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, env=env)
         if r.returncode != 0:
             print(r.stdout[-3000:])
             raise SystemExit("pdflatex failed")
