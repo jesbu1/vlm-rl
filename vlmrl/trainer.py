@@ -94,6 +94,7 @@ class TrainConfig:
     # with thinking and a text history: earlier replies stay in the context as their final answers only (the trained
     # reply keeps its reasoning: per-turn samples train the generated ids)
     history_answers_only: bool = False
+    vllm_request_timeout: float = 600.0                 # seconds per generation request (long thinking under load needs more)
     # generation
     max_new_tokens: int = 256
     temperature: float = 1.0
@@ -260,7 +261,8 @@ class Trainer:
         if cfg.rollout_backend == "vllm":
             from vlmrl.vllm_client import VLLMServerGenerator
             self.generator = VLLMServerGenerator(cfg.vllm_url, cfg.model, cfg.vllm_sync_dir or f"{cfg.out_dir}/adapters",
-                                                 chat_template_kwargs=cfg.chat_template_kwargs)
+                                                 chat_template_kwargs=cfg.chat_template_kwargs,
+                                                 request_timeout=cfg.vllm_request_timeout)
             self.generator.sync(self.policy, self.start_step)  # serve the initial / resumed policy
         else:
             self.generator = self.policy

@@ -92,6 +92,7 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | field | type | default | notes |
 |---|---|---|---|
 | `history_answers_only` | `bool` | `False` |  |
+| `vllm_request_timeout` | `float` | `600.0` | seconds per generation request (long thinking under load needs more) |
 
 ## generation
 
