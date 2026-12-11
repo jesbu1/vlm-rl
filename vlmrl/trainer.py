@@ -131,7 +131,8 @@ class TrainConfig:
     wandb_tags: str = ""                                # comma-separated
 
 
-ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld": "vlmrl.envs.metaworld:make_metaworld"}
+ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld": "vlmrl.envs.metaworld:make_metaworld",
+                "metaworld_wam": "vlmrl.envs.metaworld_wam:make_metaworld_wam"}
 
 
 def make_env_bundle(name: str, kwargs: dict) -> EnvBundle:
@@ -281,6 +282,8 @@ class Trainer:
             self.generator.sync(self.policy, self.start_step)  # serve the initial / resumed policy
         else:
             self.generator = self.policy
+        from vlmrl.rewards import bind_reward
+        bind_reward(self.reward_fn, generator=self.generator)   # a VLM judge reward uses the rollout server
         self.wandb = None
         # the standard WANDB_ENTITY / WANDB_PROJECT environment variables win over the config, so the same sweep files
         # log to anyone's own wandb (a sweep's wandb_entity is only a default)

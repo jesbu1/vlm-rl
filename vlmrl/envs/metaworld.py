@@ -17,6 +17,7 @@ Needs ``pip install -e .[metaworld]`` (pins mujoco 3.3.0: Metaworld 3.1 is incom
 from __future__ import annotations
 
 import os
+import sys
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -27,7 +28,8 @@ import numpy as np
 from vlmrl.envs.base import EnvBundle
 from vlmrl.types import Obs, StepResult
 
-os.environ.setdefault("MUJOCO_GL", "egl")   # headless rendering on GPU machines (falls back below)
+if sys.platform.startswith("linux"):            # headless rendering on GPU machines (falls back below); EGL is
+    os.environ.setdefault("MUJOCO_GL", "egl")  # invalid on macOS, where importing this module must not break MuJoCo
 
 # One-line instructions (Metaworld has no language annotations).
 TASK_TEXT = {
@@ -198,7 +200,7 @@ class MetaWorldVecEnv:
                  max_delta: float = 10.0, max_substeps: int = 40, pos_tol: float = 0.5, blocked_window: int = 6,
                  blocked_eps: float = 0.05, gain: float = 0.5, grip_steps: int = 12,
                  render_size: tuple[int, int] = (640, 480), crop: str = "center", goal_marker_scale: float = 1.0,
-                 action_frame: str = "world"):
+                 action_frame: str = "world", ref_actions: bool = False):
         """Lengths in cm. ``max_delta``: longest hand move per action; ``max_substeps``: simulator steps per turn.
         Frames are rendered at ``render_size`` (width, height) and cropped to ``image_size`` square:
         ``crop="center"`` (default) takes the central ``image_size`` pixels of the full-resolution frame: a zoom on
@@ -213,6 +215,7 @@ class MetaWorldVecEnv:
         assert crop in ("resize", "center"), crop
         assert action_frame in ("world", "camera"), action_frame
         self.action_frame = action_frame
+        self.ref_actions = ref_actions    # put the scripted expert's move at each state in Obs.extras["ref_action"]
         self._frames: dict[int, np.ndarray] = {}
         self.render_size, self.crop = tuple(render_size), crop
         self.bench_name, self.bench_seed = bench_name, seed
@@ -302,6 +305,8 @@ class MetaWorldVecEnv:
                            # the task's first object (puck, handle, button, ...) relative to the hand: Metaworld's
                            # observation has its position for every task (ML benchmarks hide only the goal)
                            "object_offset": [round(float(v), 1) for v in self.to_frame(k, (o[4:7] - o[:3]) * 100.0)],
+                           # the scripted expert's move here (for an action-alignment reward; privileged, like cloning)
+                           **({"ref_action": oracle_action(self, k).tolist()} if self.ref_actions else {}),
                            **(extras or {})})
 
     def reset(self, start_states):
@@ -679,6 +684,8 @@ class MetaWorldConfig:
     action_frame: str = "world"
     # a paragraph on the scene's conventions (the gripper, the goal marker, how grasping works), for policies that reason
     scene_notes: bool = False
+    # the scripted expert's move at every state in the observation extras ("ref_action"), for reward=action_align
+    ref_actions: bool = False
     # compact_rel* styles: every turn the task's object relative to the hand (Metaworld's observation has it; the ML
     # benchmarks hide only the goal); goal_text: the goal relative to the hand at the first turn (use with text history)
     object_text: bool = False
@@ -705,7 +712,7 @@ def make_metaworld(cfg: MetaWorldConfig | None = None, **kw) -> EnvBundle:
         make_vec_env=lambda: MetaWorldVecEnv(cfg.benchmark, cfg.seed, cfg.image_size, cfg.camera, cfg.max_delta,
                                              cfg.max_substeps, render_size=(cfg.render_width, cfg.render_height),
                                              crop=cfg.crop, gain=cfg.gain, goal_marker_scale=cfg.goal_marker_scale,
-                                             action_frame=cfg.action_frame),
+                                             action_frame=cfg.action_frame, ref_actions=cfg.ref_actions),
         interface=MetaWorldTextInterface(cfg.max_delta, cfg.prompt_style, cfg.include_state, cfg.swap_instructions,
                                          cfg.action_frame, cfg.scene_notes, cfg.object_text, cfg.goal_text),
         train_sampler=TaskSampler(cfg.benchmark, "train", cfg.seed, n_seeds=cfg.train_seeds, tasks=cfg.train_tasks),

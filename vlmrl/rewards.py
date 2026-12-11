@@ -10,6 +10,7 @@ same kind of object: ``groups -> scores``.
 from __future__ import annotations
 
 import itertools
+import re
 from typing import Callable, Protocol, Sequence
 
 import numpy as np
@@ -60,6 +61,7 @@ def combine(*terms: tuple[RewardFn, float]) -> RewardFn:
                 for i, v in enumerate(row):
                     total[gi][i] += w * v
         return total
+    fn.parts = [rf for rf, _ in terms]
     return fn
 
 
@@ -124,6 +126,7 @@ def preference_reward(model: PreferenceModel, mode: str = "winrate", max_pairs: 
                 out.append((wins / np.maximum(cnt, 1)).tolist())
         return out
 
+    fn.model = model           # bind_reward reaches a judge through this (it needs the trainer's generator)
     return fn
 
 
@@ -206,6 +209,118 @@ def mw_object_first() -> LexPreference:
     ])
 
 
+# ----------------------------------------------------------------------------- action alignment and VLM judges
+
+def action_alignment(sigma_cm: float = 2.0, grip_weight: float = 0.25, max_delta: float = 10.0,
+                     key: str = "ref_action") -> RewardFn:
+    """Per-trajectory score: how closely the policy's moves follow a reference action at each state, mean over turns.
+
+    The reference is ``turn.obs.extras[key]``, in the policy's own action space (Metaworld: dx, dy, dz in cm, then the
+    grip sign): the scripted expert at simulator states (``MetaWorldVecEnv(ref_actions=True)``), a WAM's action head at
+    imagined states (``WorldModelVecEnv`` with a ``predict_action`` WAM), or the recorded action at dataset states.
+    Each turn scores ``(1 - grip_weight) * exp(-d^2 / (2 sigma^2)) + grip_weight * [same grip]``, d the distance between
+    the two moves after both are shortened to ``max_delta`` (what the controller executes); an invalid reply scores 0.
+    Turns without a reference are skipped."""
+    def clip(v):
+        v = np.asarray(v, dtype=float)[:3]
+        n = np.linalg.norm(v)
+        return v * (max_delta / n) if n > max_delta else v
+
+    def score(t):
+        vals = []
+        for turn in t.turns:
+            ref = (turn.obs.extras or {}).get(key) if turn.obs is not None else None
+            if ref is None:
+                continue
+            if turn.action is None:
+                vals.append(0.0)
+                continue
+            a, r = np.asarray(turn.action, dtype=float), np.asarray(ref, dtype=float)
+            d = float(np.linalg.norm(clip(a) - clip(r)))
+            same_grip = float(np.sign(a[3]) == np.sign(r[3])) if len(a) > 3 and len(r) > 3 else 1.0
+            vals.append((1 - grip_weight) * float(np.exp(-0.5 * (d / sigma_cm) ** 2)) + grip_weight * same_grip)
+        return float(np.mean(vals)) if vals else 0.0
+    return per_traj(score)
+
+
+class VLMJudgePreference:
+    """P(trajectory a ends closer to completing its task than b), judged by a VLM from the two final frames.
+
+    For rollouts imagined by a world model (no ground-truth progress), or any env. ``generate(convs, max_new_tokens,
+    temperature)`` is a batched chat call; ``bind_reward`` sets it from the trainer's rollout server (``use="policy"``:
+    the model being trained; ``"base"``: its base model, adapters off, which the policy cannot drift). The judge answers
+    A or B (greedy); ``preference_reward`` asks both orders and averages, which cancels position bias. A reply that
+    names neither counts as a tie."""
+
+    PROMPT = ("Two attempts at the same robot task, each shown by its last camera frame. Task: {task} Which attempt is "
+              "closer to having completed the task? Answer with only the letter A or B.")
+
+    def __init__(self, use: str = "base", max_new_tokens: int = 16, thinking: bool = False, frames: str = "last"):
+        assert use in ("base", "policy"), use
+        self.use, self.max_new_tokens, self.thinking, self.frames = use, max_new_tokens, thinking, frames
+        self.generate = None
+
+    def bind(self, generator=None, **_):
+        if generator is None or self.generate is not None:
+            return
+        g = generator
+        if self.use == "base" and hasattr(generator, "base_model"):
+            import copy
+            g = copy.copy(generator)
+            g.current = generator.base_model          # the request names the base model: no LoRA adapter
+        self.generate = lambda convs: g.generate(convs, self.max_new_tokens, 0.0)
+
+    @staticmethod
+    def _final_frame(t):
+        for turn in reversed(t.turns):
+            img = getattr(turn.result.obs, "image", None) if turn.result is not None else None
+            if img is not None:
+                return img
+        return None
+
+    @staticmethod
+    def _task(t):
+        s = t.start_state if isinstance(t.start_state, dict) else {}
+        if s.get("instruction"):
+            return str(s["instruction"])
+        if s.get("env_name"):
+            from vlmrl.envs.metaworld import task_text
+            return task_text(str(s["env_name"]))
+        return "the task in the instruction"
+
+    def compare(self, pairs):
+        from PIL import Image
+        if self.generate is None:
+            raise RuntimeError("VLMJudgePreference is not bound to a generator (bind_reward(reward_fn, generator=...))")
+        jobs, out = [], np.full(len(pairs), 0.5)
+        for k, (a, b) in enumerate(pairs):
+            fa, fb = self._final_frame(a), self._final_frame(b)
+            if fa is None or fb is None:
+                continue
+            content = [{"type": "text", "text": "Attempt A:"}, {"type": "image", "image": Image.fromarray(np.asarray(fa))},
+                       {"type": "text", "text": "Attempt B:"}, {"type": "image", "image": Image.fromarray(np.asarray(fb))},
+                       {"type": "text", "text": self.PROMPT.format(task=self._task(a))}]
+            jobs.append((k, [{"role": "user", "content": content}]))
+        if not jobs:
+            return out
+        texts = self.generate([c for _, c in jobs])
+        for (k, _), txt in zip(jobs, texts):
+            txt = txt.rsplit("</think>", 1)[-1] if "</think>" in (txt or "") else (txt or "")
+            m = re.search(r"\b([AB])\b", txt.strip().upper())
+            out[k] = 1.0 if m and m.group(1) == "A" else 0.0 if m else 0.5
+        return out
+
+
+def bind_reward(fn, **ctx) -> None:
+    """Hand runtime objects (``generator=`` the trainer's rollout server) to every reward part that needs them (a
+    VLM judge), through ``combine`` and ``preference_reward``."""
+    model = getattr(fn, "model", None)
+    if model is not None and hasattr(model, "bind"):
+        model.bind(**ctx)
+    for part in getattr(fn, "parts", []) or []:
+        bind_reward(part, **ctx)
+
+
 # ----------------------------------------------------------------------------- registry
 
 def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
@@ -236,6 +351,13 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         # dense-reward rule (see mw_object_first: on push the dense reward alone favours holding the puck still)
         "pref_mw_obj": lambda: preference_reward(mw_object_first()),
         "mw_obj_dist": lambda: per_traj(lambda t: -_final_extra(t, "mw_obj_dist")),
+        # how closely each move follows a reference action at its state (ref_action in the observation extras: the
+        # scripted expert in the simulator, a WAM's action head in imagination); see action_alignment
+        "action_align": lambda: action_alignment(),
+        # a VLM judges the final frames pairwise (world-model rollouts have no ground-truth progress); the trainer binds
+        # it to its rollout server: the base model (adapters off), or the policy itself
+        "pref_vlm_judge": lambda: preference_reward(VLMJudgePreference(use="base")),
+        "pref_vlm_judge_policy": lambda: preference_reward(VLMJudgePreference(use="policy")),
     }
     terms = []
     for part in spec.split("+"):

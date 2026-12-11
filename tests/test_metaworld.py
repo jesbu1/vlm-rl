@@ -402,3 +402,27 @@ def test_task_sampler_weights():
     assert {s["env_name"] for s in smp.sample(30, np.random.default_rng(0))} == {"push-v3"}
     smp.weights = None
     assert len({s["env_name"] for s in smp.sample(200, np.random.default_rng(0))}) == 10
+
+
+
+def test_wam_bundle_with_the_simulator_as_wam(renderable, rng):
+    """metaworld_wam with SimWAM and live starts: first frames are the simulator's, steps go through the WAM adapter,
+    reference actions are the scripted expert's; role=eval returns the plain simulator bundle."""
+    from vlmrl.envs import metaworld_wam as W
+    kw = dict(benchmark="ML1:reach-v3", image_size=32, render_width=64, render_height=48, prompt_style="compact_rel",
+              action_frame="camera", object_text=True)
+    b = W.make_metaworld_wam(**kw)
+    starts = b.train_sampler.sample(2, rng)
+    assert starts[0]["image"].shape == (32, 32, 3) and "ref_action" in starts[0]
+    env = b.make_vec_env()
+    obs = env.reset(starts)
+    assert np.array_equal(obs[0].image, starts[0]["image"])                    # SimWAM resets to the same state
+    assert "Object:" in b.interface.observation_message(obs[0], 0, None, False)[-1]["text"]
+    r = env.step([0, 1], [np.asarray(s["ref_action"]) for s in starts])
+    assert len(r) == 2 and r[0].obs.extras["ref_action"] is not None and r[0].obs.extras["moved"] is not None
+    sim = W.make_metaworld_wam(role="eval", **kw)
+    assert isinstance(sim.make_vec_env(), M.MetaWorldVecEnv)
+    e = M.MetaWorldVecEnv("ML1:reach-v3", image_size=32, render_size=(64, 48), ref_actions=True)
+    o = e.reset([_state("ML1:reach-v3", "train", "reach-v3")])[0]
+    assert np.allclose(o.extras["ref_action"], M.oracle_action(e, 0))
+    e.close()

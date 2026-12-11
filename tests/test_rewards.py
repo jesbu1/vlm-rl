@@ -164,3 +164,54 @@ def test_lex_preference_first_differing_key_decides():
     a, b = make_traj(dist=1), make_traj(dist=3)
     pm = LexPreference([(lambda t: 0.0, 0.5), (lambda t: -t.turns[-1].result.info["dist"], 1.0)])
     assert list(pm.compare([(a, b), (b, a), (a, a)])) == [1.0, 0.0, 0.5]
+
+
+def _traj_with(actions, refs, start=None, final_image=None):
+    from vlmrl.types import Obs, StepResult, Trajectory, Turn
+    t = Trajectory(group_id=0, start_state=start or {})
+    for a, r in zip(actions, refs):
+        res_obs = Obs(image=final_image)
+        t.turns.append(Turn(Obs(extras={} if r is None else {"ref_action": r}), "reply",
+                            None if a is None else np.asarray(a, float), StepResult(res_obs, 0.0, False, info={})))
+    return t
+
+
+def test_action_alignment_scores_moves_against_the_reference():
+    from vlmrl.rewards import action_alignment
+    fn = action_alignment(sigma_cm=2.0, grip_weight=0.25)
+    same = _traj_with([[3, 0, 0, 1]], [[3, 0, 0, 1]])
+    off = _traj_with([[3, 2, 0, -1]], [[3, 0, 0, 1]])            # 2 cm off and the wrong grip
+    invalid = _traj_with([None], [[3, 0, 0, 1]])
+    long_same = _traj_with([[40, 0, 0, 1]], [[10, 0, 0, 1]])     # both shortened to the 10 cm the controller executes
+    unref = _traj_with([[1, 1, 1, 1]], [None])                   # no reference: nothing to score
+    (s,) = fn([[same, off, invalid, long_same, unref]])
+    assert s[0] == pytest.approx(1.0) and s[3] == pytest.approx(1.0)
+    assert s[1] == pytest.approx(0.75 * np.exp(-0.5)) and s[2] == 0.0 and s[4] == 0.0
+
+
+def test_vlm_judge_preference_parses_answers_and_binds_through_combine():
+    from vlmrl.rewards import VLMJudgePreference, bind_reward, combine, preference_reward
+    bright, dark = np.full((8, 8, 3), 200, np.uint8), np.zeros((8, 8, 3), np.uint8)
+    a = _traj_with([[1, 0, 0, 1]], [None], {"env_name": "push-v3"}, bright)
+    b = _traj_with([[1, 0, 0, 1]], [None], {"env_name": "push-v3"}, dark)
+    seen = []
+
+    class Gen:                                                   # judges by brightness: the brighter frame "won"
+        base_model, current = "base", "lora-7"
+
+        def generate(self, convs, max_new_tokens, temperature):
+            seen.append((self.current, temperature))
+            out = []
+            for c in convs:
+                imgs = [x["image"] for x in c[0]["content"] if x["type"] == "image"]
+                out.append("<think>hm</think> A" if np.asarray(imgs[0]).mean() > np.asarray(imgs[1]).mean() else "B.")
+            return out
+    judge = VLMJudgePreference(use="base")
+    rf = combine((preference_reward(judge), 1.0), (lambda groups: [[0.0] * len(g) for g in groups], 1.0))
+    with pytest.raises(RuntimeError):
+        rf([[a, b]])
+    bind_reward(rf, generator=Gen())
+    (s,) = rf([[a, b]])
+    assert s == [1.0, 0.0]                                       # both orders asked, position bias cancels
+    assert seen and all(m == "base" and t == 0.0 for m, t in seen)
+    assert "Push the puck" in VLMJudgePreference._task(a)

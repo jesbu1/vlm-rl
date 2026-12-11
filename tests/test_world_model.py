@@ -72,3 +72,27 @@ def test_toy_wam_bundle_rollout_with_preferences(rng):
     # the closest-to-goal trajectory gets the best preference score
     final = [t.turns[-1].result.info["dist"] for t in trajs]
     assert int(np.argmax(scores)) == int(np.argmin(final))
+
+
+def test_ref_actions_and_extra_keys_reach_the_observation():
+    from vlmrl.envs.world_model import WorldModelVecEnv
+
+    class WAM:
+        def init(self, starts):
+            return [0.0 for _ in starts]
+
+        def render(self, states):
+            return [np.zeros((4, 4, 3), np.uint8) for _ in states]
+
+        def step(self, states, actions):
+            nxt = [s + 1 for s in states]
+            return nxt, self.render(nxt), {"object_offset": [[1.0, 2.0, 3.0]] * len(nxt), "state": [[0, 0, 0, 1]] * len(nxt)}
+
+        def predict_action(self, states):
+            return np.array([[s, 0, 0, 1] for s in states], float)
+    env = WorldModelVecEnv(WAM(), carry_keys=("env_name",), extra_keys=("object_offset",))
+    obs = env.reset([{"env_name": "push-v3", "object_offset": [9.0, 9.0, 9.0], "state": [0, 0, 0, 1]}])
+    assert obs[0].extras["ref_action"].tolist() == [0, 0, 0, 1] and obs[0].extras["object_offset"] == [9.0, 9.0, 9.0]
+    r = env.step([0], [np.zeros(4)])[0]
+    assert r.obs.extras["ref_action"].tolist() == [1, 0, 0, 1] and r.obs.extras["object_offset"] == [1.0, 2.0, 3.0]
+    assert r.obs.extras["env_name"] == "push-v3" and r.obs.state is not None
