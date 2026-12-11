@@ -57,6 +57,13 @@ Trainer(cfg, bundle=bundle, reward_fn=reward_fn).train()
 Expose it to the CLI as a factory: `env=my_pkg.wam:make_bundle reward=my_pkg.wam:make_reward`.
 See [Rewards & preferences](../concepts/rewards.md) for how pairs become scores.
 
+## A trained WAM for Metaworld
+
+[Metaworld WAM](../wam.md) (`vlmrl/wam/`) is a real one: a 40M latent-diffusion world-action model, trained on scripted
+experts with noise, that predicts the next 224×224 frame, state and success for any move in the env's action space,
+and is also a policy (`predict_action`). `MetaWorldWAM` + `wam_obs` drop into `WorldModelVecEnv` with the Metaworld text
+interface unchanged.
+
 ## A runnable stand-in
 
 [`examples/toy_wam.py`](https://github.com/jesbu1/vlm-rl/blob/main/examples/toy_wam.py) is a kinematic
