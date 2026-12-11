@@ -109,7 +109,7 @@ def frame_prediction(wam: MetaWorldWAM, data: EpisodeData, horizons: Sequence[in
             a = np.where(valid[:, None], acts[np.minimum(r0 + h - 1, lim)], 0.0)
             states, frames, ex = wam.step(states, a)
             if h == 1:
-                succ_p.append(ex["success"])
+                succ_p.append(ex["success_prob"])
                 succ_y.append(s["success"][tgt])
             if h not in acc or not valid.any():
                 continue

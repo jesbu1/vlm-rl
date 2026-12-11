@@ -126,6 +126,11 @@ def test_tiny_training_and_checkpoint(ckpt, shards):
     assert len(ck["text_table"]) >= 40 and "vae_state" in ck
     d, paths = shards
     assert any(str(p).endswith(".npy") for p in d.iterdir())          # latent caches written next to the shards
+    only = train_vae(VAETrainConfig(data=paths, tasks=["push"], out=str(d / "vae_push.pt"), vae=TINY_VAE, steps=1,
+                                    batch=2, max_frames=10, val_frames=2, device="cpu"))
+    assert torch.load(only, weights_only=False)["config"]["latent_channels"] == 4
+    with pytest.raises(AssertionError):
+        train_vae(VAETrainConfig(data=paths, tasks=["sweep"], out=str(d / "v.pt"), vae=TINY_VAE, steps=1, device="cpu"))
 
 
 def test_adapter_protocol_and_policy(ckpt, shards):
@@ -139,7 +144,9 @@ def test_adapter_protocol_and_policy(ckpt, shards):
     assert a.shape == (3, 4) and set(np.unique(a[:, 3])) <= {-1.0, 1.0} and (np.linalg.norm(a[:, :3], axis=1) <= 10 + 1e-4).all()
     nxt, frames, ex = wam.step(states, np.array([[30.0, 0, 0, -1], [0, 0, 1, 0], [1, 1, 1, 1]]))
     assert len(nxt) == 3 and frames[0].shape == (IMG, IMG, 3) and frames[0].dtype == np.uint8
-    assert ex["success"].shape == (3,) and ((0 <= ex["success"]) & (ex["success"] <= 1)).all()
+    p = ex["success_prob"]
+    assert p.shape == (3,) and ((0 <= p) & (p <= 1)).all() and ex["success"].dtype == bool
+    assert np.array_equal(ex["success"], p >= 0.5) and np.array_equal(ex["done"], p)
     assert ex["state"].shape == (3, 4) and ex["object_offset"].shape == (3, 3) and ex["moved"].shape == (3, 3)
     assert np.allclose(nxt[0]["past"][-1], [10.0, 0, 0, -1])            # the executed (clipped) move is the history
     assert nxt[0]["t"] == 1 and torch.equal(nxt[0]["z"][0], states[0]["z"][1])
@@ -169,6 +176,7 @@ def test_adapter_in_world_model_vec_env_with_metaworld_interface(ckpt, shards, r
     assert all(1 <= len(t.turns) <= 3 and t.num_invalid == 0 for t in trajs)
     r = trajs[0].turns[0].result
     assert r.obs.image.shape == (IMG, IMG, 3) and "moved" in r.obs.extras and "success" in r.info
+    assert r.info["success"] == (r.info["success_prob"] >= 0.5) and r.terminated == (r.info["done"] >= 0.5)
 
 
 def test_finetune_continues_from_checkpoint(ckpt, shards, tmp_path):

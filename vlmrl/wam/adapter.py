@@ -9,7 +9,9 @@ policy (``predict_action``) and ``observe`` (advance a state with a *real* obser
 A start state needs ``image`` (the 224 crop), ``state`` (hand xyz cm + gripper opening), ``env_name`` (or
 ``instruction``) and ``object_offset``; ``goal_offset`` is optional (carried, dead-reckoned from the hand's motion, and
 fed to the model only if it was trained with ``goal=True``). One frame is enough: the history is padded with it, as in
-training. ``step`` returns 224x224 uint8 frames and extras ``success`` / ``done`` (probability that the move succeeded),
+training. ``step`` returns 224x224 uint8 frames and extras ``success_prob`` (the success head: probability that the move
+succeeded), ``success`` (``success_prob >= 0.5``, a bool: ``WorldModelVecEnv`` reads it with ``bool()``), ``done`` (the
+probability; ``WorldModelVecEnv`` thresholds it at ``done_threshold``),
 ``state`` (hand xyz cm + gripper), ``object_offset``, ``goal_offset`` and ``moved`` (cm, camera frame), the fields
 ``MetaWorldTextInterface`` reads. Moves are the env's: (dx, dy, dz) cm in the camera frame, grip < 0 close / > 0 open /
 0 keep, xyz shortened to 10 cm.
@@ -54,7 +56,7 @@ def wam_obs(frame, ex: dict, start: dict) -> Obs:
     return Obs(image=frame, state=np.asarray(ex["state"], np.float32),
                extras={"env_name": start.get("env_name"), "object_offset": ex.get("object_offset"),
                        "goal_offset": None if g is None or not np.isfinite(g).all() else g, "moved": ex.get("moved"),
-                       "wam_success": float(ex.get("success", 0.0))})
+                       "success_prob": float(ex.get("success_prob", 0.0))})
 
 
 class MetaWorldWAM:
@@ -188,7 +190,7 @@ class MetaWorldWAM:
             succ.append(p)
         p = np.concatenate(succ)
         nan3 = np.full(3, np.nan, np.float32)
-        extras = {"success": p, "done": p, "state": np.stack([n["state"][:4] for n in nxt]),
+        extras = {"success": p >= 0.5, "success_prob": p, "done": p, "state": np.stack([n["state"][:4] for n in nxt]),
                   "object_offset": np.stack([n["state"][4:7] for n in nxt]), "moved": np.stack([n["moved"] for n in nxt]),
                   "goal_offset": np.stack([n["goal_offset"] if n["goal_offset"] is not None else nan3 for n in nxt])}
         return nxt, frames, extras

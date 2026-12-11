@@ -48,6 +48,7 @@ def _log(path: str | None, rec: dict):
 @dataclass
 class VAETrainConfig:
     data: list = field(default_factory=list)      # episode shards
+    tasks: list | None = None                     # frames of these task classes only (keep held-out tasks out)
     out: str = "runs/wam/vae.pt"
     vae: VAEConfig = field(default_factory=VAEConfig)
     steps: int = 20000
@@ -65,10 +66,19 @@ def train_vae(cfg: VAETrainConfig) -> str:
     dev = _device(cfg.device)
     rng = np.random.default_rng(cfg.seed)
     torch.manual_seed(cfg.seed)
-    frames, per = [], max(1, cfg.max_frames // max(1, len(cfg.data)))
-    for p in cfg.data:
+    want = {t if t.endswith("-v3") else f"{t}-v3" for t in cfg.tasks} if cfg.tasks else None
+    paths = []
+    for p in cfg.data:                                  # shards with frames of the wanted tasks
+        with np.load(p, allow_pickle=False) as d:
+            if want is None or set(d["ep_env_name"]) & want:
+                paths.append(p)
+    assert paths, "no frames of the requested tasks"
+    frames, per = [], max(1, cfg.max_frames // len(paths))
+    for p in paths:
         with np.load(p, allow_pickle=False) as d:
             im = d["image"]
+            if want is not None:
+                im = im[np.isin(d["ep_env_name"][d["episode"]], sorted(want))]
         frames.append(im[rng.permutation(len(im))[:per]])
     frames = torch.from_numpy(np.concatenate(frames))
     n_val = min(cfg.val_frames, len(frames) // 10 + 1)

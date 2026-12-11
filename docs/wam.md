@@ -21,7 +21,7 @@ an SO-101 arm), kept small:
 | history | 8 frames, 7 past actions; noise + dropout augmentation, the level told to the model | 2 frames + the current one uncompressed, 1 past move; same augmentation (the current frame never dropped) | moves end with the hand at rest: the state is nearly Markov |
 | state | end-effector pose | hand xyz (cm), gripper opening, **object offset** (cm) | the ML benchmarks' observation has the object (they hide only the goal); the VLM prompt (`object_text`) shows it, so the WAM must predict it |
 | task | frozen Qwen2.5-0.5B instruction embedding | frozen MiniLM-L12 embedding of `metaworld.task_text`, stored in the checkpoint (`text.py`) | the VLM's own instruction; a held-out task gets its own (untrained) embedding instead of an unknown id |
-| success | – | logit on the state token, BCE on world samples | episode termination in imagined rollouts (`extras["success"]`) |
+| success | – | logit on the state token, BCE on world samples | episode termination in imagined rollouts (`extras["success_prob"]`, `done`) |
 
 ## Data
 
@@ -37,11 +37,28 @@ the expert's move (`wam/data.py::collect_episodes`). The noise mix (`wam/data.py
 
 The policy is trained on the expert's moves in the first two kinds of episodes (`policy_labels=dart`); the world model on
 every transition. Resets are deterministic per task variation (the reset seed does nothing), so diversity comes from the
-variations: the training pool uses `ML1:<task>` variations (train + test, 100 per benchmark seed) of seeds ≥ 1000, minus
-any variation within 1 cm of an evaluation variation (MT10, ML10 and ML45 at seed 0, both splits). One pool covers
-every ML45 training class, which contains every MT10 and ML10 class; a model trains on a subset of classes
+variations: the training pool uses `ML1:<task>` variations (train + test, 100 per benchmark seed) of seeds ≥ 1000.
+Evaluation uses the benchmarks' own variations at seed 0 (MT10's 50 per task, ML10's training and held-out tasks,
+ML45's held-out tasks); training variations within 0.5 mm of one are dropped. A larger margin is not possible for the
+tasks whose variations are one coordinate over ~20 cm (drawer-*, window-*, button-press-topdown, door-open, sweep): the
+100–150 evaluation variations cover that range densely (median distance to the nearest one 0.3–0.8 mm), so their
+held-out variations are interpolations. For reach / push / pick-place / peg-insert-side / basketball (2–6 coordinates)
+the nearest training variation is typically 2.5–4.6 cm away.
+
+The pool holds every MT10 and ML10 class (ML45's training classes contain both); a model trains on a subset
 (`tasks=MT10`, `tasks=ML10`). Training on ML10's classes from extra seeds is outside the ML10 protocol in the sense
-of `train_seeds > 1` (more positions of the same training tasks), not in what the held-out tasks are.
+of `train_seeds > 1` (more positions of the same training tasks), not in what the held-out tasks are. The ML10
+model's VAE is trained on ML10's training classes only (`VAETrainConfig.tasks`), so no held-out task's frames are seen.
+
+| pool | tasks | episodes | observations | size | collection (puget, 48 workers) |
+|---|---|---|---|---|---|
+| `train` | MT10 ∪ ML10 training (12) | 12 × 1200 | 163k | 6.7 GB | 4 min |
+| `train45` | ML45 training (45) | 45 × 300 | ~150k | ~6 GB | 4 min |
+| `eval` | MT10, ML10 train / test, ML45 test (seed 0) | 1 per variation: 1500 | 15k | 0.7 GB | 2 min |
+
+Scripted-expert success inside the pool (σ < 1 cm episodes / σ 1–3 cm / exploratory): reach 1.00 / 1.00 / 0.99,
+pick-place 0.91 / 0.35 / 0.34, push 0.74 / 0.32 / 0.29, peg-insert-side 0.73 / 0.43 / 0.13, basketball 0.58 / 0.20 /
+0.08, door-open 0.60 / 0.57 / 0.22, the drawer / window / button tasks 1.00 / 0.94–1.00 / 0.49–0.86.
 
 ### On-disk format
 
@@ -73,7 +90,9 @@ ref = wam.predict_action(env._states)                        # (N, 4): the WAM p
 * `init(start_states)`: a start state needs `image` (224 crop), `state` (hand xyz cm + gripper opening), `env_name` or
   `instruction`, and `object_offset`; `goal_offset` is optional (dead-reckoned from the hand's motion afterwards). One
   frame is enough: the history is padded with it, as in training.
-* `step(states, actions)` → next states, 224×224 frames, extras `success` / `done` (probability), `state`,
+* `step(states, actions)` → next states, 224×224 frames, extras `success_prob` (the success head), `success`
+  (`success_prob >= 0.5`, a bool, since `WorldModelVecEnv` reads it with `bool()`), `done` (the probability,
+  thresholded by `WorldModelVecEnv(done_threshold=0.5)`), `state`,
   `object_offset`, `goal_offset`, `moved` — what `MetaWorldTextInterface` reads (`compact_rel` with `object_text` /
   `goal_text` works unchanged). Moves are the env's: (dx, dy, dz) cm in the camera frame, grip < 0 close, > 0 open,
   0 keep, xyz shortened to 10 cm.
