@@ -30,6 +30,15 @@ def test_benchmark_splits_are_disjoint_and_sized():
     assert list(ml1) == ["push-v3"] and len(ml1["push-v3"]) == 50
 
 
+def test_mt10_has_ten_training_tasks_and_no_test_split():
+    mt10 = M.benchmark("MT10")
+    tr = M.split_tasks(mt10, "train")
+    assert len(tr) == 10 and all(len(v) == 50 for v in tr.values()) and M.split_tasks(mt10, "test") == {}
+    assert set(tr) <= set(M.split_tasks(M.benchmark("ML45"), "train"))     # same task classes as ML45's training set
+    s = M.TaskSampler("MT10", "train").sample(5, np.random.default_rng(0))
+    assert all(x["benchmark"] == "MT10" and x["env_name"] in tr for x in s)
+
+
 def test_every_task_has_an_instruction():
     names = set(M.split_tasks(M.benchmark("ML45"), "train")) | set(M.split_tasks(M.benchmark("ML45"), "test"))
     assert len(names) == 50 and all(M.task_text(n) for n in names)
