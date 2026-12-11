@@ -144,6 +144,7 @@ class TaskSampler:
             assert not unknown, f"not {split} tasks of {bench_name}: {sorted(unknown)}"
             self.tasks = {k: v for k, v in self.tasks.items() if k in want}
         self.env_names = sorted(self.tasks)
+        self.weights: dict[str, float] | None = None   # set by the trainer (task_sampling=adaptive); None = uniform
         self.pool: dict[str, list[tuple[int, int]]] | None = None        # env_name -> [(bench seed, variation)]
         if n_seeds > 1:
             assert split == "train", "extra benchmark seeds are for training only"
@@ -164,8 +165,15 @@ class TaskSampler:
 
     def sample(self, n, rng):
         out = []
+        probs = None
+        if self.weights:
+            w = np.array([max(0.0, float(self.weights.get(k, 0.0))) for k in self.env_names])
+            probs = w / w.sum() if w.sum() > 0 else None
         for _ in range(n):
-            name = self.env_names[int(rng.integers(len(self.env_names)))]
+            if probs is None:
+                name = self.env_names[int(rng.integers(len(self.env_names)))]
+            else:
+                name = self.env_names[int(rng.choice(len(self.env_names), p=probs))]
             st = {"benchmark": self.bench_name, "split": self.split, "env_name": name}
             if self.pool is None:
                 st["task"] = int(rng.integers(len(self.tasks[name])))

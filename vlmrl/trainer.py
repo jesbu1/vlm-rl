@@ -95,6 +95,11 @@ class TrainConfig:
     # reply keeps its reasoning: per-turn samples train the generated ids)
     history_answers_only: bool = False
     vllm_request_timeout: float = 600.0                 # seconds per generation request (long thinking under load needs more)
+    # training tasks drawn uniformly, or "adaptive": in proportion to p(1-p) of each task's recent rollout success p (the
+    # tasks the policy sometimes solves), mixed with `task_sampling_floor` of uniform; needs a sampler with weights
+    task_sampling: str = "uniform"
+    task_sampling_floor: float = 0.2
+    task_sampling_ema: float = 0.7                      # weight of the old estimate when a task's new rollouts arrive
     # generation
     max_new_tokens: int = 256
     temperature: float = 1.0
@@ -225,6 +230,14 @@ def goal_estimate_error(trajs, interface, prefix: str, per_task: bool = True) ->
     return m
 
 
+def adaptive_task_weights(success: dict, names, floor: float) -> dict:
+    """Sampling weight per task: p(1-p) of its estimated success p (0.25, the maximum, for tasks not seen yet), so tasks
+    the policy always or never solves are drawn less; mixed with ``floor`` of uniform so none is starved."""
+    w = np.array([success[n] * (1 - success[n]) if n in success else 0.25 for n in names], dtype=float)
+    w = w / w.sum() if w.sum() > 0 else np.full(len(names), 1.0 / len(names))
+    return {n: float((1 - floor) * x + floor / len(names)) for n, x in zip(names, w)}
+
+
 class Trainer:
     def __init__(self, cfg: TrainConfig, policy: HFPolicy | None = None, bundle: EnvBundle | None = None,
                  reward_fn=None):
@@ -257,6 +270,8 @@ class Trainer:
         self.eval_sets = self.build_eval_sets()
         if cfg.init_adapter:
             self.policy.load_adapter_weights(self._fetch(cfg.init_adapter))
+        assert cfg.task_sampling in ("uniform", "adaptive"), cfg.task_sampling
+        self.task_success: dict[str, float] = {}          # task_sampling=adaptive: EMA of rollout success per task
         self.start_step, pending = self.load_resume() if cfg.resume else (0, None)
         if cfg.rollout_backend == "vllm":
             from vlmrl.vllm_client import VLLMServerGenerator
@@ -588,12 +603,39 @@ class Trainer:
         self.wandb.log(media, step=step, commit=False)
 
     # ------------------------------------------------------------------ resume
+    def _update_task_success(self, trajs) -> dict:
+        """task_sampling=adaptive: fold this step's rollouts into each task's success estimate and reweight the sampler."""
+        if self.cfg.task_sampling != "adaptive":
+            return {}
+        by: dict[str, list[float]] = {}
+        for t in trajs:
+            name = (t.start_state or {}).get("env_name") if isinstance(t.start_state, dict) else None
+            if name is not None:
+                by.setdefault(str(name), []).append(float(t.success))
+        a = self.cfg.task_sampling_ema
+        for name, v in by.items():
+            m = float(np.mean(v))
+            self.task_success[name] = m if name not in self.task_success else a * self.task_success[name] + (1 - a) * m
+        w = self._set_task_weights()
+        if not w:
+            return {}
+        p = np.array(list(w.values()))
+        return {"rollout/task_weight_entropy": float(-(p * np.log(p)).sum() / np.log(len(p))),
+                "rollout/tasks_partly_solved": float(sum(0.1 < x < 0.9 for x in self.task_success.values()))}
+
+    def _set_task_weights(self) -> dict:
+        sampler = self.bundle.train_sampler
+        if self.cfg.task_sampling != "adaptive" or not hasattr(sampler, "weights") or not hasattr(sampler, "env_names"):
+            return {}
+        sampler.weights = adaptive_task_weights(self.task_success, sampler.env_names, self.cfg.task_sampling_floor)
+        return sampler.weights
+
     def save_resume(self, step, metrics):
         """Everything needed to continue after `step`: trainable weights, optimizer, sampler RNG, and the
         step's metrics (so a crash between checkpointing and logging loses nothing). Written atomically."""
         d = f"{self.cfg.out_dir}/resume"
         os.makedirs(d, exist_ok=True)
-        state = {"step": step, "metrics": metrics, "opt": self.opt.state_dict(),
+        state = {"step": step, "metrics": metrics, "opt": self.opt.state_dict(), "task_success": dict(self.task_success),
                  "trainable": {n: p.detach().cpu() for n, p in self.policy.model.named_parameters() if p.requires_grad},
                  "rng": self.rng.bit_generator.state, "torch_rng": torch.get_rng_state()}
         torch.save(state, f"{d}/state.pt.tmp")
@@ -615,6 +657,8 @@ class Trainer:
         self.opt.load_state_dict(state["opt"])
         self.rng.bit_generator.state = state["rng"]
         torch.set_rng_state(state["torch_rng"])
+        self.task_success = dict(state.get("task_success", {}))
+        self._set_task_weights()
         step, lines = state["step"], []
         if os.path.exists(mpath):
             with open(mpath) as f:
@@ -757,6 +801,7 @@ class Trainer:
         for step in range(self.start_step + 1, c.steps + 1):
             t0 = time.time()
             groups, all_trajs, rounds = self.collect()
+            task_m = self._update_task_success(all_trajs)
             t1 = time.time()
             if self.policy.device == "cuda":
                 torch.cuda.empty_cache()
@@ -773,7 +818,7 @@ class Trainer:
                 "rollout/groups_kept": len(groups), "rollout/rounds": rounds,
                 **end_reason_fracs(all_trajs, "rollout"),
                 **goal_estimate_error(all_trajs, self.bundle.interface, "rollout", per_task=False),
-                "time/rollout": t1 - t0, "time/train": t2 - t1,
+                "time/rollout": t1 - t0, "time/train": t2 - t1, **task_m,
             })
             if c.log_samples_every and step % c.log_samples_every == 0:
                 self.log_episodes("train", step, all_trajs)

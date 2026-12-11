@@ -94,6 +94,14 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | `history_answers_only` | `bool` | `False` |  |
 | `vllm_request_timeout` | `float` | `600.0` | seconds per generation request (long thinking under load needs more) |
 
+## tasks the policy sometimes solves), mixed with `task_sampling_floor` of uniform; needs a sampler with weights
+
+| field | type | default | notes |
+|---|---|---|---|
+| `task_sampling` | `str` | `'uniform'` |  |
+| `task_sampling_floor` | `float` | `0.2` |  |
+| `task_sampling_ema` | `float` | `0.7` | weight of the old estimate when a task's new rollouts arrive |
+
 ## generation
 
 | field | type | default | notes |

@@ -653,3 +653,35 @@ def test_adv_mode_reinforce_pp_has_unit_std_over_the_step(tmp_path):
     assert abs(advs.std() - 1) < 1e-3 and abs(advs.mean()) < 1e-6
     a0, a1 = np.ptp([t.advantage for t in groups[0]]), np.ptp([t.advantage for t in groups[1]])
     assert a1 > a0 * 1.5                                  # the wider-spread group keeps larger advantages
+
+
+def test_adaptive_task_weights_favor_partly_solved_tasks():
+    from vlmrl.trainer import adaptive_task_weights
+    w = adaptive_task_weights({"a": 0.0, "b": 1.0, "c": 0.5}, ["a", "b", "c", "d"], floor=0.2)
+    assert abs(sum(w.values()) - 1) < 1e-9
+    assert w["a"] == w["b"] == pytest.approx(0.05)                 # always / never solved: the uniform floor only
+    assert w["c"] == w["d"] > w["a"]                               # p(1-p) = 0.25, as an unseen task
+    assert adaptive_task_weights({"a": 0.0}, ["a", "b"], 0.0) == {"a": 0.0, "b": 1.0}
+
+
+def test_trainer_adaptive_sampling_updates_the_sampler(tmp_path):
+    """The success estimate folds rollouts in with an EMA, the sampler gets the weights, and resume restores them."""
+    from conftest import make_traj, oracle_generate
+    tr = _trainer(tmp_path, oracle_generate, task_sampling="adaptive", task_sampling_ema=0.5)
+
+    class Sampler:
+        env_names, weights = ["a", "b"], None
+    tr.bundle.train_sampler = Sampler()
+    trajs = [make_traj(success=True), make_traj(success=False), make_traj(success=True)]
+    for t, n in zip(trajs, ["a", "a", "b"]):
+        t.start_state = {"env_name": n}
+    m = tr._update_task_success(trajs)
+    assert tr.task_success == {"a": 0.5, "b": 1.0}
+    assert tr.bundle.train_sampler.weights["a"] > tr.bundle.train_sampler.weights["b"]
+    assert "rollout/task_weight_entropy" in m
+    tr._update_task_success([trajs[1]])                       # a: 0.5 * 0.5 + 0.5 * 0.0
+    assert tr.task_success["a"] == pytest.approx(0.25)
+    tr.save_resume(1, {})
+    tr.task_success = {}
+    tr.load_resume()
+    assert tr.task_success["a"] == pytest.approx(0.25) and tr.bundle.train_sampler.weights is not None

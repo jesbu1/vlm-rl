@@ -393,3 +393,12 @@ def test_object_offset_is_the_first_object_relative_to_the_hand(renderable):
     puck = env._envs[0]._get_pos_objects()[:3]
     assert np.allclose(obs[4:7], puck, atol=1e-4)                       # obs[4:7] is push's puck
     env.close()
+
+
+def test_task_sampler_weights():
+    smp = M.TaskSampler("ML10", "train")
+    assert smp.weights is None
+    smp.weights = {n: (1.0 if n == "push-v3" else 0.0) for n in smp.env_names}
+    assert {s["env_name"] for s in smp.sample(30, np.random.default_rng(0))} == {"push-v3"}
+    smp.weights = None
+    assert len({s["env_name"] for s in smp.sample(200, np.random.default_rng(0))}) == 10
