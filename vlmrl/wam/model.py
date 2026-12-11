@@ -257,8 +257,10 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
     logit = None
     for i, t in enumerate(ts):
         tb = t.expand(B)
-        vz, va, vs, logit = model(z, a, s, t_max if mode == "policy" else tb, t0 if mode == "world" else tb,
-                                  text, history, past, state)
+        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):   # as in training
+            out = model(z, a, s, t_max if mode == "policy" else tb, t0 if mode == "world" else tb,
+                        text, history, past, state)
+        vz, va, vs, logit = (o.float() for o in out)
         a_t = ab[t]
         a_prev = ab[ts[i + 1]] if i + 1 < steps else torch.ones((), device=dev)
         if mode == "world":

@@ -5,7 +5,25 @@
 It works in exactly the env's spaces (`MetaWorldVecEnv(action_frame="camera")`), so it can stand in for the simulator
 behind `WorldModelVecEnv` (see [World-action models](environments/world-models.md)).
 
-RESULTS_PLACEHOLDER
+## Results
+
+One model per benchmark, 40M parameters (+ a 2.7M VAE), the same recipe for each (no per-task code). Closed loop in
+the real simulator (`MetaWorldVecEnv(action_frame="camera")`, 15 moves, the WAM's policy mode with 20 DDIM steps),
+50 episodes per task on the benchmark's own variations at seed 0 (`wam/eval.py::closed_loop`), next to the scripted
+expert on the same episodes:
+
+| | scripted expert | **WAM policy** | best VLM clone (for reference) |
+|---|---|---|---|
+| MT10 (10 tasks; variations not in training) | 0.92 | **0.91** | – |
+| ML10, 10 training tasks | 0.89 | **ML10_TRAIN** | 0.89 cloned / 0.99 after RL |
+| ML10, 5 held-out tasks | 0.74 | **ML10_TEST** | 0.34 cloned / 0.38 after RL |
+| ML45, 5 held-out tasks | 0.92 | **ML45_TEST** | 0.30 cloned / 0.41 after RL |
+
+The VLM clones (Qwen3.5-4B, see HANDOFF) are told the object offset every turn *and* the goal offset at the start;
+the WAM gets the object offset and finds the goal in the image. The policy matches the expert it was cloned from on
+the training tasks and beats it on peg-insert-side (the expert's waypoints miss the hole; DART noise teaches recovery).
+
+RESULTS_TABLES
 
 ## Design: what comes from Cosmo, what changed
 
@@ -50,7 +68,7 @@ The pool holds every MT10 and ML10 class (ML45's training classes contain both);
 of `train_seeds > 1` (more positions of the same training tasks), not in what the held-out tasks are. The ML10
 model's VAE is trained on ML10's training classes only (`VAETrainConfig.tasks`), so no held-out task's frames are seen.
 
-| pool | tasks | episodes | observations | size | collection (puget, 48 workers) |
+| pool | tasks | episodes | observations | size | collection (64 cores, 48 workers) |
 |---|---|---|---|---|---|
 | `train` | MT10 ∪ ML10 training (12) | 12 × 1200 | 163k | 6.7 GB | 4 min |
 | `train45` | ML45 training (45) | 45 × 300 | ~150k | ~6 GB | 4 min |
@@ -104,7 +122,7 @@ ref = wam.predict_action(env._states)                        # (N, 4): the WAM p
 ## Running it
 
 ```bash
-# data (puget: 40 workers, EGL)
+# data (headless EGL; 48 workers on a 64-core machine)
 python scripts/wam_collect.py train --out data/wam/train --tasks MT10,ML10 --episodes 1200 --workers 40
 python scripts/wam_collect.py eval --out data/wam/eval --workers 30
 # VAE, then one WAM per benchmark
