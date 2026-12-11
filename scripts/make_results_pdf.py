@@ -108,6 +108,8 @@ RUNS = {
     "ogr9_ml45": (MW, "group:metaworld-objgoalreasonclone-q35-9b-ml45"),
     # RL from PEAR's checkpoint (27B, low-effort thinking, object + goal, 4-GPU lanes)
     "rp_ml10": (MW, "group:metaworld-rlpear-low-ml10"), "rp_ml45": (MW, "group:metaworld-rlpear-low-ml45"),
+    # continued from rp_ml45's step-100 checkpoint: adaptive task sampling (low effort), medium reasoning effort (uniform)
+    "rpa_ml45": (MW, "group:metaworld-rlpear-adapt-low-ml45"), "rpm_ml45": (MW, "group:metaworld-rlpear-medium-ml45"),
     # RL from good clones: lower lr / only above-average rollouts (adv_min=0); baselines p5_seeds10, m5_bc200 (lr 1e-5)
     "rl_push_lr": (MW, "group:metaworld-rlfix-push450-lr2e-6"), "rl_push_pos": (MW, "group:metaworld-rlfix-push450-posadv"),
     "rl_ml10_lr": (MW, "group:metaworld-rlfix-ml10-lr2e-6"), "rl_ml10_pos": (MW, "group:metaworld-rlfix-ml10-posadv"),

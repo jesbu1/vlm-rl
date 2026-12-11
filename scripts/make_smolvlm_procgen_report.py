@@ -73,6 +73,8 @@ METAWORLD_PUSH = [("gain 0.5: Qwen3.5-4B, BC (30 steps) then RL", "metaworld-g05
                   ("gain 1.0: Qwen3.5-4B, BC then RL, pref_mw_obj", "metaworld-bc3-q35-push", None)]
 METAWORLD_ML45 = [("goal offset in text + text history: BC 400 then RL", "metaworld-goalhist-q35-ml45", None),
                   ("RL from PEAR (27B, low-effort thinking, object + goal)", "metaworld-rlpear-low-ml45", None),
+                  ("RL from PEAR, continued from step 100: adaptive task sampling", "metaworld-rlpear-adapt-low-ml45", None),
+                  ("RL from PEAR, continued from step 100: medium reasoning effort", "metaworld-rlpear-medium-ml45", None),
                   ("9B clone told object + goal: BC 400 then RL", "metaworld-objgoalclone-q35-9b-ml45", None),
                   ("9B clone with reasons, told object + goal: BC 400 then RL", "metaworld-objgoalreasonclone-q35-9b-ml45", None),
                   ("clone told object + goal at the start: BC 400 then RL", "metaworld-objgoalclone-q35-ml45", None),
