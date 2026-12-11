@@ -98,13 +98,14 @@ def task_text(env_name: str, swap: bool = False) -> str:
 
 @lru_cache(maxsize=None)
 def benchmark(name: str, seed: int = 0):
-    """``ML1:<task>`` / ``ML10`` / ``ML45`` (cached: building a benchmark samples all its task variations)."""
+    """``ML1:<task>`` / ``ML10`` / ``ML45`` / ``MT10`` (cached: building a benchmark samples all its task variations).
+    ``MT10`` has a training split only (10 tasks, 50 variations each; its test split is empty)."""
     import metaworld
     if name.startswith("ML1:"):
         return metaworld.ML1(name.split(":", 1)[1], seed=seed)
-    if name in ("ML10", "ML45"):
+    if name in ("ML10", "ML45", "MT10"):
         return getattr(metaworld, name)(seed=seed)
-    raise ValueError(f"unknown Metaworld benchmark {name!r}: ML1:<task>, ML10 or ML45")
+    raise ValueError(f"unknown Metaworld benchmark {name!r}: ML1:<task>, ML10, ML45 or MT10")
 
 
 def split_tasks(bench, split: str) -> dict[str, list]:
