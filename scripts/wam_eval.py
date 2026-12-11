@@ -51,7 +51,7 @@ def main():
         paths = sorted(p for g in args.data.split(",") for p in glob.glob(os.path.expanduser(g)) if p.endswith(".npz"))
         data = EpisodeData.load(paths)
         res = frame_prediction(wam, data, max_windows=args.max_windows, seed=args.seed)
-        tag = os.path.basename(paths[0]).split("_")[0] if paths else "data"
+        tag = "_".join(os.path.basename(paths[0]).split("_")[:2]) if paths else "data"   # e.g. ML10_test
         if args.strips:
             rng = np.random.default_rng(args.seed)
             long_eps = np.nonzero(data.ep_len >= 6)[0]
