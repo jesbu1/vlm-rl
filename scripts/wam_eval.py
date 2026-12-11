@@ -20,7 +20,7 @@ def main():
     from vlmrl.wam.adapter import MetaWorldWAM
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["policy", "frames"])
-    ap.add_argument("ckpt")
+    ap.add_argument("ckpt", help="WAM checkpoint; policy: 'expert' runs the scripted expert on the same episodes")
     ap.add_argument("--bench", default="MT10")
     ap.add_argument("--split", default="train")
     ap.add_argument("--tasks", default=None)
@@ -33,14 +33,16 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None)
     args = ap.parse_args()
-    wam = MetaWorldWAM(args.ckpt, device=args.device, sample_steps=args.steps, policy_steps=args.steps, seed=args.seed)
-    base = os.path.dirname(os.path.abspath(args.ckpt))
+    expert = args.ckpt == "expert"
+    wam = None if expert else MetaWorldWAM(args.ckpt, device=args.device, sample_steps=args.steps,
+                                           policy_steps=args.steps, seed=args.seed)
+    base = os.getcwd() if expert else os.path.dirname(os.path.abspath(args.ckpt))
     if args.what == "policy":
         from vlmrl.wam.data import resolve_tasks
         from vlmrl.wam.eval import closed_loop
         tasks = resolve_tasks(args.tasks) if args.tasks else None
         res = closed_loop(wam, args.bench, args.split, tasks, args.episodes)
-        out = args.out or os.path.join(base, f"policy_{args.bench}_{args.split}.json")
+        out = args.out or os.path.join(base, f"{'expert' if expert else 'policy'}_{args.bench}_{args.split}.json")
     else:
         import numpy as np
 

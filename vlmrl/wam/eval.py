@@ -17,13 +17,13 @@ from vlmrl.wam.data import EpisodeData, benchmark_variations, clip_move
 from vlmrl.wam.train import PAD_ACTION
 
 
-def closed_loop(wam: MetaWorldWAM, bench_name: str, split: str, tasks: Sequence[str] | None = None,
+def closed_loop(wam: MetaWorldWAM | None, bench_name: str, split: str, tasks: Sequence[str] | None = None,
                 episodes_per_task: int = 50, max_turns: int = 15, bench_seed: int = 0, **env_kw) -> dict:
     """The WAM's policy (``predict_action``) drives the real ``MetaWorldVecEnv(action_frame="camera")``; the WAM state
     is advanced with the real observations (``observe``). Variations 0 .. episodes_per_task - 1 of every task (more
-    episodes than variations: they repeat; resets are deterministic, the policy samples). Returns per-task success
-    rates and turns."""
-    from vlmrl.envs.metaworld import MetaWorldVecEnv
+    episodes than variations: they repeat; resets are deterministic, the policy samples). ``wam=None``: the scripted
+    expert (``oracle_action``) on the same episodes, the reference. Returns per-task success rates and turns."""
+    from vlmrl.envs.metaworld import MetaWorldVecEnv, oracle_action
     from vlmrl.wam.adapter import start_states_from_env
     by_task: dict[str, list[dict]] = {}
     for s, _ in benchmark_variations(bench_name, split, tasks, bench_seed):
@@ -33,14 +33,19 @@ def closed_loop(wam: MetaWorldWAM, bench_name: str, split: str, tasks: Sequence[
     try:
         for name, vs in sorted(by_task.items()):
             starts = [dict(vs[i % len(vs)], seed=i) for i in range(episodes_per_task)]
-            states = wam.init(start_states_from_env(env, starts))
+            filled = start_states_from_env(env, starts)
+            states = wam.init(filled) if wam is not None else [None] * len(starts)
             active, ok, turns = list(range(len(starts))), np.zeros(len(starts), bool), np.zeros(len(starts), int)
             for t in range(max_turns):
                 if not active:
                     break
-                a = wam.predict_action([states[k] for k in active])
+                if wam is None:
+                    a = np.stack([oracle_action(env, k) for k in active])
+                else:
+                    a = wam.predict_action([states[k] for k in active])
                 results = env.step(active, list(a))
-                new = wam.observe([states[k] for k in active], a, [r.obs for r in results])
+                new = (wam.observe([states[k] for k in active], a, [r.obs for r in results]) if wam is not None
+                       else [None] * len(active))
                 still = []
                 for j, (k, r) in enumerate(zip(active, results)):
                     states[k] = new[j]

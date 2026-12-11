@@ -74,6 +74,7 @@ nav:
       - Metaworld: environments/metaworld.md
       - Prompts: environments/prompts.md
       - World-action models: environments/world-models.md
+      - "Metaworld WAM": wam.md
       - Adding an environment: environments/adding.md
   - Models:
       - models/index.md

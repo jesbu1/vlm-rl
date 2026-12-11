@@ -208,7 +208,9 @@ class Transitions:
         text = np.stack([text_table[task_text(n)] for n in names])
         T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x), dtype=dt, device=device)
         lm, ls = stats["latent_mean"], stats["latent_std"]
-        self.z = (T(s["latent"], torch.float16).float().sub_(lm).div_(ls)).half()    # [N, C, H, W], all rows
+        self.z = torch.empty(s["latent"].shape, dtype=torch.float16, device=device)  # [N, C, H, W], all rows
+        for i in range(0, len(self.z), 20000):
+            self.z[i:i + 20000] = ((T(s["latent"][i:i + 20000]) - lm) / ls).half()
         self.hist, self.next = T(hist, torch.long), T(self.rows + 1, torch.long)
         self.state = (T(st) - T(stats["state_mean"])) / T(stats["state_std"])           # all rows
         na = lambda a: (T(a) - T(stats["action_mean"])) / T(stats["action_std"])
@@ -231,7 +233,7 @@ class Transitions:
 
 def compute_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
     s = data.steps
-    z = s["latent"]
+    z = s["latent"][::max(1, len(s["latent"]) // 20000)].astype(np.float32)      # a subsample is plenty
     zm = float(np.mean(z, dtype=np.float64))
     zs = float(np.sqrt(np.mean((z.astype(np.float32) - zm) ** 2, dtype=np.float64)))
     st = state_vector(s["state"], s["object_offset"], s["goal_offset"], cfg.goal)

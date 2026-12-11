@@ -1,0 +1,103 @@
+# A small world-action model for Metaworld
+
+`vlmrl/wam/` is a small **world-action model (WAM)** for turn-level Metaworld: one network that is both a **policy**
+(it predicts the next move) and a **learned simulator** (it predicts the next frame, state and success given a move).
+It works in exactly the env's spaces (`MetaWorldVecEnv(action_frame="camera")`), so it can stand in for the simulator
+behind `WorldModelVecEnv` (see [World-action models](environments/world-models.md)).
+
+RESULTS_PLACEHOLDER
+
+## Design: what comes from Cosmo, what changed
+
+The design follows [Cosmo](https://github.com/Mandred009/Cosmo_Small_WAM) (a ~52M latent-diffusion WAM for LIBERO and
+an SO-101 arm), kept small:
+
+| | Cosmo | here | why |
+|---|---|---|---|
+| frames | conv VAE, 256² → 64×16×16 | conv VAE, 224² → 8×28×28 (`wam/model.py::VAE`) | the env's 224 crop; 8× downsampling keeps the gripper fingers and goal markers (a few pixels) |
+| backbone | DiT, adaLN-Zero, 10 blocks × 512 | same, 8 blocks × 512, fused attention (`wam/model.py::WAMDiT`) | |
+| outputs | next 8 frames, 8 states, 8 actions | next frame, next state, **one move**, success logit | the VLM sends one move per turn and the WAM must answer it; a move is a 10 cm waypoint, not a 20 Hz command |
+| objective | v-prediction; separate obs / action timesteps; world / policy / joint samples | same, world and policy samples only (50/50) | the policy learns the expert's clean move (DART labels), the world model the executed noisy move; joint samples would mix the two |
+| history | 8 frames, 7 past actions; noise + dropout augmentation, the level told to the model | 2 frames + the current one uncompressed, 1 past move; same augmentation (the current frame never dropped) | moves end with the hand at rest: the state is nearly Markov |
+| state | end-effector pose | hand xyz (cm), gripper opening, **object offset** (cm) | the ML benchmarks' observation has the object (they hide only the goal); the VLM prompt (`object_text`) shows it, so the WAM must predict it |
+| task | frozen Qwen2.5-0.5B instruction embedding | frozen MiniLM-L12 embedding of `metaworld.task_text`, stored in the checkpoint (`text.py`) | the VLM's own instruction; a held-out task gets its own (untrained) embedding instead of an unknown id |
+| success | – | logit on the state token, BCE on world samples | episode termination in imagined rollouts (`extras["success"]`) |
+
+## Data
+
+`scripts/wam_collect.py` drives Metaworld's scripted experts (`metaworld.py::oracle_action`) through
+`MetaWorldVecEnv(action_frame="camera")`, 15 moves per episode, and records every observation, the executed move and
+the expert's move (`wam/data.py::collect_episodes`). The noise mix (`wam/data.py::NoiseMix`), drawn per episode:
+
+* 35 %: the expert + Gaussian noise of std U(0, 1) cm on dx/dy/dz (DART);
+* 35 %: + std U(1, 3) cm;
+* 30 % exploratory: + std U(0, 2) cm, and each turn with probability U(0.2, 0.6) a **random move** instead (uniform
+  direction, length U(0, 10) cm; the expert's grip half the time, else open / keep / close), so the world model also
+  sees the moves a VLM makes.
+
+The policy is trained on the expert's moves in the first two kinds of episodes (`policy_labels=dart`); the world model on
+every transition. Resets are deterministic per task variation (the reset seed does nothing), so diversity comes from the
+variations: the training pool uses `ML1:<task>` variations (train + test, 100 per benchmark seed) of seeds ≥ 1000, minus
+any variation within 1 cm of an evaluation variation (MT10, ML10 and ML45 at seed 0, both splits). One pool covers
+every ML45 training class, which contains every MT10 and ML10 class; a model trains on a subset of classes
+(`tasks=MT10`, `tasks=ML10`). Training on ML10's classes from extra seeds is outside the ML10 protocol in the sense
+of `train_seeds > 1` (more positions of the same training tasks), not in what the held-out tasks are.
+
+### On-disk format
+
+One `.npz` shard per (task, seed): step arrays with one row per observation (`image` 224×224×3 uint8, `state`,
+`object_offset`, `goal_offset`, `moved`, `action` (executed; NaN on the last row), `expert_action`, `random`, `success`,
+`path`, `progress`, `episode`, `t`) and per-episode arrays (`ep_env_name`, `ep_benchmark`, `ep_split`, `ep_bench_seed`,
+`ep_task`, `ep_seed`, `ep_noise`, `ep_random_p`, `ep_end`, `ep_rand_vec`), plus `frame` (the camera rotation). The full
+table is the docstring of `vlmrl/wam/data.py`. Load with `wam/data.py::load_episodes`; `EpisodeData.start_states(rows)`
+turns any rows into start states for the WAM (recorded image, state, offsets, the expert's move as the reference action)
+that also reset the simulator (`benchmark`, `split`, `task`, `bench_seed`).
+
+## Interface
+
+`wam/adapter.py::MetaWorldWAM` implements the `WorldActionModel` protocol:
+
+```python
+from vlmrl.envs.world_model import WorldModelVecEnv
+from vlmrl.wam.adapter import MetaWorldWAM, start_states_from_env, wam_obs
+from vlmrl.wam.data import load_episodes
+
+wam = MetaWorldWAM("runs/wam/ml10/wam.pt")                  # device="cuda", sample_steps=20
+env = WorldModelVecEnv(wam, obs_fn=wam_obs)                  # Obs shaped like MetaWorldVecEnv's
+data = load_episodes(paths)
+obs = env.reset(data.start_states(rows))                     # offline: recorded frames
+obs = env.reset(start_states_from_env(real_env, starts))     # online: live resets of the real env (one frame)
+ref = wam.predict_action(env._states)                        # (N, 4): the WAM policy's move at these states
+```
+
+* `init(start_states)`: a start state needs `image` (224 crop), `state` (hand xyz cm + gripper opening), `env_name` or
+  `instruction`, and `object_offset`; `goal_offset` is optional (dead-reckoned from the hand's motion afterwards). One
+  frame is enough: the history is padded with it, as in training.
+* `step(states, actions)` → next states, 224×224 frames, extras `success` / `done` (probability), `state`,
+  `object_offset`, `goal_offset`, `moved` — what `MetaWorldTextInterface` reads (`compact_rel` with `object_text` /
+  `goal_text` works unchanged). Moves are the env's: (dx, dy, dz) cm in the camera frame, grip < 0 close, > 0 open,
+  0 keep, xyz shortened to 10 cm.
+* `predict_action(states)`: the policy's move, (N, 4), same space (grip ±1).
+* `observe(states, actions, observations)`: advance with real observations instead (closed-loop control).
+* Fine-tuning on new real transitions: `wam/data.py::episode_from_trajectory` (a `Trajectory` from the real env) +
+  `wam/data.py::save_episodes`, then `wam/train.py::finetune` (keeps the VAE, normalization and instruction table).
+
+## Running it
+
+```bash
+# data (puget: 40 workers, EGL)
+python scripts/wam_collect.py train --out data/wam/train --tasks MT10,ML10 --episodes 1200 --workers 40
+python scripts/wam_collect.py eval --out data/wam/eval --workers 30
+# VAE, then one WAM per benchmark
+python scripts/wam_train.py vae data='data/wam/train/*.npz' out=runs/wam/vae.pt
+python scripts/wam_train.py wam data='data/wam/train/*.npz' vae=runs/wam/vae.pt tasks=MT10 out=runs/wam/mt10
+python scripts/wam_train.py wam data='data/wam/train/*.npz' vae=runs/wam/vae.pt tasks=ML10 out=runs/wam/ml10
+# policy in the real simulator; the scripted expert on the same episodes
+python scripts/wam_eval.py policy runs/wam/mt10/wam.pt --bench MT10 --split train --episodes 50
+python scripts/wam_eval.py policy expert --bench MT10 --split train --episodes 50
+# world model on held-out episodes (+ PNG strips next to the checkpoint)
+python scripts/wam_eval.py frames runs/wam/ml10/wam.pt --data 'data/wam/eval/ML10_train_*.npz'
+```
+
+Tests: `tests/test_wam.py` (tiny configs on CPU: shapes, the format, training, fine-tuning, the adapter inside
+`WorldModelVecEnv` with the Metaworld text interface, the evaluations; collection and closed loop with metaworld only).
