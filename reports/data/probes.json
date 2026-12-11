@@ -736,5 +736,83 @@
   },
   "max_new_tokens": 12288,
   "temperature": 0.6
+ },
+ {
+  "model": "Qwen3.5-9B",
+  "reasoning": "thinking",
+  "frame": "camera",
+  "notes": true,
+  "history": true,
+  "object": true,
+  "goal": true,
+  "job": "vlmrl-probe-q35-9b-think-objgoal-ml10",
+  "train": 0.16666666666666666,
+  "heldout": 0.03333333333333333,
+  "invalid_train": 0.5953357753357753,
+  "invalid_heldout": 0.6274603174603175,
+  "reply_chars": 28926.445977011495,
+  "episodes": [
+   30,
+   30
+  ],
+  "train_tasks": {
+   "basketball-v3": 0.0,
+   "button-press-topdown-v3": 0.3333333333333333,
+   "door-open-v3": 0.0,
+   "drawer-close-v3": 0.0,
+   "peg-insert-side-v3": 0.0,
+   "push-v3": 0.0,
+   "reach-v3": 0.0,
+   "sweep-v3": 0.0,
+   "window-open-v3": 0.75
+  },
+  "heldout_tasks": {
+   "door-close-v3": 0.1111111111111111,
+   "drawer-open-v3": 0.0,
+   "lever-pull-v3": 0.0,
+   "shelf-place-v3": 0.0,
+   "sweep-into-v3": 0.0
+  },
+  "max_new_tokens": 12288,
+  "temperature": 0.6
+ },
+ {
+  "model": "Qwen3.5-4B",
+  "reasoning": "thinking",
+  "frame": "camera",
+  "notes": true,
+  "history": true,
+  "object": true,
+  "goal": true,
+  "job": "vlmrl-probe-q35-4b-think-objgoal-ml10",
+  "train": 0.13333333333333333,
+  "heldout": 0.03333333333333333,
+  "invalid_train": 0.6576068376068378,
+  "invalid_heldout": 0.62,
+  "reply_chars": 28730.645687645687,
+  "episodes": [
+   30,
+   30
+  ],
+  "train_tasks": {
+   "basketball-v3": 0.0,
+   "button-press-topdown-v3": 0.16666666666666666,
+   "door-open-v3": 0.0,
+   "drawer-close-v3": 0.5,
+   "peg-insert-side-v3": 0.0,
+   "push-v3": 0.0,
+   "reach-v3": 0.0,
+   "sweep-v3": 0.0,
+   "window-open-v3": 0.5
+  },
+  "heldout_tasks": {
+   "door-close-v3": 0.0,
+   "drawer-open-v3": 0.0,
+   "lever-pull-v3": 0.0,
+   "shelf-place-v3": 0.0,
+   "sweep-into-v3": 0.2
+  },
+  "max_new_tokens": 12288,
+  "temperature": 0.6
  }
 ]

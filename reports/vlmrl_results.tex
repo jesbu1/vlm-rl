@@ -1009,6 +1009,15 @@ More turns mostly move the failures to Metaworld's own 500-step episode limit (4
 our controller (gain 0.5, which slows the hand near each target) spends many simulator steps per move, so a faster
 approach, not more turns, would let a careful policy finish.
 
+\textbf{Long reasoning needs a large model.} The same interface with native thinking (up to 12,288 tokens) on the
+smaller models, zero-shot on ML10: Qwen3.5-9B 0.17 / 0.03 and 4B 0.13 / 0.03, with 60--66\% of replies never finishing
+(the 27B: 13\%). They use the numbers (98\% of the 9B's replies cite the object's offset) but loop: 79\% re-read the
+prompt, every reply says ``wait'', and one spends 34,000 characters on whether ``up'' in the world is ``down'' in the
+image. A short reason (256 tokens) works better for them (9B: 0.10 / 0.18). Running: RL from the 9B with thinking
+capped at 4096 tokens on ML10 (an unfinished reply is an invalid move and ranks last), to see whether RL teaches it to
+reason to the point. Also running: the PEAR ML45 run continued from step 100 with adaptive task sampling, and with
+medium reasoning effort.
+
 \section{Methodology lessons}
 \label{sec:noise}
 \begin{itemize}
