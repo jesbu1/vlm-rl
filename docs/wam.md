@@ -138,3 +138,25 @@ python scripts/wam_eval.py frames runs/wam/ml10/wam.pt --data 'data/wam/eval/ML1
 
 Tests: `tests/test_wam.py` (tiny configs on CPU: shapes, the format, training, fine-tuning, the adapter inside
 `WorldModelVecEnv` with the Metaworld text interface, the evaluations; collection and closed loop with metaworld only).
+
+## Cost
+
+On one RTX A6000: collection 4 min per pool (48 CPU workers, EGL), VAE 10 min (20k steps, batch 32), WAM ~113 ms per
+step at batch 128 in bf16 (40k steps ≈ 75 min alone on the GPU, 60k ≈ 1.9 h; 8 GB of GPU memory). Inference (bf16, a
+GPU shared with a training run): a world step for 64 episodes takes 0.88 s with 20 DDIM steps, 0.47 s with 10, 0.27 s
+with 5; `predict_action` about the same.
+
+## Open problems
+
+* **Held-out tasks.** The policy transfers when a held-out task reuses a demonstrated motion (ML10: sweep-into ≈ sweep /
+  push; ML45: door-lock / door-unlock ≈ the door and button tasks) and fails when it needs a new one (door-close,
+  drawer-open, lever-pull, shelf-place in ML10; bin-picking, box-close in ML45). The instruction embedding does not
+  carry "close instead of open": ten training tasks are too few to learn language composition.
+* **Blur and drift.** One-step frames are ~6 dB below the VAE's reconstruction; textures and thin objects blur, and on
+  unseen tasks objects smear after a few steps. The object-offset error grows from ~1.4 cm (1 step) to ~4–6 cm (5
+  steps) open loop. A larger VAE (more latent channels, a perceptual loss) and noise augmentation of the state input
+  are the obvious next steps.
+* **The success head** is accurate on training tasks (≈ 0.97, balanced ≈ 0.87) but misses most successes on held-out
+  tasks (recall ≈ 0.2): what counts as done is task-specific.
+* **Not modeled:** Metaworld's 500-simulator-step truncation (the WAM does not count simulator steps), objects other
+  than the task's first one in the state, and the VLM's own unusual moves beyond the random moves in the data.
