@@ -285,7 +285,7 @@ def test_wam_control_inverse_dynamics_and_projection(ckpt, shards):
     assert np.allclose(np.linalg.norm(straight[:, :3], axis=1), 3.0, atol=1e-4)      # R = I in the fixture
     cmd = np.array([[2.0, 0.0, 0.0, 1.0]] * 3, np.float32)
     assert np.allclose(project(wam, states, cmd, 0.0)[:, :3], cmd[:, :3])
-    for mode in ("sdedit", "invert"):
-        out = project(wam, states, cmd, 0.5, mode, steps=4)
+    for mode, uncond in (("sdedit", False), ("invert", False), ("sdedit", True)):
+        out = project(wam, states, cmd, 0.5, mode, steps=4, unconditional=uncond)
         assert out.shape == (3, 4) and set(np.unique(out[:, 3])) <= {-1.0, 1.0}
         assert (np.linalg.norm(out[:, :3], axis=1) <= 10.0 + 1e-4).all()

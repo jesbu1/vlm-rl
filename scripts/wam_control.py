@@ -115,7 +115,7 @@ def run_project(wam, a) -> dict:
     env = _env()
     out = {}
     try:
-        for split in ("train", "test"):
+        for split in a.splits.split(","):
             starts = _starts(split, a.per_task)
             for src, strength, mode in configs:
                 key = f"{split}/{src}/{mode}/{strength:g}"
@@ -139,7 +139,8 @@ def run_project(wam, a) -> dict:
                         cmd = straight_intent([obs[k] for k in active], flags)
                         for k, f in zip(active, flags):
                             grasped[k] = f
-                    moves = project(wam, [states[k] for k in active], cmd, strength, mode, a.proj_steps)
+                    moves = project(wam, [states[k] for k in active], cmd, strength, mode, a.proj_steps,
+                                    unconditional=a.unconditional)
                     results = env.step(active, list(moves))
                     new = wam.observe([states[k] for k in active], moves, [r.obs for r in results])
                     still = []
@@ -175,6 +176,8 @@ def main():
     ap.add_argument("--strengths", default="0,0.3,0.5,0.7,1")
     ap.add_argument("--invert", default="0.5,1", help="strengths for the deterministic-inversion variant")
     ap.add_argument("--proj_steps", type=int, default=10)
+    ap.add_argument("--unconditional", action="store_true", help="project onto the policy without the instruction")
+    ap.add_argument("--splits", default="train,test")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     from vlmrl.remote import local_copy

@@ -84,13 +84,18 @@ def inverse_dynamics(wam: MetaWorldWAM, states, targets_world, iters: int = 40, 
 
 
 @torch.no_grad()
-def project(wam: MetaWorldWAM, states, moves, strength: float, mode: str = "sdedit", steps: int = 10) -> np.ndarray:
-    """Commanded moves (N, 4) pulled toward the WAM policy's moves at these states (see the module docstring)."""
+def project(wam: MetaWorldWAM, states, moves, strength: float, mode: str = "sdedit", steps: int = 10,
+            unconditional: bool = False) -> np.ndarray:
+    """Commanded moves (N, 4) pulled toward the WAM policy's moves at these states (see the module docstring).
+    ``unconditional``: the policy without the instruction (zeroed, as in training's text dropout): a task-agnostic
+    motor prior, which cannot pull the command toward a training task's motion."""
     assert mode in ("sdedit", "invert"), mode
     moves = np.stack([wam.env_action(m) for m in np.asarray(moves, np.float32).reshape(len(states), -1)])
     if strength <= 0 or not len(states):
         return moves
     hist, past, st, text = wam._batch(states)
+    if unconditional:
+        text = torch.zeros_like(text)
     cond = (text, hist, past, st)
     B, T = len(states), len(wam.ab)
     k = int(round(min(1.0, strength) * (T - 1)))
