@@ -95,4 +95,21 @@ python scripts/sweep.py configs/sweeps/xap_metaworld.yaml --lanes 1 --only 'xap_
 
 ## Results
 
-Pending: zero-shot, evolution and RL numbers are added here as the runs finish.
+All numbers are success rates on the trainer's eval episodes (`TaskSampler` eval samplers with `rng(10_000 + seed)`):
+ML10 100 training-task episodes (the training tasks' variations, about 10 per task) and 100 held-out-task episodes
+(about 20 per task); ML45 135 / 100. Held-out tasks are zero-shot everywhere: nothing is run on them before their
+evaluation.
+
+### Reference: hand-written generic programs
+
+One program for every task, no per-task code (`scripts/xap_evolve.py --eval_program`). They show how much the
+interface itself gives away: with the object and the goal positions, "grab the object and carry it to the goal" solves
+most tasks.
+
+| Program (all tasks) | ML10 training | ML10 held-out | ML45 training | ML45 held-out |
+|---|---|---|---|---|
+| `grab_and_carry`: open, hover 10 cm above the object, descend, close, lift, carry over the goal, lower | **0.70** | **0.61** (door-close 1.0, sweep-into 1.0, shelf-place 0.90, lever-pull 0.17, drawer-open 0) | 0.54 | 0.50 (hand-insert 0.94, box-close 0.82) |
+| `push_through`: close the gripper, go 1.5x the object-to-goal offset behind the object, push 1.5x past it | 0.45 | 0.34 (door-close 1.0, lever-pull 0.61) | | |
+| `reach_goal`: move the hand to the goal | 0.18 | 0.31 (door-close 1.0, lever-pull 0.28) | 0.26 | 0.03 |
+
+RESULTS_PENDING
