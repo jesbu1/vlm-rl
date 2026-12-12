@@ -10,7 +10,7 @@ all four LIBERO suites. Here it is used in two ways:
    (`vlmrl/flexpi/steer.py`, `vlmrl/flexpi/libero_sim.py`).
 2. **As a world model for offline VLM-RL**, imagining the future of the VLM's moves from dataset start states. **This
    does not work with the released checkpoint.** Its visual streams never attend to the action stream, so what it
-   imagines does not depend on the actions it is given (see [Imagination](#imagination-does-flex-π-imagine-given-moves)).
+   imagines does not depend on the actions it is given (see *Imagination* below).
 
 Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2):
 
@@ -18,7 +18,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 |---|---|
 | Reproduction (action-only, Flex-π's own eval) | libero_spatial task 0: 5/5; libero_10 task 0: 5/5. Our runtime: libero_spatial task 0: 5/5 |
 | Reaching commanded targets | steered chunks (`project`): median hand error 0.7 cm, 92% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 92% |
-| Task success from the same commands | steering ≈ the straight-line controller (in distribution 0.50–0.70 vs 0.44–0.80); Flex-π's own policy 1.00 in distribution but 0.10 under LIBERO-PRO's position perturbation, where command-driven execution keeps 0.40–0.50 |
+| Task success from the same commands | steering is no better than the straight-line controller (in distribution `project` 0.40–0.70 vs straight 0.45–0.80); Flex-π's own policy 1.00 in distribution but 0.00–0.10 under LIBERO-PRO's position perturbation, where command-driven execution keeps 0.40–0.50 |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
 
 ## Setup
@@ -52,6 +52,7 @@ noise in 4 steps; at each step the clean estimate `x0 = x - s v` is edited befor
 | method | what it does |
 |---|---|
 | `project` | inpainting: the xyz channels of the first `n` actions are shifted (least squares, uniform within each segment of 8 steps) so the move is covered at a constant pace, segment by segment; the gripper channel is set; rotations and the path within a segment stay Flex-π's |
+| `trust` | `project` onto a ball of 3 cm around the command: where Flex-π's own chunk already ends within it, its endpoint is kept (a move ends within 3 cm) |
 | `sdedit_project` | starts from a straight-line chunk noised to half the schedule, then as `project` |
 | `guide` | gradient steps on the noisy chunk (through the action expert, Polyak step sizes) that lower the per-segment displacement error; no hard constraint |
 | `sdedit` | the straight-line chunk noised to half the schedule and denoised by Flex-π, no constraint (projection onto its own policy) |
@@ -99,7 +100,39 @@ The same commands drive every method; Flex-π alone (`policy`) is the reference.
   Out of distribution: [LIBERO-PRO](https://github.com/Zxy-MLlab/LIBERO-PRO)'s perturbed suites (`_swap`: object
   positions; `_object`: object appearance; `_lan`: paraphrased instructions).
 
-TASK_TABLES
+**Demonstration waypoints, from the demonstration's own initial state** (success rate; episodes in brackets):
+
+| suite | `replay` | `straight` | `project` | `trust` | `sdedit_project` | `sdedit` | `policy` |
+|---|---|---|---|---|---|---|---|
+| libero_spatial (10 tasks × 2 demos) | 0.85 (20) | 0.80 (20) | 0.60 (20) | TRUST_WP | 0.70 (20) | 0.80 (20) | 1.00 (20) |
+| libero_goal (10 tasks × 2 demos) | 0.90 (20) | 0.45 (20) | 0.53 (19) | – | 0.58 (19) | 0.68 (19) | 1.00 (19) |
+
+**Retargeted demonstrations, benchmark start states** (tasks 0–4 × 2 start states):
+
+| suite | perturbation | `straight` | `project` | `trust` | `sdedit_project` | `sdedit` | `policy` |
+|---|---|---|---|---|---|---|---|
+| libero_spatial | none | 0.60 | 0.70 | TRUST_ID | 0.70 | 0.70 | 1.00 |
+| libero_object | none | 0.70 | 0.40 | – | 0.40 | 0.60 | 1.00 |
+| libero_spatial_swap | object positions | 0.50 | 0.40 | TRUST_SWAP | 0.40 | – | **0.10** |
+| libero_object_swap | object positions | 0.40 | 0.40 | – | 0.40 | – | **0.00** |
+| libero_spatial_object | object appearance | 0.80 | 0.50 | – | 0.70 | – | 1.00 |
+| libero_spatial_lan | paraphrased instruction | 0.80 | 0.70 | – | 0.70 | – | 1.00 |
+
+10 episodes per cell (about ±0.15 standard error). `trust` is `project` onto a 3 cm ball around each command (where
+Flex-π's own chunk already ends within 3 cm of the command, its endpoint is kept).
+
+What this shows:
+
+* **Steering keeps the command's intent but adds no skill over a straight line.** With the same moves, the steered
+  chunks succeed about as often as LIBERO's controller driven straight at the targets (sometimes less: Flex-π's
+  orientations along a path it would not have taken do not help). The tasks that fail with the straight line (the
+  drawer and stove tasks of libero_goal, bowls grasped off-centre) fail with steering too.
+* **Flex-π alone is near perfect in distribution and collapses when the objects move** (0.10 and 0.00 on LIBERO-PRO's
+  position swaps; unaffected by its appearance and language perturbations here). Command-driven execution keeps
+  0.40–0.50 there, all from the commands.
+* `sdedit` (no constraint) succeeds more often than the hard projections in distribution because it does what Flex-π
+  would do anyway: the reaching test shows it ignores the command, the same trade-off as projecting commands onto the
+  Metaworld WAM's policy.
 
 ## Imagination: does Flex-π imagine given moves?
 

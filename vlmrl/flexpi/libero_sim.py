@@ -52,9 +52,13 @@ class MoveResult:
 
 class Mover:
     def __init__(self, env, instruction: str, method: str = "project", fp=None, replan: int = 8, tol: float = 0.01,
-                 max_steps: int = 64, grip_steps: int = 10, strength: float = 0.5, speed: float = SPEED):
+                 max_steps: int = 64, grip_steps: int = 10, strength: float = 0.5, speed: float = SPEED,
+                 radius: float = 0.03):
+        """``radius``: the ``trust`` method's ball around each command (a move then ends within it)."""
         assert method == "straight" or fp is not None, "Flex-π methods need fp="
         self.env, self.text, self.method, self.fp = env, instruction, method, fp
+        self.radius = radius
+        tol = max(tol, radius) if method == "trust" else tol
         self.replan, self.tol, self.max_steps, self.grip_steps = replan, tol, max_steps, grip_steps
         self.strength, self.speed = strength, speed
         self.prompt = fp.prompt(instruction) if fp is not None else instruction
@@ -147,7 +151,7 @@ def drive(movers: dict, gens: dict) -> dict:
         r = [reqs[k] for k in ks]
         steer = None if m.method == "policy" else Steer(
             disp=np.stack([x[2] for x in r]), n=np.array([x[3] for x in r]), grip=np.array([x[4] for x in r]),
-            method=m.method, strength=m.strength, seg=m.replan)
+            method=m.method, strength=m.strength, seg=m.replan, radius=m.radius)
         chunks = m.fp.chunks([x[0] for x in r], [x[1] for x in r], steer)
         for k, c in zip(ks, chunks):
             movers[k].calls += 1

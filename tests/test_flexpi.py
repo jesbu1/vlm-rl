@@ -83,6 +83,20 @@ def test_sampler_methods_on_a_toy_model():
     assert err(x1) < 0.5 * err(noise)
 
 
+def test_trust_keeps_the_models_endpoint_within_the_radius():
+    from vlmrl.flexpi.steer import trust_target
+    a = CODEC.to_env(_policy_chunk())
+    n = np.array([10, 10])
+    own = displacement(a, n).numpy()
+    cmd = own + np.array([[0.01, 0, 0], [0.0, 0.10, 0.0]])          # 1 cm off (inside 3 cm), 10 cm off (outside)
+    t = trust_target(a, Steer(cmd, n, None, "trust", radius=0.03))
+    assert np.allclose(t[0], own[0]) and np.isclose(np.linalg.norm(t[1] - cmd[1]), 0.03)
+    c = _policy_chunk()
+    out = CODEC.to_env(sample_chunks(_toy(c), CODEC, torch.zeros_like(c), [1.0, 0.5, 0.0], Steer(cmd, n, None, "trust")))
+    err = np.linalg.norm(displacement(out, n).numpy() - cmd, axis=1)
+    assert err[0] < 0.011 and abs(err[1] - 0.03) < 1e-3
+
+
 def test_straight_and_steps():
     a = straight_env([[0.1, 0.0, -0.05]], [20], 32, grip=[1.0])
     assert np.allclose(displacement(torch.as_tensor(a), [20]).numpy(), [[0.1, 0.0, -0.05]], atol=1e-5)

@@ -15,6 +15,8 @@ to 0); every step's clean estimate ``x0 = x - s v`` can be edited before the ste
   model (``velocity`` with autograd); no hard constraint, so the result stays closer to the model's own chunk.
 * ``sdedit``: start from a straight-line chunk toward the target (zero rotation, the commanded gripper), noised to
   ``strength`` of the schedule, and denoise it with the model; ``sdedit_project`` also projects every estimate.
+* ``trust``: ``project`` onto a ball of ``radius`` around the command instead of the command itself: where Flex-π's
+  own chunk already ends within ``radius`` of it, its endpoint is kept (it may know better where exactly to grasp).
 * ``policy``: Flex-π's own chunk (no steering), the reference for what the model would do anyway.
 
 Displacements use a linear model of LIBERO's OSC_POSE controller fitted on the LIBERO demonstrations: the hand moves
@@ -34,7 +36,7 @@ import torch
 
 GAIN = np.array([0.0103, 0.0105, 0.0081])   # m of hand motion per step per unit xyz action (LIBERO demos, n = 1..16)
 SPEED = 0.006                              # m / step: a bit above the demos' median hand speed (0.57 cm / step)
-METHODS = ("policy", "project", "guide", "sdedit", "sdedit_project", "straight")
+METHODS = ("policy", "project", "trust", "guide", "sdedit", "sdedit_project", "straight")
 
 
 @dataclass
@@ -158,6 +160,7 @@ class Steer:
     guide_iters: int = 4
     guide_lr: float = 1.0
     seg: int | None = 8
+    radius: float = 0.03
     gain: np.ndarray = field(default_factory=lambda: GAIN.copy())
 
     def __post_init__(self):
@@ -186,15 +189,25 @@ def sample_chunks(velocity: Callable[[torch.Tensor, float], torch.Tensor], codec
         with torch.no_grad():
             v = velocity(x, s).float()
         x0, eps = x.float() - s * v, x.float() + (1 - s) * v
-        if method in ("project", "sdedit_project"):
-            a = project_env(codec.to_env(x0), steer.disp, steer.n, steer.gain, steer.grip, seg=steer.seg)
-            x0 = codec.from_env(a, like=x0)
+        if method in ("project", "sdedit_project", "trust"):
+            a = codec.to_env(x0)
+            disp = trust_target(a, steer) if method == "trust" else steer.disp
+            x0 = codec.from_env(project_env(a, disp, steer.n, steer.gain, steer.grip, seg=steer.seg), like=x0)
         elif method != "policy" and steer.grip is not None:
             a = codec.to_env(x0)
             a[..., 6] = torch.as_tensor(np.asarray(steer.grip, np.float32), device=a.device)[:, None]
             x0 = codec.from_env(a, like=x0)
         x = ((1 - s1) * x0 + s1 * eps).to(noise.dtype)
     return x
+
+
+def trust_target(a: torch.Tensor, steer: Steer) -> np.ndarray:
+    """The displacement nearest the chunk's own (over its first ``n`` steps) within ``steer.radius`` of the command."""
+    own = displacement(a, steer.n, steer.gain).cpu().numpy()
+    cmd = np.asarray(steer.disp, np.float64).reshape(own.shape)
+    d = own - cmd
+    norm = np.linalg.norm(d, axis=1, keepdims=True)
+    return cmd + d * np.minimum(1.0, steer.radius / np.maximum(norm, 1e-9))
 
 
 def _guide(velocity, codec, x, s, steer: Steer):
