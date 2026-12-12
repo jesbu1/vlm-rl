@@ -5,11 +5,13 @@
 # executes the moves and what scores them.
 #   start: live     (online) episodes start from real resets of the simulator, then continue in the WAM
 #   start: offline  episodes start from recorded expert episodes on ML10's training tasks (any step; no simulator)
-#   reward: success         the WAM's success head (RL in the simulator's signal, imagined)
+#   reward: pref_wam_obj    pref_mw_obj (the simulator run's reward) from the WAM's predictions: its success head,
+#                           then its predicted object-to-goal distance, then its success probability
+#           success         the WAM's success head alone
 #           action_align    the move's distance to a reference: the recorded / scripted expert's move at the start
 #                           state, the WAM's action head at imagined states
 #           pref_vlm_judge  the base VLM compares the final imagined frames within each group
-# Submit one run per (start, reward), e.g. --only 'start=live__reward=success$', with the inputs (local paths or s3://
+# Submit one run per (start, reward), e.g. --only 'start=live__reward=pref_wam_obj$', with the inputs (local paths or s3://
 # URIs, fetched once):
 #   --set "init_adapter='<the clone's ckpt_bc>'"
 #   --set "+env_kwargs.wam_kwargs={checkpoint:'<ML10 wam.pt>',sample_steps:10,policy_steps:10}"
@@ -46,6 +48,6 @@ overrides:
   - "wandb_tags='metaworld,wam,rl'"
 grid:
   env_kwargs.start: [live, offline]
-  reward: [success, action_align, pref_vlm_judge]
+  reward: [pref_wam_obj, success, action_align, pref_vlm_judge]
 vllm_args:
   Qwen/Qwen3.5-4B: [--mm-processor-cache-gb, "0"]

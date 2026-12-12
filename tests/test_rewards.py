@@ -215,3 +215,24 @@ def test_vlm_judge_preference_parses_answers_and_binds_through_combine():
     assert s == [1.0, 0.0]                                       # both orders asked, position bias cancels
     assert seen and all(m == "base" and t == 0.0 for m, t in seen)
     assert "Push the puck" in VLMJudgePreference._task(a)
+
+
+def test_wam_object_first_ranks_success_then_object_to_goal():
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+
+    from vlmrl.rewards import wam_object_first
+
+    def t(success, obj, goal, p=0.0, end="max_turns"):
+        res = NS(obs=NS(extras={"object_offset": obj, "goal_offset": goal}), info={"success_prob": p})
+        return NS(turns=[NS(result=res)], success=success, end_reason=end)
+    pref = wam_object_first()
+    near, far = t(False, [0, 0, 0], [1, 0, 0]), t(False, [0, 0, 0], [5, 0, 0])
+    assert pref.compare([(t(True, [0, 0, 0], [9, 0, 0]), near)])[0] == 1.0          # success first
+    assert pref.compare([(near, far), (far, near)]).tolist() == [1.0, 0.0]          # then the object nearer the goal
+    unknown = t(False, [0, 0, 0], None, p=0.3)
+    assert pref.compare([(near, unknown)])[0] == 0.0                                # no goal: tie, then success prob
+    assert pref.compare([(t(False, [0, 0, 0], [1.5, 0, 0]), near)])[0] == 0.5       # within 1 cm: tie
+    assert pref.compare([(near, t(True, [0, 0, 0], [0, 0, 0], end="invalid"))])[0] == 1.0
+    assert np.isfinite(pref.compare([(unknown, unknown)])).all()

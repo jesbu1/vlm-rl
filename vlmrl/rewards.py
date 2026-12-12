@@ -209,6 +209,40 @@ def mw_object_first() -> LexPreference:
     ])
 
 
+def _obj_to_goal(t: Trajectory) -> float | None:
+    """Distance (cm) between the task object and the goal at the final state, from the observation's
+    ``object_offset`` / ``goal_offset`` (both relative to the hand); None when either is unknown."""
+    if not t.turns or t.turns[-1].result is None:
+        return None
+    ex = t.turns[-1].result.obs.extras or {}
+    o, g = ex.get("object_offset"), ex.get("goal_offset")
+    if o is None or g is None:
+        return None
+    d = np.asarray(g, dtype=float)[:3] - np.asarray(o, dtype=float)[:3]
+    return float(np.linalg.norm(d)) if np.isfinite(d).all() else None
+
+
+def wam_object_first() -> LexPreference:
+    """``mw_object_first`` for rollouts imagined by a Metaworld WAM, from its own predictions (no simulator): a beats b
+    if, in order, a ended on a valid reply and b did not; a succeeded (the WAM's success head) and b did not; a's task
+    object ended at least 1 cm closer to the goal (the WAM's predicted object offset against the goal offset, which it
+    dead-reckons from the start state's); a's highest success probability is at least 0.05 higher. A rollout without
+    an object / goal estimate ties on that key."""
+    def obj(t):
+        d = _obj_to_goal(t)
+        return float("nan") if d is None else -d          # cm; NaN never clears the margin: a tie on this key
+
+    def p_success(t):
+        ps = [float((tn.result.info or {}).get("success_prob", 0.0)) for tn in t.turns if tn.result is not None]
+        return max(ps, default=0.0)
+    return LexPreference([
+        (lambda t: float(t.end_reason != "invalid"), 0.5),
+        (lambda t: float(t.success), 0.5),
+        (obj, 1.0),
+        (p_success, 0.05),
+    ])
+
+
 # ----------------------------------------------------------------------------- action alignment and VLM judges
 
 def action_alignment(sigma_cm: float = 2.0, grip_weight: float = 0.25, max_delta: float = 10.0,
@@ -354,6 +388,8 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         # how closely each move follows a reference action at its state (ref_action in the observation extras: the
         # scripted expert in the simulator, a WAM's action head in imagination); see action_alignment
         "action_align": lambda: action_alignment(),
+        # Metaworld through a WAM: mw_object_first from the WAM's own predictions (success head, object vs goal)
+        "pref_wam_obj": lambda: preference_reward(wam_object_first()),
         # a VLM judges the final frames pairwise (world-model rollouts have no ground-truth progress); the trainer binds
         # it to its rollout server: the base model (adapters off), or the policy itself
         "pref_vlm_judge": lambda: preference_reward(VLMJudgePreference(use="base")),

@@ -15,12 +15,18 @@ the corner camera and turn-level hand moves in cm (use `action_frame=camera`).
 
 | `reward` | Signal |
 |---|---|
+| `pref_wam_obj` | `pref_mw_obj` from the WAM's own predictions: valid reply, then success (the WAM's success head), then the predicted task object at least 1 cm closer to the goal (the start state's goal offset, dead-reckoned with the hand), then the higher success probability |
+| `success` | the WAM's success head alone |
 | `pref_vlm_judge` | a VLM compares the final imagined frames of every pair in a GRPO group ("which attempt is closer to completing the task?"), both orders, win rates as scores. It runs on the trainer's rollout server with the base model (adapters off); `pref_vlm_judge_policy` uses the policy being trained |
 | `action_align` | per move, `exp(-d^2 / 2 sigma^2)` of the distance to a reference action at that state (both shortened to the 10 cm the controller executes), plus agreement of the grip; an invalid reply scores 0. References: the WAM's action head (`predict_action`) at imagined states, the recorded expert action at dataset states, the scripted expert in the simulator (`env_kwargs.ref_actions=true` with `env=metaworld`) |
 | combinations | e.g. `pref_vlm_judge+0.5*action_align` |
 
 `action_align` and `pref_vlm_judge` also work with the plain simulator (`env=metaworld`), e.g. to compare them with
 the ground-truth `pref_mw_obj` reward.
+
+How well each ranks imagined rollouts: `scripts/probe_judge.py` (pairs of recorded episodes of the same task, one
+successful and one not, imagined by the WAM from the first frame with the recorded moves; accuracy = how often the
+successful one is preferred).
 
 ## Evaluation
 

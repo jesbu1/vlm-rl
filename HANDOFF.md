@@ -19,6 +19,13 @@ code.
   xhigh** (30 episodes; 0.37 on 100 at low), ML45 held-out 0.28–0.34, with lower training-task success than our clones
   (0.24–0.43). RL from it on ML10 / ML45 runs on 4-GPU L40S lanes (no H100s needed; see "Running things"). PDF section
   "Starting from PEAR's checkpoint".
+- **A world-action model (WAM) stands in for the simulator.** `vlmrl/wam` (`docs/wam.md`): a 40M-parameter latent
+  diffusion WAM after Cosmo's small WAM, one move per call, trained on the scripted experts with noise. As a policy in
+  the simulator: MT10 0.91 (expert 0.92), ML10 0.86 / 0.15, ML45 0.75 / **0.44** (training / held-out); as a world
+  model, frames 6 dB better than copying the last one. `env=metaworld_wam` runs VLM-RL through it (online from real
+  resets or offline from recorded episodes; rewards: its success head, `action_align`, `pref_vlm_judge`), evaluated in
+  the simulator: `configs/sweeps/metaworld_wam_rl.yaml`, `docs/training/wam_rl.md`. PDF section "A world-action model
+  for Metaworld".
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
   stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
@@ -91,7 +98,8 @@ interface and fine-tunes on its replies before RL.
 | `vlmrl/trainer.py` | `TrainConfig` (every knob), the GRPO loop, `behaviour_clone` (BC / DAgger / DART / `bc_rationale`), eval, per-task eval metrics |
 | `vlmrl/rollout.py` | multi-turn rollouts (`rollout_pooled`), `expert_rollout` (scripted expert through the text interface) |
 | `vlmrl/envs/metaworld.py` | the Metaworld env (batched, controller, rendering, `train_seeds`), prompt styles (`compact_rel`, `compact_rel_reason`), `oracle_action` (the scripted expert as one of our actions) |
-| `vlmrl/rewards.py` | `pref_mw_obj`, `pref_mw` and the preference machinery |
+| `vlmrl/rewards.py` | `pref_mw_obj`, `pref_mw` and the preference machinery; `action_align`, `pref_vlm_judge` (for imagined rollouts) |
+| `vlmrl/wam/`, `vlmrl/envs/metaworld_wam.py` | the Metaworld world-action model (data, training, adapter, evals) and the env that runs VLM-RL through it |
 | `vlmrl/policy.py`, `vlmrl/vllm_client.py` | the HF trainer policy (LoRA / full) and the vLLM rollout client |
 | `configs/experiment/metaworld_ml{1,10,45}.yaml` | benchmark presets (eval sets and sizes) |
 | `configs/sweeps/metaworld_recipe.yaml` | **the recipe** (all current defaults, with the evidence for each in its header) |
