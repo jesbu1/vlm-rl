@@ -1018,6 +1018,82 @@ capped at 4096 tokens on ML10 (an unfinished reply is an invalid move and ranks 
 reason to the point. Also running: the PEAR ML45 run continued from step 100 with adaptive task sampling, and with
 medium reasoning effort.
 
+\section{A world-action model for Metaworld}
+\label{sec:wam}
+To train without the simulator, a small world-action model (WAM; \code{vlmrl/wam}, \code{docs/wam.md}) learns
+Metaworld at our turn level: given the last frames, the hand state, the task object's offset, the last move and the
+instruction, it predicts the next frame, state and success for a move (world mode), or the next move itself (policy mode).
+The design follows Cosmo's small WAM (a convolutional VAE to 8$\times$28$\times$28 latents and a 40M-parameter latent
+diffusion transformer, v-prediction, noise-augmented history), cut down to one move per call. One model per benchmark,
+trained on 160k observations of the scripted experts with noise (DART) and random moves, collected through our env on
+task variations of other seeds; about 2.5 hours on one A6000 including data. The ML10 model never sees a held-out task's
+frames.
+
+\begin{center}\small
+\begin{tabular}{lrrr}
+\toprule
+Closed loop in the simulator (50 episodes per task) & Scripted expert & WAM policy & Best VLM clone (after RL) \\
+\midrule
+MT10 (variations not in training) & 0.92 & \textbf{0.91} & -- \\
+ML10 training tasks & 0.89 & 0.86 & 0.89 (0.99) \\
+ML10 held-out tasks & 0.74 & 0.15 & 0.34 (0.38) \\
+ML45 training tasks (10 per task) & 0.80 & 0.75 & 0.78 (0.86) \\
+ML45 held-out tasks & 0.92 & \textbf{0.44} & 0.30 (0.41) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent As a policy it matches the expert it clones on training tasks, and transfers where a held-out task reuses a
+demonstrated motion (ML10 sweep-into 0.72; ML45 door-lock 0.80, door-unlock 0.82, hand-insert 0.56), and not otherwise
+(door-close, drawer-open, lever-pull, shelf-place, bin-picking, box-close: 0--0.02). Given the goal offset as the VLM
+clones are, ML10 held-out doubles to 0.34, all from drawer-open (0 $\to$ 0.80): the same ``move the hand to the goal''
+effect the VLM clones show on door-close. As a world model, open loop from a real frame with the true moves, its frames
+are 6\,dB better than copying the last frame (MT10 PSNR 26.1 / 24.5 / 23.5\,dB at 1 / 3 / 5 moves, against 20.3 / 18.9 /
+18.5; the VAE's ceiling is 32.4) and 2.5\,dB better on held-out tasks; the hand drifts 1.1\,cm after one move and
+2.8\,cm after five. Its success head is accurate on training tasks (0.97) but misses most successes on held-out tasks
+(recall 0.2). Imagined frames blur, and objects whose motion the model has not learned well smear
+(Figure~\ref{fig:wamstrip}: the door does not swing open).
+
+\begin{figure}[h]
+\centering\includegraphics[width=\linewidth]{../docs/assets/wam/strip_ml10_train.png}
+\caption{ML10 training tasks, real (top) and imagined from the first frame with the same moves (bottom).}
+\label{fig:wamstrip}
+\end{figure}
+
+\textbf{Which reward can score imagined rollouts?} Pairs of recorded episodes of the same ML10 training task, one
+successful and one not; each reward ranks the pair (both orders), on the recorded final frames and on what the WAM
+imagines from the first frame with the same moves (\code{scripts/probe\_judge.py}). Accuracy is how often the
+successful episode wins (a tie counts half):
+
+\begin{center}\small
+\begin{tabular}{lrr}
+\toprule
+Reward & Real episodes & Imagined by the WAM \\
+\midrule
+VLM judge on the final frames (Qwen3.5-4B, \code{pref\_vlm\_judge}) & 0.66 & 0.55 \\
+\quad the same, thinking first & 0.69 & 0.63 \\
+WAM success head (\code{success}) & -- & 0.85 \\
+Object-to-goal distance (true state / WAM's prediction) & 0.93 & 0.89 \\
+\code{pref\_wam\_obj}: success head, then object-to-goal, then success probability & -- & \textbf{0.92} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The 4B judge is close to chance on imagined frames and gives the same letter for both orders in 41--44\% of
+pairs (a tie): blurred final frames rarely show whether the task finished. The WAM's own predictions rank far better.
+\code{pref\_wam\_obj} is \code{pref\_mw\_obj}, the reward of the simulator runs, computed from the WAM's predicted
+state (its success head, the predicted object against the goal offset the policy is told at the start), so it needs
+no per-task code. Its weak tasks are reach (0.66; the object is not what moves) and door-open (0.66; the door's motion is
+poorly imagined, Figure~\ref{fig:wamstrip}).
+
+\textbf{VLM-RL through the WAM} (\code{env=metaworld\_wam}, \code{configs/sweeps/metaworld\_wam\_rl.yaml}; queued).
+Every training move of the VLM is executed by the WAM instead of the simulator; evaluation stays in the simulator. Runs
+start from the object-and-goal clone (0.89 / 0.34 on ML10) and use the settings of the run that reached 0.99 / 0.38 by
+RL in the simulator, so the two differ only in what executes and scores the moves. Episodes start from real
+resets of the simulator (online) or from recorded expert episodes (offline: no simulator during training), with
+\code{pref\_wam\_obj}, \code{action\_align} (each move against the recorded or scripted expert's at the start state and
+the WAM's policy at imagined states) or \code{pref\_vlm\_judge}. All six were checked end to end on puget.
+
 \section{Methodology lessons}
 \label{sec:noise}
 \begin{itemize}

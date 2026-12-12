@@ -1,0 +1,174 @@
+{
+ "probe_judge_q35_4b": {
+  "model": "Qwen/Qwen3.5-4B",
+  "thinking": false,
+  "pairs": 200,
+  "tasks": "ML10",
+  "data": "~/wam_data/train/*_s1000.npz",
+  "real": {
+   "accuracy": 0.6625,
+   "mean_pref_success": 0.6625,
+   "tie_rate": 0.435,
+   "says_A_rate": 0.3675,
+   "both_orders_agree": 0.565,
+   "per_task": {
+    "basketball-v3": 0.95,
+    "button-press-topdown-v3": 0.7,
+    "door-open-v3": 0.925,
+    "drawer-close-v3": 1.0,
+    "peg-insert-side-v3": 0.425,
+    "pick-place-v3": 0.55,
+    "push-v3": 0.7,
+    "reach-v3": 0.6,
+    "sweep-v3": 0.475,
+    "window-open-v3": 0.3
+   }
+  },
+  "wam": {
+   "accuracy": 0.5475,
+   "mean_pref_success": 0.5475,
+   "tie_rate": 0.405,
+   "says_A_rate": 0.3825,
+   "both_orders_agree": 0.595,
+   "per_task": {
+    "basketball-v3": 0.875,
+    "button-press-topdown-v3": 0.65,
+    "door-open-v3": 0.65,
+    "drawer-close-v3": 0.425,
+    "peg-insert-side-v3": 0.625,
+    "pick-place-v3": 0.65,
+    "push-v3": 0.575,
+    "reach-v3": 0.45,
+    "sweep-v3": 0.3,
+    "window-open-v3": 0.275
+   }
+  },
+  "wam_checkpoint": "~/wam_runs/ml10_v2/wam.pt"
+ },
+ "probe_judge_q35_4b_think": {
+  "model": "Qwen/Qwen3.5-4B",
+  "thinking": true,
+  "pairs": 200,
+  "tasks": "ML10",
+  "data": "~/wam_data/train/*_s1000.npz",
+  "real": {
+   "accuracy": 0.6925,
+   "mean_pref_success": 0.6925,
+   "tie_rate": 0.435,
+   "says_A_rate": 0.4575,
+   "both_orders_agree": 0.565,
+   "per_task": {
+    "basketball-v3": 0.975,
+    "button-press-topdown-v3": 0.8,
+    "door-open-v3": 0.925,
+    "drawer-close-v3": 0.65,
+    "peg-insert-side-v3": 0.65,
+    "pick-place-v3": 0.7,
+    "push-v3": 0.725,
+    "reach-v3": 0.475,
+    "sweep-v3": 0.55,
+    "window-open-v3": 0.475
+   }
+  },
+  "wam": {
+   "accuracy": 0.6275,
+   "mean_pref_success": 0.6275,
+   "tie_rate": 0.435,
+   "says_A_rate": 0.4725,
+   "both_orders_agree": 0.565,
+   "per_task": {
+    "basketball-v3": 0.9,
+    "button-press-topdown-v3": 0.7,
+    "door-open-v3": 0.65,
+    "drawer-close-v3": 0.45,
+    "peg-insert-side-v3": 0.675,
+    "pick-place-v3": 0.725,
+    "push-v3": 0.675,
+    "reach-v3": 0.6,
+    "sweep-v3": 0.525,
+    "window-open-v3": 0.375
+   }
+  },
+  "wam_checkpoint": "~/wam_runs/ml10_v2/wam.pt"
+ },
+ "probe_state": {
+  "model": null,
+  "thinking": false,
+  "pairs": 400,
+  "tasks": "ML10",
+  "data": "~/wam_data/train/*_s1000.npz",
+  "wam_checkpoint": "~/wam_runs/ml10_v2/wam.pt",
+  "real_object_to_goal": {
+   "accuracy": 0.93375,
+   "mean_pref_success": 0.93375,
+   "tie_rate": 0.0125,
+   "says_A_rate": 0.49375,
+   "per_task": {
+    "basketball-v3": 1.0,
+    "button-press-topdown-v3": 1.0,
+    "door-open-v3": 1.0,
+    "drawer-close-v3": 1.0,
+    "peg-insert-side-v3": 0.988,
+    "pick-place-v3": 1.0,
+    "push-v3": 1.0,
+    "reach-v3": 0.35,
+    "sweep-v3": 1.0,
+    "window-open-v3": 1.0
+   }
+  },
+  "wam_pref_wam_obj": {
+   "accuracy": 0.915,
+   "mean_pref_success": 0.915,
+   "tie_rate": 0.01,
+   "says_A_rate": 0.495,
+   "per_task": {
+    "basketball-v3": 0.975,
+    "button-press-topdown-v3": 1.0,
+    "door-open-v3": 0.662,
+    "drawer-close-v3": 1.0,
+    "peg-insert-side-v3": 0.975,
+    "pick-place-v3": 0.963,
+    "push-v3": 0.975,
+    "reach-v3": 0.662,
+    "sweep-v3": 0.988,
+    "window-open-v3": 0.95
+   }
+  },
+  "wam_success_head": {
+   "accuracy": 0.8475,
+   "mean_pref_success": 0.8475,
+   "tie_rate": 0.275,
+   "says_A_rate": 0.3625,
+   "per_task": {
+    "basketball-v3": 0.9,
+    "button-press-topdown-v3": 0.975,
+    "door-open-v3": 0.525,
+    "drawer-close-v3": 0.85,
+    "peg-insert-side-v3": 0.938,
+    "pick-place-v3": 0.963,
+    "push-v3": 0.887,
+    "reach-v3": 0.7,
+    "sweep-v3": 0.875,
+    "window-open-v3": 0.863
+   }
+  },
+  "wam_object_to_goal": {
+   "accuracy": 0.89375,
+   "mean_pref_success": 0.89375,
+   "tie_rate": 0.0225,
+   "says_A_rate": 0.48875,
+   "per_task": {
+    "basketball-v3": 0.975,
+    "button-press-topdown-v3": 1.0,
+    "door-open-v3": 0.662,
+    "drawer-close-v3": 1.0,
+    "peg-insert-side-v3": 1.0,
+    "pick-place-v3": 0.887,
+    "push-v3": 0.975,
+    "reach-v3": 0.5,
+    "sweep-v3": 0.988,
+    "window-open-v3": 0.95
+   }
+  }
+ }
+}
