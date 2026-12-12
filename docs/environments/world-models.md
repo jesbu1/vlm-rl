@@ -62,7 +62,8 @@ See [Rewards & preferences](../concepts/rewards.md) for how pairs become scores.
 [Metaworld WAM](../wam.md) (`vlmrl/wam/`) is a real one: a 40M latent-diffusion world-action model, trained on scripted
 experts with noise, that predicts the next 224×224 frame, state and success for any move in the env's action space,
 and is also a policy (`predict_action`). `MetaWorldWAM` + `wam_obs` drop into `WorldModelVecEnv` with the Metaworld text
-interface unchanged.
+interface unchanged. To train a VLM through it (online from real resets, or offline from recorded episodes), use
+`env=metaworld_wam`: [VLM-RL through a WAM](../training/wam_rl.md).
 
 ## A runnable stand-in
 

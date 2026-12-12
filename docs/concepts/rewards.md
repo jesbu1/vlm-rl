@@ -26,12 +26,15 @@ judgments (preferences) are the same kind of object.
 | `mw_progress` | Metaworld's dense reward (0-10) at the final state, as a scalar |
 | `pref_mw_obj` | Metaworld, object first: a valid ending beats an invalid one, then success wins, then the rollout whose task object ended at least 1 cm closer to its goal (`info["obj_to_target"]`, `mw_obj_dist`; for reach, the hand), then `pref_mw`'s dense-reward rule. On push the dense reward alone is highest for gripping the puck and holding still, and `pref_mw` taught exactly that |
 | `mw_obj_dist` | −the task object's final distance to its goal (m), as a scalar |
+| `pref_wam_obj` | Metaworld through a WAM (`env=metaworld_wam`): `pref_mw_obj` from the WAM's own predictions (valid ending, then its success head, then the predicted object at least 1 cm closer to the goal offset, then the higher success probability); see [VLM-RL through a WAM](../training/wam_rl.md) |
+| `action_align` | how closely each move follows a reference action at its state (`ref_action` in the observation: the scripted or recorded expert's move, or a WAM's action head), `exp(-d²/2σ²)` (σ = 2 cm) plus grip agreement, mean over turns; an invalid reply scores 0 |
+| `pref_vlm_judge` | a VLM judges the final frames of each pair in a group (both orders), on the trainer's rollout server with the base model (adapters off); `pref_vlm_judge_policy` uses the policy itself |
 | `success+0.5*neg_dist` | weighted sum (quote on the CLI: `reward='success+0.5*neg_dist'`) |
 | `examples.toy_wam:make_reward` | a custom factory |
 
 Building blocks in `vlmrl.rewards`: `per_traj(fn)`, `success_reward()`, `return_reward()`,
 `info_reward(key, reduce, scale)`, `format_penalty(coef)`, `efficiency_bonus(coef, max_turns)`,
-`combine((fn, w), ...)`, `preference_reward(model, mode, max_pairs)`; preference models `ScoreFnPreference(score, tau, margin)` and `LexPreference([(key, margin), ...])` (the first key that differs by at least its margin decides).
+`combine((fn, w), ...)`, `preference_reward(model, mode, max_pairs)`; preference models `ScoreFnPreference(score, tau, margin)` and `LexPreference([(key, margin), ...])` (the first key that differs by at least its margin decides; a NaN key is a tie), `mw_object_first()`, `wam_object_first()`, `action_alignment(sigma_cm, grip_weight, max_delta, key)` and `VLMJudgePreference(use, max_new_tokens)`. A reward part that needs the trainer's rollout server (the VLM judge) gets it through `bind_reward(fn, generator=...)`, which the trainer calls once.
 
 ## Preferences
 

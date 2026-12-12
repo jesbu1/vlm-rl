@@ -15,10 +15,14 @@ python scripts/train.py task=metaworld env_kwargs.benchmark=ML10 ...
 | `ML1:<task>` (e.g. `ML1:push-v3`) | 50 goal / object positions of one task | 50 *different* positions of the same task |
 | `ML10` | 10 tasks (50 variations each) | 5 different tasks |
 | `ML45` | 45 tasks | 5 different tasks |
+| `MT10` | 10 tasks (50 variations each) | none (multi-task, no held-out split) |
 
 * Start states are `{benchmark, split, env_name, task, seed}`: a task variation index plus a reset seed, so every
   episode is exactly reproducible (`scripts`-free reset-to-task, as with PointMaze's reset-to-state).
-* `TaskSampler` draws a task uniformly from the split, then a variation and a seed.
+* `TaskSampler` draws a task uniformly from the split, then a variation and a seed. With `task_sampling=adaptive`
+  (training config) the trainer reweights the training tasks by p(1 − p) of each task's recent rollout success (an
+  EMA), mixed with a uniform floor (`task_sampling_floor`, default 0.2), so tasks that are partly solved get the most
+  rollouts.
 * The held-out split is Metaworld's own; with [eval sets](pointmaze.md#eval-sets-in-and-out-of-distribution) one run
   reports training and held-out tasks side by side (`experiment=metaworld_zeroshot` evaluates ML1, ML10 and ML45 at once).
 
@@ -214,6 +218,10 @@ The Docker image installs mujoco 3.3.0 + Metaworld and the EGL / OSMesa librarie
 * `task=metaworld`: ML1 push, held-out eval, PEAR prompt, 15 turns.
 * `experiment=metaworld_zeroshot`: eval only (`steps=0`) on ML1 push train / test, ML10 train / test and ML45 test.
 * `configs/sweeps/metaworld_zeroshot.yaml`: Qwen3-VL-2B, Gemma 4 E2B and Qwen3-VL-4B x {pear, compact}.
+* `configs/sweeps/metaworld_recipe.yaml`: the recipe (cloning the scripted experts, then RL with `pref_mw_obj`);
+  `configs/sweeps/metaworld_pear.yaml`: RL from PEAR's 27B checkpoint on 4-GPU lanes.
+* `env=metaworld_wam`: the same tasks with every training move executed by a world(-action) model, evaluated in this
+  simulator ([VLM-RL through a WAM](../training/wam_rl.md); the learned model: [Metaworld WAM](../wam.md)).
 
 Tests: `tests/test_metaworld.py` (splits, instructions, exact resets, hand / gripper execution, prompt round trips,
 the scripted expert through the protocol, 640x480 -> 224 rendering); skipped when Metaworld is not installed.

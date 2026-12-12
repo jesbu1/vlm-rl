@@ -1,6 +1,6 @@
 # Handoff: VLM RL on Metaworld (ML10 / ML45)
 
-State as of 2026-12-06 (every run finished; nothing running). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
+State as of 2026-12-12 (runs in progress: see "Running now"). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
 result with figures and the reasoning behind each decision. The [docs site](docs/index.md) (`mkdocs serve`) explains the
 code.
 
@@ -190,6 +190,12 @@ cloud storage and are not shared**: re-create a clone with the commands here (~9
   `--gpus 4 --gpus_per_lane 4` (trainer split over two GPUs, vLLM tensor-parallel over two). LoRA alone is not enough: the
   frozen bf16 base (~55 GB) must still fit.
 - Zero-shot probe of any base model, vLLM only (no trainer copy, so 27B+ fits): `scripts/probe_zero_shot.py`.
+- Adaptive task sampling: `task_sampling=adaptive` (tasks drawn by p(1 − p) of their recent rollout success, plus a
+  uniform floor).
+- VLM-RL through the world-action model instead of the simulator: `configs/sweeps/metaworld_wam_rl.yaml` (online /
+  offline starts × rewards; the clone, WAM checkpoint and episode shards are passed with `--set`, local paths or
+  `s3://`). Train the WAM itself with `scripts/wam_collect.py` / `wam_train.py` / `wam_eval.py` (commands in
+  [docs/wam.md](docs/wam.md)). Check a reward for imagined rollouts first with `scripts/probe_judge.py`.
 - Diagnostics: `+env_kwargs.swap_instructions=true` (each task gets another task's instruction) and
   `+env_kwargs.goal_marker_scale=0` (hides the goal markers; 1.0 is Metaworld's size).
 
@@ -219,6 +225,11 @@ and so are `secret_env` (e.g. `WANDB_API_KEY`), copied from your shell at submit
 
 ## Gotchas
 
+- **Jobs stuck RUNNABLE on our own Batch queue** may be our compute environment's `maxvCpus`, not AWS capacity: two
+  g6e.48xlarge (192 vCPUs each) fill 384. The cap is now 768; check `desiredvCpus` against `maxvCpus` first.
+- **The repo is public.** No bucket names, account ids or keys in committed files: pass `s3://` inputs with `--set` at
+  submit time, and keep account settings in the git-ignored `configs/sagemaker/local*.yaml`.
+
 - **Evals are noisy.** vLLM greedy decoding isn't bit-exact across runs; the same clone scored 0.12, 0.16 and 0.31 on
   held-out push positions. One 32-episode eval is ±0.15. Pool evals, use the larger per-task evals, and watch the 128
   training rollouts per step.
@@ -237,6 +248,18 @@ and so are `secret_env` (e.g. `WANDB_API_KEY`), copied from your shell at submit
 - **Concurrent contributors.** Another agent commits to `main` (the SmolVLM maze study, `takeaways:` commits). Always
   `git pull --rebase` before pushing; never force-push. The repo is public: keep account IDs, bucket names and keys out of
   committed files (they belong in `configs/sagemaker/local*.yaml`).
+
+## Running now (2026-12-12)
+
+| Run | What it tests | Where it stood |
+|---|---|---|
+| `vlmrl-rlpear-low-ml10`, `-ml45` | RL from PEAR's 27B checkpoint, low reasoning effort | ML10 0.63 / 0.46 at step 160, still rising; ML45 plateaued at ~0.46 / 0.36–0.43 (kept running as a control) |
+| `vlmrl-rlpear-adapt-low-ml45`, `-medium-ml45` | the ML45 run continued from step 100 with adaptive task sampling / medium effort | 0.51 / 0.45 and 0.53 / 0.50 at step 20 |
+| `metaworld-wamrl-*-ml10` (6 runs) | VLM-RL through the learned ML10 WAM from the object-and-goal clone: {online, offline} × {`pref_wam_obj`, `action_align`, `pref_vlm_judge`}; the simulator run from the same clone reached 0.99 / 0.38 | all at step 0–2 (0.89 / 0.33–0.38 at step 0); online `pref_wam_obj` runs on puget, the rest on AWS Batch |
+| `vlmrl-rlthink-q35-9b-ml10` | RL from Qwen3.5-9B with native thinking capped at 4096 tokens | 98% of replies unfinished at step 1 (0.0 / 0.0); stop it if that rate does not fall by step 10–20 |
+
+The PEAR runs and the five Batch WAM runs are checked against the plateau rule (training and held-out 3-eval means no
+higher than 60 steps earlier + 0.02, after step 120).
 
 ## State at handoff (2026-11-24)
 

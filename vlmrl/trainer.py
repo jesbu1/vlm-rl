@@ -91,14 +91,10 @@ class TrainConfig:
     micro_batch_size: int = 1                           # sequences per forward/backward
     device_map: str | None = None                       # e.g. "balanced": split the model over the visible GPUs (27B+)
     device_max_memory: dict = field(default_factory=dict)  # with device_map: weights per GPU, e.g. {0: 20GiB, 1: 44GiB}
-    # with thinking and a text history: earlier replies stay in the context as their final answers only (the trained
-    # reply keeps its reasoning: per-turn samples train the generated ids)
-    history_answers_only: bool = False
+    history_answers_only: bool = False                  # thinking + text history: earlier replies kept as their answers only
     vllm_request_timeout: float = 600.0                 # seconds per generation request (long thinking under load needs more)
-    # training tasks drawn uniformly, or "adaptive": in proportion to p(1-p) of each task's recent rollout success p (the
-    # tasks the policy sometimes solves), mixed with `task_sampling_floor` of uniform; needs a sampler with weights
-    task_sampling: str = "uniform"
-    task_sampling_floor: float = 0.2
+    task_sampling: str = "uniform"                      # or "adaptive": tasks by p(1-p) of their recent rollout success
+    task_sampling_floor: float = 0.2                    # adaptive: share of uniform draws mixed in
     task_sampling_ema: float = 0.7                      # weight of the old estimate when a task's new rollouts arrive
     # generation
     max_new_tokens: int = 256

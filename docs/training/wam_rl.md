@@ -2,54 +2,94 @@
 
 `env=metaworld_wam` (`vlmrl/envs/metaworld_wam.py`) runs Metaworld VLM-RL with each move executed by a
 world(-action) model (WAM) instead of the simulator. The VLM's prompts and action space are unchanged: the 224 crop of
-the corner camera and turn-level hand moves in cm (use `action_frame=camera`).
+the corner camera and turn-level hand moves in cm (use `action_frame=camera`). Evaluation stays in the real simulator.
+
+The WAM is either the learned one ([Metaworld WAM](../wam.md), `wam: "vlmrl.wam.adapter:make_wam"`) or `SimWAM`, the
+simulator wrapped as a WAM (a perfect world model whose action head is the scripted expert), which checks the pipeline
+end to end and is the upper bound a learned WAM is compared with.
 
 ## Start states
 
 | `env_kwargs.start` | Episodes start from |
 |---|---|
 | `live` (online) | a reset of the real simulator: its first frame, hand state, object / goal offsets and the scripted expert's move there; the rollout then continues in the WAM |
-| `offline` | recorded frames: `dataset_loader: "module:fn"` returns a list of records (`image`, `state`, `env_name`, optional `object_offset`, `goal_offset`, `instruction`, `ref_action` = the recorded expert action, `split`) |
+| `offline` | recorded frames, no simulator during training: `dataset_loader: "module:fn"` returns a list of records (`image`, `state`, `env_name`, optional `object_offset`, `goal_offset`, `instruction`, `ref_action` = the recorded expert action, `split`). For the learned WAM's episode shards: `dataset_loader: "vlmrl.wam.data:offline_records"`, `dataset_kwargs: {paths: "<dir>/ML10_train_*.npz", rows: all}` (`rows: all` = every recorded step with a move after it, `first` = episode starts only) |
+
+Checkpoints and dataset paths may be local or `s3://` URIs (an object, a prefix, or a glob over object names); they are
+fetched once with the AWS CLI into `~/.cache/vlmrl/s3` (`VLMRL_S3_CACHE`) by `vlmrl/remote.py::local_copy`.
 
 ## Rewards for imagined rollouts
 
 | `reward` | Signal |
 |---|---|
-| `pref_wam_obj` | `pref_mw_obj` from the WAM's own predictions: valid reply, then success (the WAM's success head), then the predicted task object at least 1 cm closer to the goal (the start state's goal offset, dead-reckoned with the hand), then the higher success probability |
+| `pref_wam_obj` | **recommended.** `pref_mw_obj` from the WAM's own predictions: valid reply, then success (the WAM's success head), then the predicted task object at least 1 cm closer to the goal (the start state's goal offset, dead-reckoned with the hand), then the higher success probability |
 | `success` | the WAM's success head alone |
 | `pref_vlm_judge` | a VLM compares the final imagined frames of every pair in a GRPO group ("which attempt is closer to completing the task?"), both orders, win rates as scores. It runs on the trainer's rollout server with the base model (adapters off); `pref_vlm_judge_policy` uses the policy being trained |
-| `action_align` | per move, `exp(-d^2 / 2 sigma^2)` of the distance to a reference action at that state (both shortened to the 10 cm the controller executes), plus agreement of the grip; an invalid reply scores 0. References: the WAM's action head (`predict_action`) at imagined states, the recorded expert action at dataset states, the scripted expert in the simulator (`env_kwargs.ref_actions=true` with `env=metaworld`) |
-| combinations | e.g. `pref_vlm_judge+0.5*action_align` |
+| `action_align` | per move, `exp(-d^2 / 2 sigma^2)` of the distance to a reference action at that state (both shortened to the 10 cm the controller executes), plus agreement of the grip; an invalid reply scores 0. References: at the start state, the start state's own `ref_action` (the recorded expert move offline, the scripted expert's online); at imagined states, the WAM's action head (`predict_action`); in the simulator, the scripted expert (`env_kwargs.ref_actions=true` with `env=metaworld`) |
+| combinations | e.g. `pref_wam_obj+0.5*action_align` |
 
 `action_align` and `pref_vlm_judge` also work with the plain simulator (`env=metaworld`), e.g. to compare them with
 the ground-truth `pref_mw_obj` reward.
 
-How well each ranks imagined rollouts: `scripts/probe_judge.py` (pairs of recorded episodes of the same task, one
-successful and one not, imagined by the WAM from the first frame with the recorded moves; accuracy = how often the
-successful one is preferred).
+**How well each ranks imagined rollouts.** `scripts/probe_judge.py`: pairs of recorded episodes of the same ML10
+training task, one successful and one not, ranked in both orders on the recorded final frames and on what the ML10 WAM
+imagines from the first frame with the same moves. Accuracy is how often the successful episode wins (a tie counts
+half); results in `reports/data/reward_probes.json`.
+
+| Reward | Real episodes | Imagined by the WAM |
+|---|---|---|
+| `pref_vlm_judge`, Qwen3.5-4B | 0.66 | 0.55 |
+| the same, thinking first | 0.69 | 0.63 |
+| `success` (the WAM's success head) | – | 0.85 |
+| object-to-goal distance alone (true / predicted state) | 0.93 | 0.89 |
+| `pref_wam_obj` | – | **0.92** |
+
+The 4B judge is near chance on imagined frames (and answers the same letter for both orders in 41–44% of pairs): the
+blurred final frames rarely show whether the task finished. `pref_wam_obj`'s weak tasks are reach (the object is not
+what moves) and door-open (the door's motion is poorly imagined).
 
 ## Evaluation
 
 Keep evaluation in the real simulator: give the eval sets `role: eval`, which makes `metaworld_wam` return the plain
 simulator bundle for them.
 
+## Running it
+
+`configs/sweeps/metaworld_wam_rl.yaml` is the ML10 sweep: {`live`, `offline`} × {`pref_wam_obj`, `success`,
+`action_align`, `pref_vlm_judge`} from the object-and-goal clone, with the settings of the simulator RL run from that
+clone (lr 2e-6, `traj_mean`, temperature 1.0), so the two differ only in what executes and scores the moves. Its
+inputs are given at submit time (the repo is public: no bucket names in it):
+
+```bash
+python scripts/sweep.py configs/sweeps/metaworld_wam_rl.yaml --only 'start=live__reward=pref_wam_obj$' \
+    --set "init_adapter='<the clone's ckpt_bc>'" \
+    --set "+env_kwargs.wam_kwargs={checkpoint:'<ML10 wam.pt>',sample_steps:10,policy_steps:10}" \
+    --set "+env_kwargs.dataset_kwargs={paths:'<dir>/ML10_train_*.npz',rows:all}"
+```
+
+The same `--only` / `--set` flags work with `scripts/batch_submit.py` (2 GPUs per run: trainer + vLLM; the WAM runs on
+the trainer's GPU). One RL step (16 groups of 8 episodes) takes 7–10 minutes on an L40S lane, about 15 on an A6000.
+The WAM's inference at 10 DDIM steps is a small part of that.
+
+A minimal config (SimWAM, no inputs needed):
+
 ```yaml
 env: metaworld_wam
 env_kwargs: {benchmark: ML10, start: live, wam: "vlmrl.envs.metaworld_wam:SimWAM", prompt_style: compact_rel,
              action_frame: camera, object_text: true, goal_text: true}
-reward: pref_vlm_judge+0.5*action_align
+reward: pref_mw_obj          # SimWAM reports the simulator's own progress fields
 eval_sets:
   train_tasks: {eval_split: train, role: eval}
   heldout_tasks: {eval_split: test, role: eval}
 ```
+
+Results so far: PDF section "A world-action model for Metaworld" (`reports/vlmrl_results.pdf`).
 
 ## The WAM interface
 
 A WAM implements the batched `WorldActionModel` protocol of `vlmrl/envs/world_model.py`: `init(start_states)`,
 `step(states, actions) -> (next_states, frames, extras)`, `render(states)`, and optionally `predict_action(states)` (its
 action head, the `action_align` reference). For Metaworld, `extras` should include `state` (hand xyz cm, gripper
-opening), `object_offset`, `goal_offset`, `moved`, and `success` / `done`. `wam: "module:factory"` builds it (called
-with `cfg=` the Metaworld config if the factory takes it, plus `wam_kwargs`).
-
-`SimWAM` is the simulator wrapped as a WAM (its action head is the scripted expert): it checks the pipeline end to end
-and is the upper bound a learned WAM is compared with.
+opening), `object_offset`, `goal_offset`, `moved`, and `success` (a bool) / `done`; `success_prob` feeds
+`pref_wam_obj`. `wam: "module:factory"` builds it (called with `cfg=` the Metaworld config if the factory takes it,
+plus `wam_kwargs`).

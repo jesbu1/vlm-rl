@@ -180,14 +180,16 @@ that also reset the simulator (`benchmark`, `split`, `task`, `bench_seed`).
 ## Interface
 
 `wam/adapter.py::MetaWorldWAM` implements the `WorldActionModel` protocol, and `wam/adapter.py::make_wam` is the
-factory for [VLM-RL through a WAM](training/wam_rl.md) (`env=metaworld_wam`):
+factory for [VLM-RL through a WAM](training/wam_rl.md) (`env=metaworld_wam`; the checkpoint and dataset paths may be
+`s3://` URIs, fetched once). Which reward to use with it, and how well each ranks the rollouts it imagines (the
+recommended `pref_wam_obj`: 0.92; a 4B VLM judge on its frames: 0.55), is on that page:
 
 ```yaml
 env: metaworld_wam
 env_kwargs: {benchmark: ML10, start: live, prompt_style: compact_rel, action_frame: camera, object_text: true,
              goal_text: true, wam: "vlmrl.wam.adapter:make_wam",
              wam_kwargs: {checkpoint: runs/wam/ml10/wam.pt, sample_steps: 20, policy_steps: 10}}
-reward: pref_vlm_judge+0.5*action_align          # action_align's reference: the WAM's action head (ref_action)
+reward: pref_wam_obj          # or action_align (reference: the WAM's action head), pref_vlm_judge
 eval_sets: {train_tasks: {eval_split: train, role: eval}, heldout_tasks: {eval_split: test, role: eval}}
 ```
 
