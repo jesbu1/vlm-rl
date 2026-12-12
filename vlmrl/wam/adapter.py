@@ -65,11 +65,13 @@ def wam_obs(frame, ex: dict, start: dict) -> Obs:
 
 def make_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_steps: int = 20, policy_steps: int = 10,
              seed: int = 0, batch: int = 256) -> "MetaWorldWAM":
-    """Factory for ``env=metaworld_wam`` (``wam="vlmrl.wam.adapter:make_wam"``, ``wam_kwargs={checkpoint: ...}``).
+    """Factory for ``env=metaworld_wam`` (``wam="vlmrl.wam.adapter:make_wam"``, ``wam_kwargs={checkpoint: ...}``; a
+    local path or an ``s3://`` URI, fetched once).
     ``cfg``: the run's ``MetaWorldConfig``; the WAM was trained in the camera action frame on the 224 centre crop of the
     corner camera, so a config that differs is rejected rather than silently imagined in the wrong space."""
     assert checkpoint, "make_wam needs wam_kwargs.checkpoint"
-    wam = MetaWorldWAM(checkpoint, device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed,
+    from vlmrl.remote import local_copy
+    wam = MetaWorldWAM(local_copy(checkpoint), device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed,
                        max_delta=getattr(cfg, "max_delta", 10.0), batch=batch)
     if cfg is not None:
         size = wam.vae.cfg.image_size

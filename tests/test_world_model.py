@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 
 from conftest import random_generate
@@ -96,3 +98,28 @@ def test_ref_actions_and_extra_keys_reach_the_observation():
     r = env.step([0], [np.zeros(4)])[0]
     assert r.obs.extras["ref_action"].tolist() == [1, 0, 0, 1] and r.obs.extras["object_offset"] == [1.0, 2.0, 3.0]
     assert r.obs.extras["env_name"] == "push-v3" and r.obs.state is not None
+    # a start state's own reference action (recorded / scripted expert) wins over the WAM's head at reset
+    obs = env.reset([{"env_name": "push-v3", "state": [0, 0, 0, 1], "ref_action": [3.0, 0, 0, -1]}])
+    assert obs[0].extras["ref_action"].tolist() == [3, 0, 0, -1]
+
+
+def test_local_copy_passes_local_paths_and_maps_s3(tmp_path, monkeypatch):
+    import subprocess
+    from vlmrl import remote
+    monkeypatch.setenv("VLMRL_S3_CACHE", str(tmp_path))
+    assert remote.local_copy("~/x.pt") == os.path.expanduser("~/x.pt")
+    calls = []
+
+    def fake_run(cmd, check):
+        calls.append(cmd)
+        if cmd[2] == "cp":
+            open(cmd[-1], "w").close()
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    p = remote.local_copy("s3://b/runs/wam.pt")
+    assert p == str(tmp_path / "b/runs/wam.pt") and os.path.exists(p)
+    remote.local_copy("s3://b/runs/wam.pt")                   # cached: no second download
+    assert len(calls) == 1
+    g = remote.local_copy("s3://b/data/ML10_train_*.npz")
+    assert g == str(tmp_path / "b/data/ML10_train_*.npz")
+    assert calls[-1][2] == "sync" and calls[-1][-2:] == ["s3://b/data/", str(tmp_path / "b/data")]
+    assert ["--exclude", "*", "--include", "ML10_train_*.npz"] == calls[-1][4:8]

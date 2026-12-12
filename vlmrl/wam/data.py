@@ -215,15 +215,17 @@ def offline_records(paths: str | Sequence[str], tasks: str | Sequence[str] | Non
     (``image``, ``state``, ``env_name``, ``instruction``, ``object_offset``, ``goal_offset``, ``ref_action`` = the
     recorded expert move, ``split``), via ``EpisodeData.start_states``.
 
-    ``paths``: shards or globs (comma-separated in one string is fine). ``tasks``: only these classes (``ML10``, ``MT10``,
-    task names; see ``resolve_tasks``). ``rows``: ``"all"`` = every observation with a move after it (not an episode's
-    last), ``"first"`` = episode starts only. ``split``: the task-level split ``OfflineStartSampler`` filters on. By
-    default it is the recorded one, except for the training pool (``ML1:<task>`` episodes), whose ML1 train / test
-    variations are all training-task episodes: they get ``split="train"``, and their exact simulator start state moves to
-    ``record["sim"]`` (so nothing resets a simulator to the wrong variation by mistake)."""
+    ``paths``: shards or globs (comma-separated in one string is fine; ``s3://`` globs are fetched once). ``tasks``:
+    only these classes (``ML10``, ``MT10``, task names; see ``resolve_tasks``). ``rows``: ``"all"`` = every
+    observation with a move after it (not an episode's last), ``"first"`` = episode starts only. ``split``: the
+    task-level split ``OfflineStartSampler`` filters on. By default it is the recorded one, except for the training
+    pool (``ML1:<task>`` episodes), whose ML1 train / test variations are all training-task episodes: they get
+    ``split="train"``, and their exact simulator start state moves to ``record["sim"]`` (so nothing resets a
+    simulator to the wrong variation by mistake)."""
     import glob as _glob
     if isinstance(paths, str):
-        paths = [p for g in paths.split(",") for p in sorted(_glob.glob(os.path.expanduser(g.strip())))]
+        from vlmrl.remote import local_copy
+        paths = [p for g in paths.split(",") for p in sorted(_glob.glob(local_copy(g.strip())))]
     data = EpisodeData.load(list(paths))
     if tasks:
         data = data.select(resolve_tasks(tasks) if isinstance(tasks, str) else list(tasks))

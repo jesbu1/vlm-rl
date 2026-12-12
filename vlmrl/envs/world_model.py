@@ -38,7 +38,8 @@ class WorldModelVecEnv:
         for the first observation) copied into ``Obs.extras``, e.g. Metaworld's ``object_offset`` / ``moved``.
         ``obs_fn(frame, extras_i, start_state)`` overrides Obs building. A WAM with a batched ``predict_action(states)``
         (its action head) also puts ``ref_action`` in every observation, the reference an action-alignment reward
-        compares the policy's move with."""
+        compares the policy's move with; at reset a start state's own ``ref_action`` (the recorded or scripted expert's
+        move there) takes precedence."""
         self.wam, self.carry_keys, self.done_threshold = wam, tuple(carry_keys), done_threshold
         self.obs_fn = obs_fn
         self.extra_keys = tuple(extra_keys)
@@ -63,7 +64,9 @@ class WorldModelVecEnv:
         out = []
         for k, f in enumerate(frames):
             ex = {c: self._starts[k][c] for c in (*self.extra_keys, "state") if c in self._starts[k]}
-            if refs is not None:
+            if self._starts[k].get("ref_action") is not None:      # a recorded / expert action at the start state wins
+                ex["ref_action"] = np.asarray(self._starts[k]["ref_action"])
+            elif refs is not None:
                 ex["ref_action"] = refs[k]
             out.append(self._obs(k, f, ex))
         return out
