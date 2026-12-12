@@ -24,6 +24,7 @@ MW = "vlm-rl-metaworld"
 MAZE = "vlm-rl-pointmaze"
 REPORT_URL = ("https://forge.coreweave.com/wandb/tri/vlm-rl-pointmaze/reports/"
               "SmolVLM-256M-learns-procedural-mazes-from-sparse-reward--VmlldzoxODMzMjEwNA==")
+WIDTH = "fixed"     # wandb's options: "readable" (narrow), "fixed" (about 3/4 of a wide screen), "fluid" (full)
 HELDOUT = {"ML10": ["door-close", "drawer-open", "lever-pull", "shelf-place", "sweep-into"],
            "ML45": ["bin-picking", "box-close", "door-lock", "door-unlock", "hand-insert"]}
 
@@ -221,13 +222,13 @@ def build(a) -> str:
         for (project, group, run_id), run in sorted(R.cache.items()):
             print(f"{project:18s} {group:48s} {run.id if run else '-':10s} step {run.summary.get('_step') if run else '-'}")
         return "checked"
-    report = wr.Report(entity=a.entity, project=a.project, title=a.title, blocks=blocks, width="fluid",
+    report = wr.Report(entity=a.entity, project=a.project, title=a.title, blocks=blocks, width=WIDTH,
                        description="VLM RL on Metaworld ML10 / ML45 with as little engineering as possible: what "
                                    "works, what doesn't, and what is running. Panels are live.")
     if a.url:
         old = wr.Report.from_url(a.url.replace("/wandb/", "/", 1))  # from_url wants entity/project/reports/name
         old.blocks, old.title, old.description = report.blocks, report.title, report.description
-        old.width = "fluid"
+        old.width = WIDTH
         report = old
     report.save(draft=a.draft)
     # Report.url drops the app URL's path prefix (e.g. https://forge.coreweave.com/wandb/), so rebuild it
