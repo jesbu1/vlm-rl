@@ -98,3 +98,68 @@ def test_waypoints_from_a_demo_path():
     assert [g for _, g in wps] == [-1.0, 1.0, 1.0]
     assert np.allclose(wps[0][0], ee[49]) and np.allclose(wps[1][0], ee[50]) and np.allclose(wps[-1][0], ee[-1])
     assert _rdp(ee[:50], 0.01) == [0, 49]
+
+
+class _ArmEnv:
+    """A point hand that moves GAIN metres per step per unit of xyz action (LIBERO's controller, idealized)."""
+
+    def __init__(self, p=(0.0, 0.0, 1.0)):
+        self.p = np.array(p, float)
+
+    def obs(self):
+        return {"robot0_eef_pos": self.p.copy()}
+
+    def step(self, a):
+        from vlmrl.flexpi.steer import GAIN
+        self.p = self.p + np.asarray(a[:3]) * GAIN
+        return self.obs(), 0.0, False, {}
+
+
+class _FakeFlexPi:
+    """Chunks from the toy sampler (the model's own chunk drifts along +y) through the real steering code."""
+    horizon = 16
+
+    def __init__(self):
+        self.batches = []
+
+    def prompt(self, text):
+        return text
+
+    def inputs_from_libero(self, obs, env):
+        return obs
+
+    def chunks(self, inputs, prompts, steer=None):
+        self.batches.append(len(inputs))
+        B = len(inputs)
+        a = torch.zeros(B, self.horizon, 7)
+        a[..., 1] = 0.5
+        a[..., 6] = -1.0
+        c = CODEC.from_env(a, like=torch.zeros(B, self.horizon, D))
+        z = sample_chunks(_toy(c, 0.5), CODEC, torch.zeros_like(c), [1.0, 0.75, 0.5, 0.25, 0.0], steer)
+        return CODEC.to_env(z).numpy()
+
+
+def test_mover_reaches_targets_and_batches_requests():
+    from vlmrl.flexpi.libero_sim import Mover, drive
+    fp = _FakeFlexPi()
+    envs = [_ArmEnv(), _ArmEnv((0.1, 0.0, 1.0))]
+    movers = {k: Mover(e, "task", "project", fp, replan=8, max_steps=64) for k, e in enumerate(envs)}
+    targets = {0: np.array([0.08, -0.05, 1.03]), 1: np.array([0.0, 0.06, 0.95])}
+    out = drive(movers, {k: movers[k].move_gen(envs[k].obs(), targets[k], +1.0) for k in movers})
+    for k, r in out.items():
+        assert r.reached and r.error < 0.01, (k, r.error)
+        assert movers[k].grip == 1.0                                 # closed after the move
+    assert max(fp.batches) == 2                                      # both movers' requests in one call
+    straight = Mover(_ArmEnv(), "task", "straight")
+    r = straight.move(straight.env.obs(), [0.05, 0.05, 1.0])
+    assert r.reached and r.steps < 20
+
+
+def test_retarget_follows_object_then_target():
+    from vlmrl.flexpi.libero_sim import retarget
+    moves = [(np.zeros(3), -1.0), (np.ones(3), 1.0), (2 * np.ones(3), 1.0), (3 * np.ones(3), -1.0), (4 * np.ones(3), -1.0)]
+    demo = [(np.zeros(3), np.ones(3))]
+    now = [(np.array([0.1, 0, 0]), np.array([1.0, 1.2, 1.0]))]          # object moved +x 0.1, target +y 0.2
+    out = [p for p, _ in retarget(moves, demo, now)]
+    assert np.allclose(out[0], [0.1, 0, 0]) and np.allclose(out[1], [1.1, 1, 1])          # reach and grasp: object
+    assert np.allclose(out[2], [2, 2.2, 2]) and np.allclose(out[3], [3, 3.2, 3]) and np.allclose(out[4], [4, 4.2, 4])
