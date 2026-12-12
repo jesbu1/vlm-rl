@@ -75,6 +75,7 @@ nav:
       - Prompts: environments/prompts.md
       - World-action models: environments/world-models.md
       - "Metaworld WAM": wam.md
+      - "LIBERO through Flex-π": environments/libero.md
       - Adding an environment: environments/adding.md
   - Models:
       - models/index.md

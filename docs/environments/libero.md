@@ -1,0 +1,231 @@
+# LIBERO through Flex-π
+
+[Flex-π](https://github.com/geyan21/flex-pi) is a 6B world-action model (WAM): a Mixture-of-Transformers that jointly
+denoises future RGB (Wan-2.2 VAE latents), 3D pointmaps, DINOv3 features and a 32-step action chunk.
+Its LIBERO checkpoint ([`flex-pi/flexpi-libero`](https://huggingface.co/flex-pi/flexpi-libero)) works as a policy on
+all four LIBERO suites. Here it is used in two ways:
+
+1. **As a steerable low-level controller.** The VLM sends turn-level hand moves (xyz and the gripper). Flex-π fills
+   in the rest of each action chunk (orientation, the exact path) while the chunk is steered onto the move
+   (`vlmrl/flexpi/steer.py`, `vlmrl/flexpi/libero_sim.py`).
+2. **As a world model for offline VLM-RL**, imagining the future of the VLM's moves from dataset start states. **This
+   does not work with the released checkpoint.** Its visual streams never attend to the action stream, so what it
+   imagines does not depend on the actions it is given (see [Imagination](#imagination-does-flex-π-imagine-given-moves)).
+
+Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2):
+
+| | |
+|---|---|
+| Reproduction (action-only, Flex-π's own eval) | libero_spatial task 0: 5/5; libero_10 task 0: 5/5. Our runtime: libero_spatial task 0: 5/5 |
+| Reaching commanded targets | steered chunks (`project`): median hand error 0.7 cm, 92% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 92% |
+| Task success from the same commands | steering ≈ the straight-line controller (in distribution 0.50–0.70 vs 0.44–0.80); Flex-π's own policy 1.00 in distribution but 0.10 under LIBERO-PRO's position perturbation, where command-driven execution keeps 0.40–0.50 |
+| Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
+
+## Setup
+
+Flex-π runs in its own environment: Python 3.10, torch 2.7.1+cu128, LIBERO and robosuite 1.4 with **MuJoCo 3.3.2**
+(the version that rendered the dataset). Follow Flex-π's `docs/INSTALL.md` (the uv recipe; FFmpeg 6 from the system
+works for this use). This repo needs no extra packages for it: put the repo on `PYTHONPATH` in that environment.
+
+```bash
+git clone --recurse-submodules https://github.com/geyan21/flex-pi && cd flex-pi
+uv venv --python 3.10 .venv && source .venv/bin/activate
+UV_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu128 uv pip install --index-strategy unsafe-best-match -e ".[libero,serve]"
+uv pip install --reinstall --no-deps --index-url https://pypi.org/simple torchcodec==0.5
+uv pip install --no-deps robosuite==1.4.0
+export DIFFSYNTH_MODEL_BASE_PATH=<dir for the Wan VAE / umT5 weights>     # fetched once, ~13 GB (INSTALL.md 2.1)
+hf download flex-pi/flexpi-libero --local-dir <ckpt dir>                        # 12 GB
+hf download flex-pi/libero_mujoco3.3.2_depth --repo-type dataset --local-dir <data dir>   # 12 GB
+hf download yifengzhu-hf/LIBERO-datasets --repo-type dataset --include "libero_spatial/*" --local-dir <hdf5 dir>  # demos' simulator states
+```
+
+`vlmrl.flexpi.runtime.FlexPi` builds the model exactly as Flex-π's LIBERO eval does (the run's saved config, its
+dataset statistics, the 448x512 T-shape composite of the wrist and agentview cameras plus their depth). It builds the
+model on the CPU and keeps the umT5-XXL text encoder there (prompts are encoded once and cached), so one instance
+needs about 14 GB of GPU memory.
+
+## Steering: the VLM's moves, executed by Flex-π
+
+A move is a hand target (or displacement) and optionally the gripper. Every chunk is sampled by flow matching from
+noise in 4 steps; at each step the clean estimate `x0 = x - s v` is edited before the step is taken:
+
+| method | what it does |
+|---|---|
+| `project` | inpainting: the xyz channels of the first `n` actions are shifted (least squares, uniform within each segment of 8 steps) so the move is covered at a constant pace, segment by segment; the gripper channel is set; rotations and the path within a segment stay Flex-π's |
+| `sdedit_project` | starts from a straight-line chunk noised to half the schedule, then as `project` |
+| `guide` | gradient steps on the noisy chunk (through the action expert, Polyak step sizes) that lower the per-segment displacement error; no hard constraint |
+| `sdedit` | the straight-line chunk noised to half the schedule and denoised by Flex-π, no constraint (projection onto its own policy) |
+| `straight` | no Flex-π: LIBERO's OSC controller driven straight at the target every step, no rotation |
+| `policy` | Flex-π's own chunks (the target is ignored): what it would do anyway |
+
+Displacements use a linear model of LIBERO's OSC controller fitted on the demonstrations (about 1.03 cm of hand motion
+per step per unit of xyz action; median error 1.7 cm over 8 steps), so execution re-steers every 8 steps on the
+remaining displacement until the hand is within 1 cm (at most 64 steps), then holds there while the gripper closes or
+opens (10 steps). Constraining only the chunk's total displacement was not enough: execution runs only the first
+segment before re-steering, and Flex-π's own motion dominated that prefix (the hand drifted toward its own goal,
+moving opposite to the command in some cases), hence the per-segment pace.
+
+### Reaching
+
+From LIBERO start states after 0–60 steps of Flex-π's own policy (so some moves start mid-task), commands to random
+targets 5–15 cm away and to 8 cm above the scene's objects, each executed with every method from the same simulator
+state (`scripts/flexpi_steer_eval.py reach`):
+
+| method | commands | hand error, median (cm) | p90 (cm) | within 2 cm | cos(commanded, achieved) | steps per move | s per move |
+|---|---|---|---|---|---|---|---|
+| `straight` | 24 | 0.6 | 0.9 | 0.92 | 0.99 | 26 | 0.8 |
+| `project` | 24 | 0.7 | 1.0 | 0.92 | 1.00 | 31 | 3.1 |
+| `sdedit_project` | 24 | 0.7 | 1.0 | 0.92 | 1.00 | 30 | 2.6 |
+| `guide` | 24 | 0.7 | 1.6 | 0.96 | 0.99 | 40 | 18.4 |
+| `sdedit` | 24 | 18.0 | 36.9 | 0.00 | 0.02 | 64 | 4.8 |
+| `policy` | 24 | 20.2 | 38.1 | 0.00 | 0.14 | 64 | 5.6 |
+
+libero_spatial tasks 0–2, 3 start states each, 14 random targets and 10 above objects (the 8% misses are targets
+outside the arm's reach, missed by every method). The hard-constrained methods follow the command as well as the
+straight-line controller and take a few more steps (Flex-π's paths are not straight); `guide` is as accurate but six
+times slower; `sdedit` (projection onto Flex-π's own policy) ignores the command, as Flex-π alone does. Wall-clock
+includes the simulator (about 28 ms per step with two 256x256 cameras and depth).
+
+### Task success from simple command sources
+
+The same commands drive every method; Flex-π alone (`policy`) is the reference.
+
+* **Demonstration waypoints** (`waypoints`): a LIBERO demonstration's hand path, simplified to a few (xyz, grip) moves
+  (Ramer–Douglas–Peucker at 2 cm within each gripper segment, about 10–13 moves), from that demonstration's own
+  initial state; `replay` executes the demonstration's actions open loop.
+* **Retargeted demonstrations** (`scripted --source demo`): a demonstration's moves of the same task shifted to where
+  the goal's object and target are now (moves before the grasp follow the object, moves while holding it follow the
+  target; objects from the task's BDDL goal), on the benchmark's start states. In distribution: the standard suites.
+  Out of distribution: [LIBERO-PRO](https://github.com/Zxy-MLlab/LIBERO-PRO)'s perturbed suites (`_swap`: object
+  positions; `_object`: object appearance; `_lan`: paraphrased instructions).
+
+TASK_TABLES
+
+## Imagination: does Flex-π imagine given moves?
+
+For RL through a world model, the model must imagine the future of *our* moves. In Flex-π's attention mask
+(`FlexPi._base_build_mot_attention_mask_unified` and `_apply_joint_flag_deltas` in its `flexpi.py`) the action tokens
+attend to the visual streams, but no visual token attends to the action stream, in every regime the checkpoint can
+run. The visual futures are therefore a function of the observation, the instruction and the noise only. The
+checkpoint was trained with `video_dit_config.action_conditioned: false` (the code has an action-conditioned video
+path, but this checkpoint has no weights for it).
+
+`scripts/flexpi_imagine_probe.py` measures it. From LIBERO start states (after 0–60 policy steps), two different
+moves A and B (6–12 cm, at least ~120° apart) are executed in the simulator as one 32-step steered chunk each (the
+ground truth). Flex-π then imagines the same 32 steps (9 frames) with the same noise in four modes:
+
+| imagination | agentview PSNR vs own move (dB) | vs the other move | wrist, own | wrist, other | hand readout closer to own move | s per 32-step chunk |
+|---|---|---|---|---|---|---|
+| (real futures, for reference) | – | 21.99 (A vs B) | – | – | 0.88 | – |
+| `free`: its own joint generation | 22.53 | 22.04 | 14.94 | 14.50 | – | 1.3 |
+| `given`: action stream held clean at the executed chunk | 22.29 | 22.29 | 14.72 | 14.72 | 0.50 | 1.3 |
+| `steer`: action stream projected onto the move | 22.29 | 22.29 | 14.72 | 14.72 | 0.50 | 1.3 |
+| `guide`: also 4 gradient steps per denoising step on the visual latents | 22.35 | 22.36 | 14.74 | 14.73 | 0.50 | 11.4 |
+
+12 start states (libero_spatial, libero_goal, libero_object; tasks 0–1; 2 states each), 2 moves each, 9 imagined
+frames at stride 4. With the same noise, the frames imagined for the two given chunks are bit-identical (max pixel
+difference 0 in all 12 states) and identical to `steer`'s: the action stream has no path to the visual streams.
+Guidance changes them by hundredths of a dB and not toward the move: the action expert reads the imagined future, but
+its gradient does not move the future semantically. The hand readout (a ResNet-18 trained on dataset composites,
+2.4 cm median error on held-out dataset frames; `train-readout`, `readout-eval`) places the hand of the real final
+frame nearer its own move's end than the other move's in 88% of cases, and the imagined one in 50% (chance).
+
+![Imagination probe](../assets/flexpi/imagination_probe.jpg)
+
+*Agentview frames 0, 8, 16, 24 and 32 steps ahead. Rows 1–2: what moves A and B really do. Rows 3–6: what Flex-π
+imagines on its own, with its action stream held at move A's chunk, and guided toward moves A and B: the same
+future (its own plan) every time.*
+
+**Conclusion: no-go for offline VLM-RL through this checkpoint.** The frames are sharp (about 22 dB PSNR on the
+agentview against the real future), but they show what Flex-π itself would do, whatever the moves. A reward computed
+on them would only reward agreeing with Flex-π's own plan. The closest workable alternatives:
+
+1. **Fine-tune Flex-π into an action-conditioned world model.** Let the remaining (future) video, DINO and pointmap
+   tokens attend to the action block in the joint mask, and train with the action stream given clean (timestep 0) on
+   a share of the samples, with the visual losses only, LoRA on both experts. Flex-π's own LoRA recipe reports about
+   0.9 s per sample on an A100 at 17–19 GiB (batch 1, checkpointing), so roughly 2 s per sample on an A6000: a
+   10k-sample adaptation is about 3 hours on two A6000s. Then rerun the probe: the go criterion is own-move PSNR and
+   end-effector readout clearly better than the other move's.
+2. **Online VLM-RL in the real simulator**, with Flex-π as the steered controller: `env=libero` below runs today
+   (training and evaluation through `vlmrl.flexpi.server`), but it is online, not offline.
+
+## The server and the LIBERO env
+
+`vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
+HTTP; `vlmrl/envs/remote.py` is the generic client side (`RemoteVecEnv`, and `RemoteWAM` for any world-action model
+served the same way, wrapped in `WorldModelVecEnv`). Messages are a JSON skeleton plus one `.npz` blob for the
+arrays (frames travel as binary; nothing is pickled).
+
+| route | request | reply |
+|---|---|---|
+| `/env/reset` | `start_states`: `{"suite", "task_id", "init": i}` (benchmark start) or `{..., "demo": k}` (hdf5 demonstration k) | `obs` |
+| `/env/step` | `ids`, `actions` [n, 4]: (dx, dy, dz) cm in the image frame, grip | `results` (obs, reward = success, terminated, info) |
+| `/env/expert` | `ids` | the move toward each slot's next demonstration waypoint (for `bc_steps`) |
+| `/tasks` | `tasks` [(suite, id)] | instructions |
+| `/wam/init`, `/wam/step`, `/wam/predict_action` | (RemoteWAM's protocol) | not served by the Flex-π server: no action-conditioned imagination (above) |
+
+Moves of all slots in a step are batched: each slot's move is a generator of chunk requests
+(`Mover.move_gen`), and `drive` answers every pending request with one Flex-π call.
+
+`env=libero` (`vlmrl/envs/libero.py`) is the trainer side: the VLM sees the agentview camera (upright, 256x256) and
+replies `{"dx", "dy", "dz", "grip"}` in centimetres (+dx right in the image, +dy away from the camera, +dz up; at
+most 15 cm). Tasks are `"suite:task_id"` names (no per-task code); training starts are demonstrations (whose
+waypoints are the expert), evaluation starts the benchmark's (held-out tasks zero-shot).
+
+## Running it
+
+```bash
+# in Flex-π's environment, this repo on PYTHONPATH
+FP="--repo <flex-pi> --ckpt <ckpt>/checkpoints/weights/step_010860.pt --intrinsics <data>/libero_spatial_no_noops_lerobot/meta/camera_intrinsics.json"
+python scripts/flexpi_steer_eval.py policy $FP --suite libero_spatial --tasks 0 --trials 5 --out policy.jsonl
+python scripts/flexpi_steer_eval.py reach $FP --suites libero_spatial libero_goal --tasks 0 1 --out reach.jsonl
+python scripts/flexpi_steer_eval.py waypoints $FP --hdf5-dir <hdf5> --suite libero_spatial --demos 2 --out wp.jsonl
+python scripts/flexpi_steer_eval.py scripted $FP --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --suite libero_spatial_swap \
+    --tasks 0 1 2 3 4 --trials 2 --methods straight project sdedit_project policy --out ood.jsonl
+python scripts/flexpi_steer_eval.py summarize reach.jsonl wp.jsonl ood.jsonl
+python scripts/flexpi_imagine_probe.py probe $FP --suites libero_spatial libero_goal --tasks 0 1 --states 2 --out probe.jsonl
+
+# the server, then the trainer against it (its own environment)
+python -m vlmrl.flexpi.server $FP --hdf5-dir <hdf5> --method project --port 8765
+python scripts/train.py env=libero env_kwargs.url=http://localhost:8765 "env_kwargs.train_tasks=[libero_spatial:0-6]" \
+    "env_kwargs.eval_tasks=[libero_spatial:7-9]" bc_steps=20 ...
+```
+
+LIBERO-PRO: clone it and copy its Hugging Face `bddl_files` / `init_files` into `libero/libero/` (its README); pass the
+clone as `--libero-root`.
+
+## Cost
+
+One RTX A6000, eager PyTorch in bf16 (no `torch.compile` or TensorRT; Flex-π reports 60 ms per action-only call on an
+RTX 5090 with them), batch 1 unless noted, other jobs sharing the GPU:
+
+| | |
+|---|---|
+| model load (built on the CPU, umT5 kept there) | about 2–3 min; 14 GB of GPU memory |
+| one action chunk (input encoding + prefill + 4 denoising steps), `project` / `policy` | about 0.4 s |
+| one `guide` chunk (4 gradient steps through the action expert per denoising step) | about 2.4 s |
+| one move in the simulator (`project`: ~30 steps, 4–5 chunks; the simulator ~28 ms per step) | about 3 s (straight line: 0.8 s) |
+| one task episode (10–13 moves) | 20–45 s (straight line: 4–6 s) |
+| joint imagination of 32 steps (RGB, DINO, pointmap and actions, 4 steps, VAE decode) | 1.3 s; guided 11.4 s |
+| server, 4 slots batched: 4 expert episodes (54 moves, 135 chunk calls) | 151 s |
+| `bc_steps` smoke test (Qwen3.5-4B LoRA, HF rollouts): one BC step on 4 expert episodes | about 3 min of rollouts; 0.75 expert success, the clone's replies all valid |
+
+## Open problems
+
+1. **Imagination needs an action-conditioned Flex-π** (fine-tuning above); with the released checkpoint, offline VLM-RL
+   through it is not possible.
+2. **Steering adds little over a straight line on these tasks.** The hard projection fixes the hand path, so Flex-π
+   cannot express what it is good at (where exactly to grasp, how to approach); the soft methods (`sdedit`) keep its
+   skill but override the command (as on Metaworld). Untried middle grounds: constrain the path only at the end of each
+   segment, a trust region of a few centimetres around the command, or steer the approach and let Flex-π finish the
+   grasp. Tasks that need rotations (libero_goal's drawers and stove) fail with both.
+3. **The displacement model is linear and rough** (median error 1.7 cm over 8 steps), so a move needs 4–5 re-steered
+   chunks; a learned or per-state gain would cut the calls.
+4. **The VLM sees only the agentview image and the gripper's state.** The best Metaworld recipe also told it where the
+   task's object is relative to the hand; LIBERO's dataset has no object poses (the hdf5 demonstrations' simulator
+   states do).
+5. **Behaviour cloning's expert** is a demonstration's waypoints, so it exists only from the demonstrations' initial
+   scenes (75% success through the text protocol in the smoke test); a retargeted demonstration
+   (`expert_demo` start states) serves the benchmark's start states.
+6. **Speed:** eager PyTorch; compiling the action-only path (Flex-π's `torch_compile` / TensorRT options) should give
+   several times faster chunks.

@@ -26,6 +26,12 @@ code.
   resets or offline from recorded episodes; rewards: its success head, `action_align`, `pref_vlm_judge`), evaluated in
   the simulator: `configs/sweeps/metaworld_wam_rl.yaml`, `docs/training/wam_rl.md`. PDF section "A world-action model
   for Metaworld".
+- **LIBERO through Flex-π (6B WAM; `docs/environments/libero.md`).** Its LIBERO checkpoint runs here as a policy and as
+  a *steerable controller*: the VLM's turn-level hand moves (xyz cm + grip) are inpainted into its action chunks
+  (`vlmrl/flexpi`), reaching commanded targets as accurately as a straight-line controller (~0.7 cm) while Flex-π fills
+  in orientation. **It cannot imagine given moves:** its visual streams never attend to the action stream, so offline
+  VLM-RL through it is a no-go without fine-tuning it into an action-conditioned world model. `env=libero` (real
+  simulator via `vlmrl.flexpi.server`, run in Flex-π's own env) works end to end with `bc_steps`.
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
   stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
@@ -100,6 +106,7 @@ interface and fine-tunes on its replies before RL.
 | `vlmrl/envs/metaworld.py` | the Metaworld env (batched, controller, rendering, `train_seeds`), prompt styles (`compact_rel`, `compact_rel_reason`), `oracle_action` (the scripted expert as one of our actions) |
 | `vlmrl/rewards.py` | `pref_mw_obj`, `pref_mw` and the preference machinery; `action_align`, `pref_vlm_judge` (for imagined rollouts) |
 | `vlmrl/wam/`, `vlmrl/envs/metaworld_wam.py` | the Metaworld world-action model (data, training, adapter, evals) and the env that runs VLM-RL through it |
+| `vlmrl/flexpi/`, `vlmrl/envs/libero.py`, `vlmrl/envs/remote.py` | Flex-π (LIBERO): runtime, chunk steering, simulator moves, HTTP server; `env=libero`; generic remote `VecEnv` / WAM client |
 | `vlmrl/policy.py`, `vlmrl/vllm_client.py` | the HF trainer policy (LoRA / full) and the vLLM rollout client |
 | `configs/experiment/metaworld_ml{1,10,45}.yaml` | benchmark presets (eval sets and sizes) |
 | `configs/sweeps/metaworld_recipe.yaml` | **the recipe** (all current defaults, with the evidence for each in its header) |

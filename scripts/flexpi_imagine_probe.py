@@ -209,6 +209,36 @@ def cmd_probe(a):
             env.close()
 
 
+def cmd_readout_eval(a):
+    """The end-effector readout on frames saved by ``probe --save-frames``: where the last frame of each real and
+    imagined future puts the hand, against both moves' true final hand positions."""
+    import glob
+    readout = Readout().cuda().eval()
+    readout.load_state_dict(torch.load(a.readout, map_location="cuda"))
+    ro = lambda f: readout(torch.as_tensor(f[None]).cuda())[0].detach().cpu().numpy()
+    rows = []
+    for path in sorted(glob.glob(a.frames)):
+        d = np.load(path)
+        end = {"A": d["pathA"][-1], "B": d["pathB"][-1]}
+        with torch.no_grad():
+            rows.append({"src": "real", "move": "A", "p": ro(d["gtA"][-1])})
+            rows.append({"src": "real", "move": "B", "p": ro(d["gtB"][-1])})
+            for k in d.files:
+                if k.startswith("im_"):
+                    _, mode, move = k.split("_")
+                    rows.append({"src": mode, "move": move, "p": ro(d[k][-1])})
+        for r in rows:
+            if "own" not in r:
+                other = "B" if r["move"] == "A" else "A"
+                r["own"] = float(np.linalg.norm(r["p"] - end[r["move"]]))
+                r["other"] = float(np.linalg.norm(r["p"] - end[other]))
+    for src in dict.fromkeys(r["src"] for r in rows):
+        rs = [r for r in rows if r["src"] == src]
+        own, oth = np.array([r["own"] for r in rs]), np.array([r["other"] for r in rs])
+        print(f"{src:6s} n={len(rs):3d} hand error vs own move {100 * np.median(own):.1f} cm, vs the other move "
+              f"{100 * np.median(oth):.1f} cm (medians); own closer {np.mean(own < oth):.2f}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -233,7 +263,12 @@ def main():
     q.add_argument("--warm", type=int, default=60)
     q.add_argument("--guide-iters", type=int, default=3)
     q.add_argument("--save-frames", default=None)
+    e = sub.add_parser("readout-eval")
+    e.add_argument("--readout", required=True)
+    e.add_argument("--frames", required=True, help="glob of the npz files written by probe --save-frames")
     a = p.parse_args()
+    if a.cmd == "readout-eval":
+        return cmd_readout_eval(a)
     from vlmrl.flexpi.runtime import add_paths
     add_paths(a.repo)
     {"train-readout": cmd_train_readout, "probe": cmd_probe}[a.cmd](a)
