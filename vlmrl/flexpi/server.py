@@ -6,7 +6,8 @@
 ``/env/*``: the real LIBERO simulator as a ``VecEnv`` whose actions are the VLM's turn-level moves ``(dx, dy, dz cm,
 grip)`` in the camera-aligned frame of ``vlmrl.envs.libero`` (+dx right in the image, +dy away from the camera, +dz
 up; grip < 0 close, > 0 open, 0 keep). Each move is executed by Flex-π's steered chunks (``--method``, re-steered
-every ``--replan`` steps; ``straight`` = LIBERO's controller straight at the target), batched across slots.
+every ``--replan`` steps; default ``trust``; ``straight`` = LIBERO's controller straight at the target), batched
+across slots.
 ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning). Start states:
 ``{"suite", "task_id", "init": i}`` (the benchmark's i-th start state) or ``{"suite", "task_id", "demo": k}`` (the k-th
 hdf5 demonstration's initial state; its waypoints are the expert).

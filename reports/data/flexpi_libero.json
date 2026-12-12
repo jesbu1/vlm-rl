@@ -1,0 +1,312 @@
+{
+ "reach": {
+  "straight": {
+   "n": 80,
+   "err_med_cm": 0.5934852329665055,
+   "err_p90_cm": 0.9571447922940655,
+   "reached": 0.925,
+   "cos": 0.9963127443739195,
+   "steps": 25.7625,
+   "sec": 0.7495082557201386
+  },
+  "project": {
+   "n": 80,
+   "err_med_cm": 0.6715786409463357,
+   "err_p90_cm": 0.949555692779283,
+   "reached": 0.9375,
+   "cos": 0.9972991119119305,
+   "steps": 30.225,
+   "sec": 3.8211704701185227
+  },
+  "trust": {
+   "n": 32,
+   "err_med_cm": 2.777290036950505,
+   "err_p90_cm": 2.9180082839944284,
+   "reached": 0.96875,
+   "cos": 0.9770381379110846,
+   "steps": 32.03125,
+   "sec": 3.6459355503320694
+  },
+  "sdedit_project": {
+   "n": 48,
+   "err_med_cm": 0.6946354620369526,
+   "err_p90_cm": 1.3695735630446395,
+   "reached": 0.8958333333333334,
+   "cos": 0.9961587404690829,
+   "steps": 31.604166666666668,
+   "sec": 2.49041381975015
+  },
+  "guide": {
+   "n": 48,
+   "err_med_cm": 0.6873794065591625,
+   "err_p90_cm": 1.1757709283138724,
+   "reached": 0.9583333333333334,
+   "cos": 0.9959595664355531,
+   "steps": 39.125,
+   "sec": 17.416541973749798
+  },
+  "sdedit": {
+   "n": 24,
+   "err_med_cm": 18.04318180519377,
+   "err_p90_cm": 36.91561884676705,
+   "reached": 0.0,
+   "cos": 0.017508915638952977,
+   "steps": 64.0,
+   "sec": 4.81822282075882
+  },
+  "policy": {
+   "n": 48,
+   "err_med_cm": 24.847034647923103,
+   "err_p90_cm": 41.448406125532706,
+   "reached": 0.0,
+   "cos": 0.124019910601936,
+   "steps": 64.0,
+   "sec": 5.415124341845512
+  }
+ },
+ "waypoints": {
+  "libero_spatial": {
+   "replay": {
+    "success": 0.85,
+    "n": 20
+   },
+   "straight": {
+    "success": 0.8,
+    "n": 20
+   },
+   "project": {
+    "success": 0.6,
+    "n": 20
+   },
+   "trust": {
+    "success": 0.95,
+    "n": 20
+   },
+   "sdedit_project": {
+    "success": 0.7,
+    "n": 20
+   },
+   "sdedit": {
+    "success": 0.8,
+    "n": 20
+   },
+   "policy": {
+    "success": 1.0,
+    "n": 20
+   }
+  },
+  "libero_goal": {
+   "replay": {
+    "success": 0.9,
+    "n": 20
+   },
+   "straight": {
+    "success": 0.45,
+    "n": 20
+   },
+   "project": {
+    "success": 0.5,
+    "n": 20
+   },
+   "trust": {
+    "success": 0.55,
+    "n": 20
+   },
+   "sdedit_project": {
+    "success": 0.55,
+    "n": 20
+   },
+   "sdedit": {
+    "success": 0.7,
+    "n": 20
+   },
+   "policy": {
+    "success": 1.0,
+    "n": 20
+   }
+  }
+ },
+ "retargeted": {
+  "libero_spatial": {
+   "straight": {
+    "success": 0.6,
+    "n": 10
+   },
+   "project": {
+    "success": 0.7,
+    "n": 10
+   },
+   "trust": {
+    "success": 1.0,
+    "n": 10
+   },
+   "sdedit_project": {
+    "success": 0.7,
+    "n": 10
+   },
+   "sdedit": {
+    "success": 0.7,
+    "n": 10
+   },
+   "policy": {
+    "success": 1.0,
+    "n": 10
+   }
+  },
+  "libero_spatial_swap": {
+   "straight": {
+    "success": 0.5,
+    "n": 10
+   },
+   "project": {
+    "success": 0.4,
+    "n": 10
+   },
+   "trust": {
+    "success": 0.7,
+    "n": 10
+   },
+   "sdedit_project": {
+    "success": 0.4,
+    "n": 10
+   },
+   "sdedit": {
+    "success": 0.5,
+    "n": 2
+   },
+   "policy": {
+    "success": 0.1,
+    "n": 10
+   }
+  },
+  "libero_spatial_object": {
+   "straight": {
+    "success": 0.8,
+    "n": 10
+   },
+   "project": {
+    "success": 0.5,
+    "n": 10
+   },
+   "trust": {
+    "success": 0.7,
+    "n": 10
+   },
+   "sdedit_project": {
+    "success": 0.7,
+    "n": 10
+   },
+   "policy": {
+    "success": 1.0,
+    "n": 10
+   }
+  },
+  "libero_object": {
+   "straight": {
+    "success": 0.7,
+    "n": 10
+   },
+   "project": {
+    "success": 0.4,
+    "n": 10
+   },
+   "trust": {
+    "success": 0.7,
+    "n": 10
+   },
+   "sdedit_project": {
+    "success": 0.4,
+    "n": 10
+   },
+   "sdedit": {
+    "success": 0.6,
+    "n": 10
+   },
+   "policy": {
+    "success": 1.0,
+    "n": 10
+   }
+  },
+  "libero_object_swap": {
+   "straight": {
+    "success": 0.4,
+    "n": 10
+   },
+   "project": {
+    "success": 0.4,
+    "n": 10
+   },
+   "trust": {
+    "success": 0.8,
+    "n": 10
+   },
+   "sdedit_project": {
+    "success": 0.4,
+    "n": 10
+   },
+   "policy": {
+    "success": 0.0,
+    "n": 10
+   }
+  },
+  "libero_spatial_lan": {
+   "straight": {
+    "success": 0.8,
+    "n": 10
+   },
+   "project": {
+    "success": 0.7,
+    "n": 10
+   },
+   "trust": {
+    "success": 0.9,
+    "n": 10
+   },
+   "sdedit_project": {
+    "success": 0.7,
+    "n": 10
+   },
+   "policy": {
+    "success": 1.0,
+    "n": 10
+   }
+  }
+ },
+ "probe": {
+  "states": 12,
+  "given_maxdiff": 0.0,
+  "real_A_vs_B_last_agentview_psnr": 21.990659547912184,
+  "free": {
+   "n": 12,
+   "agentview_own": 22.530940116020034,
+   "agentview_other": 22.040029196076173,
+   "wrist_own": 14.937437538141937,
+   "wrist_other": 14.496703640350253,
+   "sec": 1.3063389857610066
+  },
+  "given": {
+   "n": 24,
+   "agentview_own": 22.2854846560481,
+   "agentview_other": 22.2854846560481,
+   "wrist_own": 14.717070589246097,
+   "wrist_other": 14.717070589246097,
+   "sec": 1.289872407913208
+  },
+  "steer": {
+   "n": 24,
+   "agentview_own": 22.2854846560481,
+   "agentview_other": 22.2854846560481,
+   "wrist_own": 14.717070589246097,
+   "wrist_other": 14.717070589246097,
+   "sec": 1.276331106821696
+  },
+  "guide": {
+   "n": 24,
+   "agentview_own": 22.35300653507961,
+   "agentview_other": 22.360112230038524,
+   "wrist_own": 14.73663986516813,
+   "wrist_other": 14.727802165682197,
+   "sec": 11.417365938425064
+  }
+ }
+}

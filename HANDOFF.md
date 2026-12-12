@@ -28,8 +28,9 @@ code.
   for Metaworld".
 - **LIBERO through Flex-π (6B WAM; `docs/environments/libero.md`).** Its LIBERO checkpoint runs here as a policy and as
   a *steerable controller*: the VLM's turn-level hand moves (xyz cm + grip) are inpainted into its action chunks
-  (`vlmrl/flexpi`), reaching commanded targets as accurately as a straight-line controller (~0.7 cm) while Flex-π fills
-  in orientation. **It cannot imagine given moves:** its visual streams never attend to the action stream, so offline
+  (`vlmrl/flexpi`). With a 3 cm trust region (`trust`) the same commands succeed as often as Flex-π itself in
+  distribution (0.95–1.00) and beat it and a straight-line controller under LIBERO-PRO's object swaps (0.70–0.80 vs
+  0.00–0.10 and 0.40–0.50). **It cannot imagine given moves:** its visual streams never attend to the action stream, so offline
   VLM-RL through it is a no-go without fine-tuning it into an action-conditioned world model. `env=libero` (real
   simulator via `vlmrl.flexpi.server`, run in Flex-π's own env) works end to end with `bc_steps`.
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks

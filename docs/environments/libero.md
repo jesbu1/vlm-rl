@@ -7,7 +7,9 @@ all four LIBERO suites. Here it is used in two ways:
 
 1. **As a steerable low-level controller.** The VLM sends turn-level hand moves (xyz and the gripper). Flex-π fills
    in the rest of each action chunk (orientation, the exact path) while the chunk is steered onto the move
-   (`vlmrl/flexpi/steer.py`, `vlmrl/flexpi/libero_sim.py`).
+   (`vlmrl/flexpi/steer.py`, `vlmrl/flexpi/libero_sim.py`). **This works**, best with a trust region: moves end within
+   3 cm of the command and keep Flex-π's skill, so the same commands succeed more often than with a straight-line
+   controller, and far more often than Flex-π alone when LIBERO-PRO moves the objects.
 2. **As a world model for offline VLM-RL**, imagining the future of the VLM's moves from dataset start states. **This
    does not work with the released checkpoint.** Its visual streams never attend to the action stream, so what it
    imagines does not depend on the actions it is given (see *Imagination* below).
@@ -17,9 +19,12 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | | |
 |---|---|
 | Reproduction (action-only, Flex-π's own eval) | libero_spatial task 0: 5/5; libero_10 task 0: 5/5. Our runtime: libero_spatial task 0: 5/5 |
-| Reaching commanded targets (48 commands, 4 suites) | steered chunks (`project`): median hand error 0.7 cm, 90% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 90%; Flex-π alone: 25 cm, 0% |
-| Task success from the same commands | steering is no better than the straight-line controller (in distribution `project` 0.40–0.70 vs straight 0.45–0.80); Flex-π's own policy 1.00 in distribution but 0.00–0.10 under LIBERO-PRO's position perturbation, where command-driven execution keeps 0.40–0.50 |
+| Reaching commanded targets (4 suites) | hard-steered chunks (`project`): median hand error 0.7 cm, 94% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 93%; trust-region steering (`trust`): within its 3 cm ball (median 2.8 cm); Flex-π alone: 25 cm |
+| Task success from the same commands | `trust` ≈ Flex-π's own policy in distribution (demonstration waypoints 0.95 vs 1.00; straight line 0.80) and the best under LIBERO-PRO's position swaps (0.70 / 0.80 vs straight 0.50 / 0.40 and Flex-π alone 0.10 / 0.00); hard projection (`project`) is no better than the straight line |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
+
+The aggregated numbers are in `reports/data/flexpi_libero.json`. Success rates are over 10–20 episodes per cell
+(about ±0.1–0.15 standard error).
 
 ## Setup
 
@@ -72,21 +77,24 @@ From LIBERO start states after 0–60 steps of Flex-π's own policy (so some mov
 targets 5–15 cm away and to 8 cm above the scene's objects, each executed with every method from the same simulator
 state (`scripts/flexpi_steer_eval.py reach`):
 
-| method | commands | hand error, median (cm) | p90 (cm) | within 2 cm | cos(commanded, achieved) | steps per move | s per move |
+| method | commands | hand error, median (cm) | p90 (cm) | within tolerance | cos(commanded, achieved) | steps per move | s per move |
 |---|---|---|---|---|---|---|---|
-| `straight` | 48 | 0.6 | 2.0 | 0.90 | 0.99 | 27 | 0.7 |
-| `project` | 48 | 0.7 | 1.3 | 0.90 | 1.00 | 32 | 3.7 |
+| `straight` | 80 | 0.6 | 1.0 | 0.93 | 1.00 | 26 | 0.7 |
+| `project` | 80 | 0.7 | 0.9 | 0.94 | 1.00 | 30 | 3.8 |
+| `trust` (3 cm ball) | 32 | 2.8 | 2.9 | 0.97 | 0.98 | 32 | 3.6 |
 | `sdedit_project` | 48 | 0.7 | 1.4 | 0.90 | 1.00 | 32 | 2.5 |
 | `guide` | 48 | 0.7 | 1.2 | 0.96 | 1.00 | 39 | 17.4 |
 | `sdedit` (libero_spatial only) | 24 | 18.0 | 36.9 | 0.00 | 0.02 | 64 | 4.8 |
 | `policy` | 48 | 24.8 | 41.4 | 0.00 | 0.12 | 64 | 5.4 |
 
-48 commands on the four suites (libero_spatial tasks 0–2 with 3 start states each; libero_goal, libero_object and
-libero_10 tasks 0–1 with one), half to random targets and half to 8 cm above an object. The misses are five targets
-the hand cannot reach directly (out of reach, or behind something): the straight line and both hard projections miss
-all five (ending 2–6 cm short), `guide` reaches three of them. The hard-constrained methods follow the command as
-accurately as the straight-line controller and take a few more steps (Flex-π's paths are not straight);
-`guide` is as accurate but five times slower; `sdedit` (projection onto Flex-π's own policy) ignores the command, as
+Tolerance: 2 cm, 3 cm for `trust` (its moves end once inside the ball). Commands on the four suites (two runs: libero_spatial tasks 0–2 with 3 start states each and libero_goal,
+libero_object, libero_10 tasks 0–1 with one, every method; then all four suites' tasks 0–1 with one start state for
+`straight`, `project` and `trust`), half to random targets and half to 8 cm above an object. In the first run the
+misses are five targets the hand cannot reach directly (out of reach, or behind something): the straight line and both
+hard projections miss all five (ending 2–6 cm short), `guide` reaches three of them. The hard-constrained methods
+follow the command as accurately as the straight-line controller and take a few more steps (Flex-π's paths are not
+straight); `trust` ends inside its ball, where Flex-π's own chunk pulls it (still in the commanded direction, cosine
+0.98); `guide` is as accurate as `project` but five times slower; `sdedit` (projection onto Flex-π's own policy) ignores the command, as
 Flex-π alone does. Wall-clock includes the simulator (about 28 ms per step with two 256x256 cameras and depth) and
 was measured with other jobs on the GPU.
 
@@ -107,35 +115,40 @@ The same commands drive every method; Flex-π alone (`policy`) is the reference.
 
 | suite | `replay` | `straight` | `project` | `trust` | `sdedit_project` | `sdedit` | `policy` |
 |---|---|---|---|---|---|---|---|
-| libero_spatial (10 tasks × 2 demos) | 0.85 (20) | 0.80 (20) | 0.60 (20) | TRUST_WP | 0.70 (20) | 0.80 (20) | 1.00 (20) |
-| libero_goal (10 tasks × 2 demos) | 0.90 (20) | 0.45 (20) | 0.53 (19) | – | 0.58 (19) | 0.68 (19) | 1.00 (19) |
+| libero_spatial (10 tasks × 2 demos) | 0.85 (20) | 0.80 (20) | 0.60 (20) | **0.95** (20) | 0.70 (20) | 0.80 (20) | 1.00 (20) |
+| libero_goal (10 tasks × 2 demos) | 0.90 (20) | 0.45 (20) | 0.50 (20) | 0.55 (20) | 0.55 (20) | 0.70 (20) | 1.00 (20) |
 
 **Retargeted demonstrations, benchmark start states** (tasks 0–4 × 2 start states):
 
 | suite | perturbation | `straight` | `project` | `trust` | `sdedit_project` | `sdedit` | `policy` |
 |---|---|---|---|---|---|---|---|
-| libero_spatial | none | 0.60 | 0.70 | TRUST_ID | 0.70 | 0.70 | 1.00 |
-| libero_object | none | 0.70 | 0.40 | – | 0.40 | 0.60 | 1.00 |
-| libero_spatial_swap | object positions | 0.50 | 0.40 | TRUST_SWAP | 0.40 | – | **0.10** |
-| libero_object_swap | object positions | 0.40 | 0.40 | – | 0.40 | – | **0.00** |
-| libero_spatial_object | object appearance | 0.80 | 0.50 | – | 0.70 | – | 1.00 |
-| libero_spatial_lan | paraphrased instruction | 0.80 | 0.70 | – | 0.70 | – | 1.00 |
+| libero_spatial | none | 0.60 | 0.70 | **1.00** | 0.70 | 0.70 | 1.00 |
+| libero_object | none | 0.70 | 0.40 | 0.70 | 0.40 | 0.60 | 1.00 |
+| libero_spatial_swap | object positions | 0.50 | 0.40 | **0.70** | 0.40 | – | 0.10 |
+| libero_object_swap | object positions | 0.40 | 0.40 | **0.80** | 0.40 | – | 0.00 |
+| libero_spatial_object | object appearance | 0.80 | 0.50 | 0.70 | 0.70 | – | 1.00 |
+| libero_spatial_lan | paraphrased instruction | 0.80 | 0.70 | 0.90 | 0.70 | – | 1.00 |
 
 10 episodes per cell (about ±0.15 standard error). `trust` is `project` onto a 3 cm ball around each command (where
 Flex-π's own chunk already ends within 3 cm of the command, its endpoint is kept).
 
 What this shows:
 
-* **Steering keeps the command's intent but adds no skill over a straight line.** With the same moves, the steered
-  chunks succeed about as often as LIBERO's controller driven straight at the targets (sometimes less: Flex-π's
-  orientations along a path it would not have taken do not help). The tasks that fail with the straight line (the
-  drawer and stove tasks of libero_goal, bowls grasped off-centre) fail with steering too.
+* **Hard steering keeps the command's intent but adds no skill over a straight line.** With the same moves, `project`
+  and `sdedit_project` succeed about as often as LIBERO's controller driven straight at the targets, sometimes less:
+  Flex-π's orientations along a path it would not have taken do not help.
+* **A trust region recovers Flex-π's skill without giving up the command.** `trust` ends every move within 3 cm of
+  the command (reaching, above) but lets Flex-π choose where inside that ball, for example where exactly to grasp. On the
+  same commands it matches Flex-π's own policy in distribution and beats both alternatives when the objects move:
+  0.95 on the demonstration waypoints (straight line 0.80, Flex-π 1.00), 1.00 on retargeted libero_spatial
+  (straight 0.60, Flex-π 1.00), and 0.70 / 0.80 on LIBERO-PRO's position swaps, where the straight line gets 0.50 /
+  0.40 and Flex-π alone 0.10 / 0.00.
 * **Flex-π alone is near perfect in distribution and collapses when the objects move** (0.10 and 0.00 on LIBERO-PRO's
-  position swaps; unaffected by its appearance and language perturbations here). Command-driven execution keeps
-  0.40–0.50 there, all from the commands.
-* `sdedit` (no constraint) succeeds more often than the hard projections in distribution because it does what Flex-π
-  would do anyway: the reaching test shows it ignores the command, the same trade-off as projecting commands onto the
-  Metaworld WAM's policy.
+  position swaps; unaffected by its appearance and language perturbations here): it replays memorized motions.
+* `sdedit` (no constraint) does what Flex-π would do anyway: the reaching test shows it ignores the command, the same
+  trade-off as projecting commands onto the Metaworld WAM's policy.
+* Tasks that need a specific rotation or contact (libero_goal's drawers and stove) fail with every command-following
+  method: the demonstration's positions alone do not say how to pull a handle.
 
 ## Imagination: does Flex-π imagine given moves?
 
@@ -217,12 +230,12 @@ python scripts/flexpi_steer_eval.py policy $FP --suite libero_spatial --tasks 0 
 python scripts/flexpi_steer_eval.py reach $FP --suites libero_spatial libero_goal --tasks 0 1 --out reach.jsonl
 python scripts/flexpi_steer_eval.py waypoints $FP --hdf5-dir <hdf5> --suite libero_spatial --demos 2 --out wp.jsonl
 python scripts/flexpi_steer_eval.py scripted $FP --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --suite libero_spatial_swap \
-    --tasks 0 1 2 3 4 --trials 2 --methods straight project sdedit_project policy --out ood.jsonl
+    --tasks 0 1 2 3 4 --trials 2 --methods straight project trust policy --out ood.jsonl
 python scripts/flexpi_steer_eval.py summarize reach.jsonl wp.jsonl ood.jsonl
 python scripts/flexpi_imagine_probe.py probe $FP --suites libero_spatial libero_goal --tasks 0 1 --states 2 --out probe.jsonl
 
 # the server, then the trainer against it (its own environment)
-python -m vlmrl.flexpi.server $FP --hdf5-dir <hdf5> --method project --port 8765
+python -m vlmrl.flexpi.server $FP --hdf5-dir <hdf5> --method trust --port 8765
 python scripts/train.py env=libero env_kwargs.url=http://localhost:8765 "env_kwargs.train_tasks=[libero_spatial:0-6]" \
     "env_kwargs.eval_tasks=[libero_spatial:7-9]" bc_steps=20 ...
 ```
@@ -250,11 +263,11 @@ RTX 5090 with them), batch 1 unless noted, other jobs sharing the GPU:
 
 1. **Imagination needs an action-conditioned Flex-π** (fine-tuning above); with the released checkpoint, offline VLM-RL
    through it is not possible.
-2. **Steering adds little over a straight line on these tasks.** The hard projection fixes the hand path, so Flex-π
-   cannot express what it is good at (where exactly to grasp, how to approach); the soft methods (`sdedit`) keep its
-   skill but override the command (as on Metaworld). Untried middle grounds: constrain the path only at the end of each
-   segment, a trust region of a few centimetres around the command, or steer the approach and let Flex-π finish the
-   grasp. Tasks that need rotations (libero_goal's drawers and stove) fail with both.
+2. **How much room to give Flex-π.** The hard projection fixes the hand path, so Flex-π cannot express what it is
+   good at (where exactly to grasp, how to approach); without a constraint (`sdedit`) it overrides the command (as on
+   Metaworld). The 3 cm trust region is one point in between and was not tuned; the radius trades command fidelity
+   for skill and could also shrink as a move proceeds. Tasks that need a particular rotation or contact (libero_goal's
+   drawers and stove) still fail with every command-following method.
 3. **The displacement model is linear and rough** (median error 1.7 cm over 8 steps), so a move needs 4–5 re-steered
    chunks; a learned or per-state gain would cut the calls.
 4. **The VLM sees only the agentview image and the gripper's state.** The best Metaworld recipe also told it where the
