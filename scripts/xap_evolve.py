@@ -11,7 +11,7 @@ their evaluation. Then every program runs on the eval sets' start states, the sa
     python scripts/xap_evolve.py --model Qwen/Qwen3.5-9B --vllm_url http://localhost:8011 --benchmark ML10 \\
         --rounds 8 --out runs/xap_evolve/q35-9b-ml10 --sets train_tasks=train:100,heldout_tasks=test:100
 
-Writes ``<out>/programs/<task>.py`` (frozen, with ``FROZEN.json`` and ``<task>.rounds.json``),
+Writes ``<out>/programs/<task>/evolved.py`` (frozen, with its ``FROZEN.json`` and ``evolved.rounds.json``),
 ``<out>/drafts/<task>.py`` (each training task's first draft, round 0), ``<out>/evolution.json`` (per task: start,
 verdicts, training-seed scores, model calls and tokens) and ``<out>/metrics.json`` (success per eval set and task for
 the evolved programs and, for comparison, the first drafts). A re-run reuses frozen programs and cached replies.
@@ -51,7 +51,11 @@ def make_vlm(a, greedy: bool = False, cache: str | None = None):
 
 def bench(a):
     from vlmrl.harness.xap_metaworld import MetaWorldBenchmark
-    return MetaWorldBenchmark(a.benchmark, seed=a.seed, train_seeds=a.train_seeds)
+    return MetaWorldBenchmark(a.benchmark, seed=a.seed, train_seeds=a.train_seeds, policy=base_policy(a))
+
+
+def base_policy(a):
+    return json.loads(a.base_policy) if a.base_policy else None
 
 
 def evolve_task(args):
@@ -59,7 +63,7 @@ def evolve_task(args):
     a, task = args
     import x_harness as xh
     from x_harness.harness.evolution import EvolutionLoop
-    out = os.path.join(a.out, "programs", f"{task}.py")
+    out = os.path.join(a.out, "programs", task, "evolved.py")     # one FROZEN.json per (benchmark, task) directory
     summary_path = os.path.join(a.out, "evolution", f"{task}.json")
     if os.path.exists(summary_path):
         return json.load(open(summary_path))
@@ -146,7 +150,8 @@ def evaluate(a, programs: dict, sets) -> dict:
     """Success per eval set and task of {task: source} on the eval sets' start states (as the trainer's evals)."""
     from vlmrl.envs.xap import ProgramVecEnv, XAPConfig, make_xap_metaworld
     m, rows = {}, {}
-    env = ProgramVecEnv(XAPConfig(benchmark=a.benchmark, seed=a.seed, train_seeds=a.train_seeds, workers=a.workers))
+    env = ProgramVecEnv(XAPConfig(benchmark=a.benchmark, seed=a.seed, train_seeds=a.train_seeds, workers=a.workers,
+                                  base_policy=base_policy(a), mem_gb=0 if a.base_policy else 8.0))
     try:
         for name, split, n in sets:
             b = make_xap_metaworld(XAPConfig(benchmark=a.benchmark, seed=a.seed, eval_split=split))
@@ -185,7 +190,7 @@ def wait_ready(url: str, timeout: float = 3600.0) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", required=True)
+    ap.add_argument("--model", default="")
     ap.add_argument("--vllm_url", default="http://localhost:8011")
     ap.add_argument("--benchmark", default="ML10")
     ap.add_argument("--seed", type=int, default=0)
@@ -198,13 +203,25 @@ def main() -> None:
     ap.add_argument("--top_p", type=float, default=0.95)
     ap.add_argument("--max_tokens", type=int, default=4096)
     ap.add_argument("--request_timeout", type=float, default=1800.0)
+    ap.add_argument("--base_policy", default="", help='JSON base-policy spec, e.g. \'{"kind": "wam", "checkpoint": '
+                    '"<wam.pt or s3 uri>"}\': adds the policy control; evolution then also scores the policy-alone wrapper')
     ap.add_argument("--skill_cards", action="store_true",
                     help="programs may export skill cards; held-out programs are also written with the cards shown")
     ap.add_argument("--procs", type=int, default=10, help="training tasks evolved in parallel")
     ap.add_argument("--workers", type=int, default=0, help="episode workers for the final evaluation")
+    ap.add_argument("--eval_program", default="", help="only evaluate this program file on every task (no model)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    if a.eval_program:                            # no model: one given program for every task (a reference)
+        src = open(a.eval_program).read()
+        b = bench(a)
+        r = evaluate(a, {t: src for t in b.tasks()}, parse_sets(a.sets))
+        json.dump({"program": os.path.basename(a.eval_program), **r["metrics"]},
+                  open(os.path.join(a.out, "metrics.json"), "w"), indent=2)
+        json.dump(r["episodes"], open(os.path.join(a.out, "episodes.json"), "w"), indent=1)
+        print(json.dumps(r["metrics"], indent=2))
+        return
     wait_ready(a.vllm_url)
     b = bench(a)
     train = [t for t in b.train_tasks() if not a.tasks or t in a.tasks.split(",") or t.removesuffix("-v3") in a.tasks.split(",")]
@@ -214,7 +231,7 @@ def main() -> None:
         summaries = pool.map(evolve_task, [(a, t) for t in train], chunksize=1)
     t_evolve = time.time() - t0
     json.dump(summaries, open(os.path.join(a.out, "evolution.json"), "w"), indent=2)
-    evolved = {t: open(os.path.join(a.out, "programs", f"{t}.py")).read() for t in train}
+    evolved = {t: open(os.path.join(a.out, "programs", t, "evolved.py")).read() for t in train}
     drafts = {t: open(os.path.join(a.out, "drafts", f"{t}.py")).read() for t in train
               if os.path.exists(os.path.join(a.out, "drafts", f"{t}.py"))}
     variants = {"plain": None}

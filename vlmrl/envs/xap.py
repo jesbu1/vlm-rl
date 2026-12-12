@@ -39,7 +39,7 @@ class XAPConfig:
     base_policy: dict | None = None    # e.g. {kind: wam, checkpoint: <wam.pt>}: adds the "policy" control
     workers: int = 0                   # episode worker processes (0: cpu count - 4, at most 32)
     timeout_s: float = 120.0           # hard wall-clock limit per episode (the worker is killed)
-    mem_gb: float = 8.0                # address-space cap per worker (0 = none)
+    mem_gb: float = 8.0                # address-space cap per worker (0 = none; none with a base_policy)
     deadlines: dict = field(default_factory=dict)   # per-call program deadlines (s), over xap_metaworld.DEADLINES
     episode_budget_s: float = 30.0     # the program's own seconds per episode
     skill_cards: str = ""              # an x_harness SkillCardLibrary JSON whose cards the prompt shows ("" = none)
@@ -91,7 +91,8 @@ class ProgramVecEnv:
         self.sim = cfg.sim or default_sim(cfg.benchmark, cfg.seed, cfg.gain, cfg.move_max_steps)
         n = cfg.workers or max(1, min(32, (os.cpu_count() or 8) - 4))
         self._own = pool is None
-        self.pool = pool or runner.shared_pool("vlmrl.harness.xap_metaworld:run_program", n, cfg.timeout_s, cfg.mem_gb)
+        mem = 0.0 if cfg.base_policy else cfg.mem_gb          # CUDA (a WAM base policy) reserves more address space
+        self.pool = pool or runner.shared_pool("vlmrl.harness.xap_metaworld:run_program", n, cfg.timeout_s, mem)
         self.starts: list[dict] = []
 
     def reset(self, start_states):
