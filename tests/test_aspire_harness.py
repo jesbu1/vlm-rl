@@ -254,3 +254,33 @@ def test_campaign_programs_follow_the_rules():
     assert len(fns) >= 6 and all(ast.get_docstring(n) for n in fns)
     doc = H.library_doc(lib)
     assert all(f"{n.name}(" in doc for n in fns)
+
+
+def test_trainer_loop_with_the_code_env(tmp_path):
+    """The GRPO trainer end to end on env=metaworld_code (fake simulator, fake policy): one-turn episodes, eval sets,
+    invalid programs ranked last, transcripts with the program's termination."""
+    from conftest import FakePolicy
+    from vlmrl.trainer import TrainConfig, Trainer
+    rng = np.random.default_rng(0)
+    progs = [f"```python\n{PICK}\n```", "```python\nmove_by((0, 0, 5))\n```", "```python\nx = 1 / 0\n```", "nothing"]
+    pol = FakePolicy(lambda convs: [progs[int(rng.integers(len(progs)))] for _ in convs])
+    kw = {"benchmark": "FAKE", "vec_factory": FAKE, "sampler_factory": "vlmrl.harness.fakes:FakeSampler", "workers": 2,
+          "library": "metaworld"}
+    cfg = TrainConfig(out_dir=str(tmp_path), env="metaworld_code", env_kwargs=kw, steps=2, groups_per_step=2,
+                      group_size=4, eval_every=1, eval_episodes=4, log_samples_every=1, max_frames=1,
+                      reward="pref_mw_obj", eval_sets={"train_tasks": {"eval_split": "train"},
+                                                       "heldout_tasks": {"eval_split": "test"}})
+    Trainer(cfg, policy=pol).train()
+    lines = [json.loads(x) for x in open(tmp_path / "metrics.jsonl")]
+    assert [x["step"] for x in lines] == [0, 1, 2]
+    assert 0 < lines[1]["rollout/success"] < 1 and lines[1]["rollout/end_invalid"] > 0
+    assert "eval/heldout_tasks/success" in lines[2] and "eval/train_tasks/task/pick-fake/success" in lines[2]
+    txt = "\n".join(p.read_text() for p in (tmp_path / "episodes").glob("train_step1*.txt"))
+    assert "termination=" in txt and "pick_and_place(" in txt
+
+
+def test_code_experiment_composes():
+    from vlmrl.config import compose
+    c = compose(["experiment=metaworld_code_ml10"])
+    assert c.env == "metaworld_code" and c.max_frames == 1 and c.reward == "pref_mw_obj"
+    assert c.env_kwargs["library"] == "metaworld" and set(c.eval_sets) == {"train_tasks", "heldout_tasks"}
