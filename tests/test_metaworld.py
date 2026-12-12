@@ -435,3 +435,32 @@ def test_wam_bundle_with_the_simulator_as_wam(renderable, rng):
     o = e.reset([_state("ML1:reach-v3", "train", "reach-v3")])[0]
     assert np.allclose(o.extras["ref_action"], M.oracle_action(e, 0))
     e.close()
+
+
+def test_render_false_has_no_image_and_the_same_state():
+    st = _state("ML1:reach-v3", "train", "reach-v3")
+    e = M.MetaWorldVecEnv("ML1:reach-v3", action_frame="camera", render=False)
+    o = e.reset([st])[0]
+    assert o.image is None and o.extras["max_path"] == 500 and o.extras["goal_offset"] is not None
+    r = e.step([0], [np.array([2.0, 0.0, 0.0, 0.0])])[0]
+    assert r.obs.image is None and abs(r.obs.extras["moved"][0] - 2.0) < 0.6
+    e.close()
+
+
+def test_aspire_harness_on_metaworld():
+    """The code-as-policy harness on the real simulator: camera-frame positions are consistent (moving to the goal
+    solves reach), and the subprocess pool runs programs with a warm benchmark."""
+    from vlmrl.harness import aspire_metaworld as H
+    st = _state("ML1:reach-v3", "train", "reach-v3")
+    vec = M.MetaWorldVecEnv("ML1:reach-v3", action_frame="camera", render=False)
+    out = H.run_program("obs = get_observation()\nr = move_to(obs.goal)\nresult = [r.status, obs.goal]", vec, st)
+    assert out["task_success"] and out["termination_reason"] == "task_succeeded", out
+    out = H.run_program("obs = get_observation()\nr = move_by((0, 0, 5))\nresult = r.hand[2] - obs.hand[2]", vec, st)
+    assert out["program_ok"] and abs(out["result"] - 5.0) < 1.0, out
+    vec.close()
+    pool = H.ProgramPool(1, warm="ML1:reach-v3")
+    try:
+        o = pool.run([{"id": 0, "code": "move_to(get_observation().goal)", "start_state": st}])[0]
+    finally:
+        pool.close()
+    assert o["task_success"], o

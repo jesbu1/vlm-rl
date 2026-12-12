@@ -68,7 +68,8 @@ class Trajectory:
 
     @property
     def num_invalid(self) -> int:
-        return sum(t.action is None for t in self.turns)
+        """Turns without a valid action: unparseable, or found invalid by the env when executed (info["invalid"])."""
+        return sum(t.action is None or bool((t.result.info or {}).get("invalid")) for t in self.turns)
 
     @property
     def frames(self) -> list[np.ndarray]:
