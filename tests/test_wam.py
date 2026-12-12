@@ -249,3 +249,24 @@ def test_checkpoint_in_metaworld_wam_env_offline_with_action_align(ckpt, shards,
     assert len(scores) == 4 and all(0.0 <= x <= 1.0 for x in scores)
     with pytest.raises(AssertionError):           # a config in another action frame is rejected
         make_wam(cfg=MetaWorldConfig(action_frame="world", image_size=IMG), checkpoint=ckpt, device="cpu")
+
+
+def test_probe_judge_pairs_episodes_and_rules(ckpt, tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("probe_judge", "scripts/probe_judge.py")
+    pj = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pj)
+    data = D.load_episodes(D.save_episodes(str(tmp_path / "push.npz"), _episodes(6, names=("push-v3",)), np.eye(3)))
+    pairs = pj.episode_pairs(data, 6, "success", np.random.default_rng(0))
+    ep = data.steps["episode"]
+    succ = {e: bool(data.steps["success"][ep == e].any()) for e in range(data.n_episodes)}
+    assert pairs and all(succ[a] and not succ[b] and t == str(data.eps["env_name"][a]) for a, b, t in pairs)
+    assert pj.episode_pairs(data, 6, "progress", np.random.default_rng(0)) == []    # equal distances: no pairs
+    eps = [e for a, b, _ in pairs for e in (a, b)]
+    real, imagined = pj.real_episodes(data, eps), pj.wam_episodes(data, eps, ckpt, sample_steps=2)
+    for e in eps:
+        assert len(real[e]["frames"]) == len(imagined[e]["frames"]) == int((ep == e).sum())
+    t = pj.traj(real[eps[0]], "push-v3")
+    assert len(t.turns) == len(real[eps[0]]["frames"]) - 1 and t.turns[-1].result.obs.extras["object_offset"] is not None
+    r = pj.rank(pj.state_rules()["success_head"], pairs, real)
+    assert r["accuracy"] == 1.0 and r["tie_rate"] == 0.0

@@ -345,6 +345,11 @@ class VLMJudgePreference:
         return out
 
 
+def _judges():
+    import vlmrl.judges
+    return vlmrl.judges
+
+
 def bind_reward(fn, **ctx) -> None:
     """Hand runtime objects (``generator=`` the trainer's rollout server) to every reward part that needs them (a
     VLM judge), through ``combine`` and ``preference_reward``."""
@@ -394,6 +399,13 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         # it to its rollout server: the base model (adapters off), or the policy itself
         "pref_vlm_judge": lambda: preference_reward(VLMJudgePreference(use="base")),
         "pref_vlm_judge_policy": lambda: preference_reward(VLMJudgePreference(use="policy")),
+        # published VLM-judge formats (vlmrl.judges): RL-VLM-F's two-stage (analyze, then label) / one-stage comparison
+        # of the final frames, and D&A's describe-then-assess progress over the whole episode (dna / decompose / naive)
+        "pref_rlvlmf": lambda: preference_reward(_judges().RLVLMFPreference(stages=2)),
+        "pref_rlvlmf1": lambda: preference_reward(_judges().RLVLMFPreference(stages=1)),
+        "pref_dna": lambda: preference_reward(_judges().DnAProgress(method="dna")),
+        "pref_dna_decompose": lambda: preference_reward(_judges().DnAProgress(method="decompose")),
+        "pref_dna_naive": lambda: preference_reward(_judges().DnAProgress(method="naive")),
     }
     terms = []
     for part in spec.split("+"):
