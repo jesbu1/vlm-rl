@@ -90,15 +90,31 @@ that also reset the simulator (`benchmark`, `split`, `task`, `bench_seed`).
 
 ## Interface
 
-`wam/adapter.py::MetaWorldWAM` implements the `WorldActionModel` protocol:
+`wam/adapter.py::MetaWorldWAM` implements the `WorldActionModel` protocol, and `wam/adapter.py::make_wam` is the
+factory for [VLM-RL through a WAM](training/wam_rl.md) (`env=metaworld_wam`):
+
+```yaml
+env: metaworld_wam
+env_kwargs: {benchmark: ML10, start: live, prompt_style: compact_rel, action_frame: camera, object_text: true,
+             goal_text: true, wam: "vlmrl.wam.adapter:make_wam",
+             wam_kwargs: {checkpoint: runs/wam/ml10/wam.pt, sample_steps: 20, policy_steps: 10}}
+reward: pref_vlm_judge+0.5*action_align          # action_align's reference: the WAM's action head (ref_action)
+eval_sets: {train_tasks: {eval_split: train, role: eval}, heldout_tasks: {eval_split: test, role: eval}}
+```
+
+Offline starts from recorded frames: `start: offline, dataset_loader: "vlmrl.wam.data:offline_records",
+dataset_kwargs: {paths: "data/wam/eval/ML10_train_*.npz"}` (or the training pool with `tasks: ML10`; `rows: first` for
+episode starts only). `make_wam` rejects a Metaworld config the checkpoint was not trained for (another action frame,
+camera, crop or image size). Directly:
 
 ```python
+from vlmrl.envs.metaworld_wam import OBS_KEYS
 from vlmrl.envs.world_model import WorldModelVecEnv
-from vlmrl.wam.adapter import MetaWorldWAM, start_states_from_env, wam_obs
+from vlmrl.wam.adapter import MetaWorldWAM, start_states_from_env
 from vlmrl.wam.data import load_episodes
 
 wam = MetaWorldWAM("runs/wam/ml10/wam.pt")                  # device="cuda", sample_steps=20
-env = WorldModelVecEnv(wam, obs_fn=wam_obs)                  # Obs shaped like MetaWorldVecEnv's
+env = WorldModelVecEnv(wam, carry_keys=("env_name",), extra_keys=OBS_KEYS)
 data = load_episodes(paths)
 obs = env.reset(data.start_states(rows))                     # offline: recorded frames
 obs = env.reset(start_states_from_env(real_env, starts))     # online: live resets of the real env (one frame)

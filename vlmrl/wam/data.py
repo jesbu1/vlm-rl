@@ -193,7 +193,9 @@ class EpisodeData:
             st = {"env_name": name, "instruction": task_text(name), "state": self.steps["state"][i].copy(),
                   "object_offset": self.steps["object_offset"][i].copy(),
                   "goal_offset": g.copy() if np.isfinite(g).all() else None,
-                  "expert_action": self.steps["expert_action"][i].copy(), "episode": e, "t": int(self.steps["t"][i]),
+                  "expert_action": self.steps["expert_action"][i].copy(),
+                  "ref_action": self.steps["expert_action"][i].copy(),     # the name the action_align reward reads
+                  "episode": e, "t": int(self.steps["t"][i]),
                   "benchmark": str(self.eps["benchmark"][e]), "split": str(self.eps["split"][e]),
                   "task": int(self.eps["task"][e]), "bench_seed": int(self.eps["bench_seed"][e]),
                   "seed": int(self.eps["seed"][e])}
@@ -205,6 +207,42 @@ class EpisodeData:
 
 def load_episodes(paths, images: bool = True, latents: str | None = None) -> EpisodeData:
     return EpisodeData.load(paths, images=images, latents=latents)
+
+
+def offline_records(paths: str | Sequence[str], tasks: str | Sequence[str] | None = None, rows: str = "all",
+                    split: str | None = None, max_records: int | None = None, seed: int = 0) -> list[dict]:
+    """``dataset_loader`` for ``env=metaworld_wam start=offline``: recorded observations as start-state records
+    (``image``, ``state``, ``env_name``, ``instruction``, ``object_offset``, ``goal_offset``, ``ref_action`` = the
+    recorded expert move, ``split``), via ``EpisodeData.start_states``.
+
+    ``paths``: shards or globs (comma-separated in one string is fine). ``tasks``: only these classes (``ML10``, ``MT10``,
+    task names; see ``resolve_tasks``). ``rows``: ``"all"`` = every observation with a move after it (not an episode's
+    last), ``"first"`` = episode starts only. ``split``: the task-level split ``OfflineStartSampler`` filters on. By
+    default it is the recorded one, except for the training pool (``ML1:<task>`` episodes), whose ML1 train / test
+    variations are all training-task episodes: they get ``split="train"``, and their exact simulator start state moves to
+    ``record["sim"]`` (so nothing resets a simulator to the wrong variation by mistake)."""
+    import glob as _glob
+    if isinstance(paths, str):
+        paths = [p for g in paths.split(",") for p in sorted(_glob.glob(os.path.expanduser(g.strip())))]
+    data = EpisodeData.load(list(paths))
+    if tasks:
+        data = data.select(resolve_tasks(tasks) if isinstance(tasks, str) else list(tasks))
+    if rows == "first":
+        idx = data.ep_first
+    else:
+        assert rows == "all", rows
+        ep = data.steps["episode"]
+        idx = np.nonzero(np.r_[ep[1:] == ep[:-1], False])[0]
+    if max_records and len(idx) > max_records:
+        idx = np.sort(np.random.default_rng(seed).choice(idx, max_records, replace=False))
+    out = []
+    for r in data.start_states(idx):
+        if split is not None or r["benchmark"].startswith("ML1:"):
+            r["sim"] = {k: r.pop(k) for k in ("benchmark", "split", "task", "bench_seed", "seed")}
+            r["sim"]["env_name"] = r["env_name"]
+            r["split"] = split or "train"
+        out.append(r)
+    return out
 
 
 def latent_path(shard: str, tag: str) -> str:

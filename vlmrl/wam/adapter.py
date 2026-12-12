@@ -2,9 +2,13 @@
 policy (``predict_action``) and ``observe`` (advance a state with a *real* observation instead of an imagined one).
 
     wam = MetaWorldWAM("runs/wam/ml10/wam.pt")
-    env = WorldModelVecEnv(wam, obs_fn=wam_obs)            # what the trainer sees instead of MetaWorldVecEnv
+    env = WorldModelVecEnv(wam, carry_keys=("env_name",), extra_keys=metaworld_wam.OBS_KEYS)   # as env=metaworld_wam
     obs = env.reset(data.start_states(rows))               # offline: recorded frames (``EpisodeData.start_states``)
     obs = env.reset(start_states_from_env(real_env, sampler.sample(8, rng)))   # online: live resets of the real env
+
+With the trainer: ``env=metaworld_wam`` with ``env_kwargs.wam="vlmrl.wam.adapter:make_wam"`` and
+``env_kwargs.wam_kwargs={checkpoint: ...}`` (``make_wam`` checks the Metaworld config against the checkpoint);
+offline starts with ``dataset_loader="vlmrl.wam.data:offline_records"``.
 
 A start state needs ``image`` (the 224 crop), ``state`` (hand xyz cm + gripper opening), ``env_name`` (or
 ``instruction``) and ``object_offset``; ``goal_offset`` is optional (carried, dead-reckoned from the hand's motion, and
@@ -47,16 +51,36 @@ def obs_fields(o: Obs) -> dict:
 
 def wam_obs(frame, ex: dict, start: dict) -> Obs:
     """``WorldModelVecEnv(obs_fn=wam_obs)``: an ``Obs`` shaped like ``MetaWorldVecEnv``'s (state = hand + gripper;
-    extras = object / goal offset, last move), from the WAM's extras or, at reset, from the start state."""
-    if not ex:
-        return Obs(image=frame, state=np.asarray(start["state"], np.float32),
-                   extras={"env_name": start.get("env_name"), "object_offset": start.get("object_offset"),
-                           "goal_offset": start.get("goal_offset")})
-    g = ex.get("goal_offset")
-    return Obs(image=frame, state=np.asarray(ex["state"], np.float32),
-               extras={"env_name": start.get("env_name"), "object_offset": ex.get("object_offset"),
-                       "goal_offset": None if g is None or not np.isfinite(g).all() else g, "moved": ex.get("moved"),
-                       "success_prob": float(ex.get("success_prob", 0.0))})
+    extras = object / goal offset, last move, reference action), from the WAM's extras or, at reset, from the start
+    state. Not needed with ``WorldModelVecEnv(extra_keys=metaworld_wam.OBS_KEYS)``, which copies the same fields."""
+    src = {**start, **ex}                       # the WAM's extras override the start state's fields
+    g = src.get("goal_offset")
+    extras = {"env_name": start.get("env_name"), "object_offset": src.get("object_offset"),
+              "goal_offset": None if g is None or not np.isfinite(np.asarray(g, float)).all() else g,
+              "moved": ex.get("moved"), "success_prob": float(ex.get("success_prob", 0.0))}
+    if "ref_action" in ex:
+        extras["ref_action"] = ex["ref_action"]
+    return Obs(image=frame, state=np.asarray(src["state"], np.float32), extras=extras)
+
+
+def make_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_steps: int = 20, policy_steps: int = 10,
+             seed: int = 0, batch: int = 256) -> "MetaWorldWAM":
+    """Factory for ``env=metaworld_wam`` (``wam="vlmrl.wam.adapter:make_wam"``, ``wam_kwargs={checkpoint: ...}``).
+    ``cfg``: the run's ``MetaWorldConfig``; the WAM was trained in the camera action frame on the 224 centre crop of the
+    corner camera, so a config that differs is rejected rather than silently imagined in the wrong space."""
+    assert checkpoint, "make_wam needs wam_kwargs.checkpoint"
+    wam = MetaWorldWAM(checkpoint, device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed,
+                       max_delta=getattr(cfg, "max_delta", 10.0), batch=batch)
+    if cfg is not None:
+        size = wam.vae.cfg.image_size
+        bad = {k: (getattr(cfg, k), want) for k, want in (("action_frame", "camera"), ("camera", "corner"),
+                                                         ("crop", "center"), ("image_size", size))
+               if getattr(cfg, k, want) != want}
+        assert not bad, f"the WAM checkpoint needs these Metaworld settings (have, need): {bad}"
+        unknown = set(getattr(cfg, "train_tasks", None) or []) - {t.removesuffix("-v3") for t in wam.tasks} - set(wam.tasks)
+        if unknown:
+            print(f"make_wam: tasks the WAM was not trained on: {sorted(unknown)}", flush=True)
+    return wam
 
 
 class MetaWorldWAM:
@@ -189,10 +213,9 @@ class MetaWorldWAM:
             frames += fr
             succ.append(p)
         p = np.concatenate(succ)
-        nan3 = np.full(3, np.nan, np.float32)
         extras = {"success": p >= 0.5, "success_prob": p, "done": p, "state": np.stack([n["state"][:4] for n in nxt]),
                   "object_offset": np.stack([n["state"][4:7] for n in nxt]), "moved": np.stack([n["moved"] for n in nxt]),
-                  "goal_offset": np.stack([n["goal_offset"] if n["goal_offset"] is not None else nan3 for n in nxt])}
+                  "goal_offset": [n["goal_offset"] for n in nxt]}      # None where the start state had no goal
         return nxt, frames, extras
 
     @torch.no_grad()

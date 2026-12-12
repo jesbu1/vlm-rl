@@ -97,6 +97,7 @@ nav:
       - SageMaker: training/sagemaker.md
       - AWS Batch (GPU containers): training/batch.md
       - Experiment log: training/experiments.md
+      - "VLM-RL through a WAM": training/wam_rl.md
   - Development:
       - development/index.md
       - Testing: development/testing.md

@@ -217,3 +217,35 @@ def test_collect_episodes_and_closed_loop_with_metaworld(ckpt, tmp_path):
     wam = MetaWorldWAM(ckpt, device="cpu", sample_steps=2, policy_steps=2)
     res = closed_loop(wam, "ML10", "train", ["reach-v3"], episodes_per_task=1, max_turns=2, image_size=IMG)
     assert set(res["tasks"]) == {"reach-v3"} and 0 <= res["mean"] <= 1
+
+
+def test_checkpoint_in_metaworld_wam_env_offline_with_action_align(ckpt, shards, rng):
+    """The RL side (env=metaworld_wam): offline starts from ``offline_records``, the WAM from ``make_wam``, observations
+    with the fields the Metaworld prompt reads, ``ref_action`` from the WAM's action head, the action_align reward."""
+    from vlmrl.envs.metaworld import MetaWorldConfig
+    from vlmrl.envs.metaworld_wam import make_metaworld_wam
+    from vlmrl.rewards import build_reward
+    from vlmrl.rollout import rollout
+    from vlmrl.wam.adapter import make_wam
+    _, paths = shards
+    recs = D.offline_records(paths)
+    assert len(recs) == 10 * 4 and all(r["split"] == "train" and "sim" in r and "ref_action" in r for r in recs)
+    assert len(D.offline_records(paths, rows="first", tasks=["push"])) == 5      # 3 + 2 push episodes
+    kw = dict(benchmark="ML10", prompt_style="compact_rel", action_frame="camera", object_text=True, goal_text=True,
+              image_size=IMG, max_turns=3)
+    b = make_metaworld_wam(wam="vlmrl.wam.adapter:make_wam", wam_kwargs={"checkpoint": ckpt, "device": "cpu",
+                                                                       "sample_steps": 2, "policy_steps": 2},
+                           start="offline", dataset_loader="vlmrl.wam.data:offline_records",
+                           dataset_kwargs={"paths": paths}, **kw)
+    env = b.make_vec_env()
+    starts = b.train_sampler.sample(4, rng)
+    reply = lambda batch: ['{"dx": 3.0, "dy": -1.0, "dz": 0.5, "grip": "close"}'] * len(batch)
+    trajs = rollout(reply, env, b.interface, starts, [0, 0, 1, 1], b.max_turns)
+    o0, o1 = trajs[0].turns[0].obs, trajs[0].turns[0].result.obs
+    assert o0.extras["object_offset"] is not None and np.asarray(o0.extras["ref_action"]).shape == (4,)
+    assert {"moved", "object_offset", "ref_action"} <= set(o1.extras) and o1.state.shape == (4,)
+    assert "Object: dx=" in b.interface.observation_message(o0, 0, None, False)[-1]["text"]
+    scores = build_reward("action_align")([trajs])[0]
+    assert len(scores) == 4 and all(0.0 <= x <= 1.0 for x in scores)
+    with pytest.raises(AssertionError):           # a config in another action frame is rejected
+        make_wam(cfg=MetaWorldConfig(action_frame="world", image_size=IMG), checkpoint=ckpt, device="cpu")
