@@ -7,23 +7,112 @@ behind `WorldModelVecEnv` (see [World-action models](environments/world-models.m
 
 ## Results
 
-One model per benchmark, 40M parameters (+ a 2.7M VAE), the same recipe for each (no per-task code). Closed loop in
+One model per benchmark (MT10, ML10, ML45), 40M parameters (+ a 2.7M VAE), the same recipe for each (no per-task
+code). Closed loop in
 the real simulator (`MetaWorldVecEnv(action_frame="camera")`, 15 moves, the WAM's policy mode with 20 DDIM steps),
 50 episodes per task on the benchmark's own variations at seed 0 (`wam/eval.py::closed_loop`), next to the scripted
 expert on the same episodes:
 
-| | scripted expert | **WAM policy** | best VLM clone (for reference) |
+| | scripted expert | **WAM policy** | WAM + goal offset (ablation) | best VLM clone (for reference) |
+|---|---|---|---|---|
+| MT10 (10 tasks; variations not in training) | 0.92 | **0.91** | – | – |
+| ML10, 10 training tasks | 0.89 | **0.86** | 0.85 | 0.89 cloned / 0.99 after RL |
+| ML10, 5 held-out tasks | 0.74 | **0.15** | 0.34 | 0.34 cloned / 0.38 after RL |
+| ML45, 45 training tasks (10 episodes each) | 0.80 | **0.75** | – | 0.78 cloned / 0.86 after RL |
+| ML45, 5 held-out tasks | 0.92 | **0.44** | – | 0.30 cloned / 0.41 after RL |
+
+The WAM gets the task's object offset (the ML benchmarks' observation has it) and finds the goal in the image. The VLM
+clones (Qwen3.5-4B LoRA, this repo's best recipe) are told the object offset every turn *and* the goal offset at the
+start, and their training-task numbers are on the training variations themselves; the WAM's are on variations it never
+saw. The ablation adds the goal offset to the WAM's state (`goal=True`, dead-reckoned from the start offset as the
+VLM's `goal_text` gives it): it doubles ML10 held-out success, all from drawer-open (0.00 → 0.80: moving the hand to
+the goal opens the drawer), the same effect the VLM clones show on door-close.
+
+On the training tasks the policy is within 0.01–0.05 of the scripted expert it clones, above it on peg-insert-side
+(MT10 0.84 vs 0.74) and below on push (0.76 vs 0.82). It transfers to held-out tasks that reuse a demonstrated motion
+(ML10 sweep-into 0.72; ML45 door-lock 0.80, door-unlock 0.82, hand-insert 0.56) and not to the others.
+
+### Per task (closed loop, 50 episodes per task)
+
+| MT10 | expert | WAM |
+|---|---|---|
+| button-press-topdown | 1.00 | 1.00 |
+| door-open | 0.60 | 0.62 |
+| drawer-close | 1.00 | 1.00 |
+| drawer-open | 1.00 | 1.00 |
+| peg-insert-side | 0.74 | 0.84 |
+| pick-place | 1.00 | 0.98 |
+| push | 0.82 | 0.76 |
+| reach | 1.00 | 0.94 |
+| window-close | 1.00 | 1.00 |
+| window-open | 1.00 | 1.00 |
+| **mean** | **0.92** | **0.91** |
+
+| ML10 training tasks | expert | WAM | + goal |
 |---|---|---|---|
-| MT10 (10 tasks; variations not in training) | 0.92 | **0.91** | – |
-| ML10, 10 training tasks | 0.89 | **ML10_TRAIN** | 0.89 cloned / 0.99 after RL |
-| ML10, 5 held-out tasks | 0.74 | **ML10_TEST** | 0.34 cloned / 0.38 after RL |
-| ML45, 5 held-out tasks | 0.92 | **ML45_TEST** | 0.30 cloned / 0.41 after RL |
+| basketball | 0.80 | 0.74 | 0.74 |
+| button-press-topdown | 1.00 | 1.00 | 1.00 |
+| door-open | 0.60 | 0.50 | 0.58 |
+| drawer-close | 1.00 | 1.00 | 1.00 |
+| peg-insert-side | 0.66 | 0.70 | 0.66 |
+| pick-place | 1.00 | 0.96 | 1.00 |
+| push | 0.82 | 0.78 | 0.64 |
+| reach | 1.00 | 0.94 | 1.00 |
+| sweep | 1.00 | 1.00 | 0.92 |
+| window-open | 1.00 | 1.00 | 1.00 |
+| **mean** | **0.89** | **0.86** | **0.85** |
 
-The VLM clones (Qwen3.5-4B, see HANDOFF) are told the object offset every turn *and* the goal offset at the start;
-the WAM gets the object offset and finds the goal in the image. The policy matches the expert it was cloned from on
-the training tasks and beats it on peg-insert-side (the expert's waypoints miss the hole; DART noise teaches recovery).
+| held-out tasks | expert | WAM | + goal |
+|---|---|---|---|
+| ML10 door-close | 1.00 | 0.02 | 0.00 |
+| ML10 drawer-open | 1.00 | 0.00 | 0.80 |
+| ML10 lever-pull | 0.16 | 0.00 | 0.00 |
+| ML10 shelf-place | 0.78 | 0.00 | 0.00 |
+| ML10 sweep-into | 0.76 | 0.72 | 0.88 |
+| **ML10 mean** | **0.74** | **0.15** | **0.34** |
+| ML45 bin-picking | 0.82 | 0.00 | |
+| ML45 box-close | 0.90 | 0.00 | |
+| ML45 door-lock | 1.00 | 0.80 | |
+| ML45 door-unlock | 1.00 | 0.82 | |
+| ML45 hand-insert | 0.88 | 0.56 | |
+| **ML45 mean** | **0.92** | **0.44** | |
 
-RESULTS_TABLES
+ML45's training tasks (10 episodes each): 0.75 against the expert's 0.80; the WAM matches or beats the expert on 31 of 45,
+lowest relative to it on coffee-pull (0.40 vs 0.90), assembly (0.60 vs 1.00), pick-out-of-hole and pick-place-wall
+(0.70 vs 1.00). An earlier ML10 model whose VAE had also seen frames of the held-out drawer-open (trained on all 12
+collected classes, 40k steps) scored 0.87 / 0.18: the clean model above loses nothing on the training tasks.
+
+### As a world model
+
+Open loop from real observations at t0 (the recorded history), driven by the true executed moves (expert + noise and
+random moves), feeding back its own frames and states (`wam/eval.py::frame_prediction`, 4000 windows of the held-out
+episodes; pixels in [0, 1] at 224×224; PSNR averaged over frames). *copy* repeats the frame at t0; *VAE* is the
+reconstruction of the true frame, the ceiling.
+
+| episodes | PSNR h=1 / 3 / 5 (dB) | copy | VAE | hand error (cm) h=1 / 3 / 5 | object error (cm) h=1 / 3 / 5 |
+|---|---|---|---|---|---|
+| MT10, variations not in training | 26.1 / 24.5 / 23.5 | 20.3 / 18.9 / 18.5 | 32.4 | 1.1 / 2.0 / 2.8 | 1.4 / 3.0 / 4.4 |
+| ML10 training tasks, new variations | 26.5 / 24.8 / 23.8 | 20.1 / 18.7 / 18.2 | 32.6 | 1.0 / 1.9 / 2.7 | 1.5 / 3.5 / 5.7 |
+| ML10 held-out tasks | 22.3 / 20.8 / 20.0 | 19.7 / 18.2 / 17.8 | 28.6 | 2.2 / 4.0 / 5.3 | 4.0 / 8.0 / 10.9 |
+| ML45 held-out tasks | 22.9 / 21.5 / 20.5 | 19.8 / 18.9 / 18.6 | 28.1 | 1.4 / 2.6 / 3.6 | 2.2 / 4.3 / 6.0 |
+
+MSE at h = 1 / 3 / 5: 0.0029 / 0.0041 / 0.0052 (MT10), 0.0026 / 0.0039 / 0.0050 (ML10 training tasks), 0.0066 /
+0.0093 / 0.0108 (ML10 held-out), 0.0063 / 0.0085 / 0.0105 (ML45 held-out). With 5 DDIM steps instead of 20 the MT10
+policy still scores 0.91 and one-step PSNR is 26.6 dB (fewer steps give smoother frames, which MSE rewards).
+
+**Success head** (h = 1, threshold 0.5): on training tasks accuracy 0.97–0.98, balanced accuracy 0.86–0.89, precision
+0.85, recall 0.73–0.80; on held-out tasks accuracy 0.94–0.95 but recall 0.17–0.21 (balanced 0.57–0.60).
+
+Real (top) vs imagined (bottom) whole episodes, imagined from the first frame with the episode's true moves:
+
+![MT10, new variations](assets/wam/strip_mt10.png)
+![ML10 training tasks, new variations](assets/wam/strip_ml10_train.png)
+![ML10 held-out tasks](assets/wam/strip_ml10_heldout.png)
+![ML45 held-out tasks](assets/wam/strip_ml45_heldout.png)
+
+On training tasks the imagined episode follows the arm and the objects (the drawer closing, the peg entering the hole)
+over 9 moves, with blurred textures; on held-out tasks the arm is followed but objects the model never saw (lever, box
+lid, lock) smear within a few moves.
 
 ## Design: what comes from Cosmo, what changed
 
@@ -71,7 +160,7 @@ model's VAE is trained on ML10's training classes only (`VAETrainConfig.tasks`),
 | pool | tasks | episodes | observations | size | collection (64 cores, 48 workers) |
 |---|---|---|---|---|---|
 | `train` | MT10 ∪ ML10 training (12) | 12 × 1200 | 163k | 6.7 GB | 4 min |
-| `train45` | ML45 training (45) | 45 × 300 | ~150k | ~6 GB | 4 min |
+| `train45` | ML45 training (45) | 45 × 300 | 160k | 6.9 GB | 4 min |
 | `eval` | MT10, ML10 train / test, ML45 test (seed 0) | 1 per variation: 1500 | 15k | 0.7 GB | 2 min |
 
 Scripted-expert success inside the pool (σ < 1 cm episodes / σ 1–3 cm / exploratory): reach 1.00 / 1.00 / 0.99,
@@ -139,18 +228,29 @@ ref = wam.predict_action(env._states)                        # (N, 4): the WAM p
 
 ```bash
 # data (headless EGL; 48 workers on a 64-core machine)
-python scripts/wam_collect.py train --out data/wam/train --tasks MT10,ML10 --episodes 1200 --workers 40
+python scripts/wam_collect.py train --out data/wam/train --tasks MT10,ML10 --episodes 1200 --workers 48
+python scripts/wam_collect.py train --out data/wam/train45 --tasks ML45 --episodes 300 --workers 32
 python scripts/wam_collect.py eval --out data/wam/eval --workers 30
-# VAE, then one WAM per benchmark
+# one VAE per model, on its training classes only (MT10's may see all 12 collected classes: MT10 has no held-out tasks)
 python scripts/wam_train.py vae data='data/wam/train/*.npz' out=runs/wam/vae.pt
-python scripts/wam_train.py wam data='data/wam/train/*.npz' vae=runs/wam/vae.pt tasks=MT10 out=runs/wam/mt10
-python scripts/wam_train.py wam data='data/wam/train/*.npz' vae=runs/wam/vae.pt tasks=ML10 out=runs/wam/ml10
+python scripts/wam_train.py vae data='data/wam/train/*.npz' tasks=ML10 out=runs/wam/vae_ml10.pt
+python scripts/wam_train.py vae data='data/wam/train45/*.npz' tasks=ML45 out=runs/wam/vae_ml45.pt
+# the WAMs (data= may list globs; the latent cache is written next to the shards on first use)
+python scripts/wam_train.py wam data='data/wam/train/*.npz' vae=runs/wam/vae.pt tasks=MT10 out=runs/wam/mt10 steps=40000
+python scripts/wam_train.py wam data='data/wam/train/*.npz' vae=runs/wam/vae_ml10.pt tasks=ML10 out=runs/wam/ml10 steps=60000
+python scripts/wam_train.py wam data='data/wam/train45/*.npz' vae=runs/wam/vae_ml45.pt tasks=ML45 out=runs/wam/ml45 steps=60000
+#   ablation: + goal=true (goal offset in the state)
 # policy in the real simulator; the scripted expert on the same episodes
 python scripts/wam_eval.py policy runs/wam/mt10/wam.pt --bench MT10 --split train --episodes 50
+python scripts/wam_eval.py policy runs/wam/ml10/wam.pt --bench ML10 --split test --episodes 50
 python scripts/wam_eval.py policy expert --bench MT10 --split train --episodes 50
 # world model on held-out episodes (+ PNG strips next to the checkpoint)
-python scripts/wam_eval.py frames runs/wam/ml10/wam.pt --data 'data/wam/eval/ML10_train_*.npz'
+python scripts/wam_eval.py frames runs/wam/ml10/wam.pt --data 'data/wam/eval/ML10_test_*.npz'
+# fine-tune on new episodes (e.g. real transitions saved with save_episodes)
+python scripts/wam_train.py finetune init=runs/wam/ml10/wam.pt data='new/*.npz' out=runs/wam/ml10_ft steps=5000
 ```
+
+Run two trainings at once only on two GPUs: sharing one A6000 roughly halves each run's speed.
 
 Tests: `tests/test_wam.py` (tiny configs on CPU: shapes, the format, training, fine-tuning, the adapter inside
 `WorldModelVecEnv` with the Metaworld text interface, the evaluations; collection and closed loop with metaworld only).
@@ -158,7 +258,8 @@ Tests: `tests/test_wam.py` (tiny configs on CPU: shapes, the format, training, f
 ## Cost
 
 On one RTX A6000: collection 4 min per pool (48 CPU workers, EGL), VAE 10 min (20k steps, batch 32), WAM ~113 ms per
-step at batch 128 in bf16 (40k steps ≈ 75 min alone on the GPU, 60k ≈ 1.9 h; 8 GB of GPU memory). Inference (bf16, a
+step at batch 128 in bf16 (40k steps ≈ 75 min alone on the GPU, ≈ 90 min with evaluations alongside; 60k ≈ 2 h;
+8 GB of GPU memory). Inference (bf16, a
 GPU shared with a training run): a world step for 64 episodes takes 0.88 s with 20 DDIM steps, 0.47 s with 10, 0.27 s
 with 5; `predict_action` about the same.
 
