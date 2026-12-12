@@ -56,6 +56,10 @@ def summarize(trajs, name: str, interface) -> dict:
     replies = [t.response for tr in trajs for t in tr.turns]
     m[f"{name}/reply_chars"] = float(np.mean([len(r) for r in replies])) if replies else 0.0
     m[f"{name}/episodes"] = len(trajs)
+    terms = [str(tr.turns[-1].result.info.get("termination")) for tr in trajs
+             if tr.turns and tr.turns[-1].result is not None and tr.turns[-1].result.info.get("termination")]
+    for r in sorted(set(terms)):          # code-as-policy envs: how the programs ended
+        m[f"{name}/termination/{r}"] = terms.count(r) / len(trajs)
     return m
 
 
@@ -70,6 +74,9 @@ def write_transcripts(trajs, path: str, per_task: int = 2) -> None:
             f.write(f"\n===== {name} success={tr.success} end={tr.end_reason} turns={len(tr.turns)}\n")
             for i, t in enumerate(tr.turns):
                 f.write(f"--- turn {i} (valid={t.action is not None})\n{t.response}\n")
+                info = t.result.info if t.result is not None else {}
+                if info.get("termination"):
+                    f.write(f"--- termination={info['termination']} error={info.get('error')}\n")
 
 
 def main() -> None:
@@ -92,6 +99,7 @@ def main() -> None:
     ap.add_argument("--on_invalid", default="noop", choices=("noop", "terminate"))
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--request_timeout", type=float, default=3600.0, help="seconds per generation request")
+    ap.add_argument("--transcripts_per_task", type=int, default=2)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
@@ -119,7 +127,7 @@ def main() -> None:
          "env_kwargs": kw, "seconds": time.time() - t0}
     for name, trajs, itf in zip(names, out, itfs):
         m.update(summarize(trajs, name, itf))
-        write_transcripts(trajs, os.path.join(a.out, f"transcripts_{name.split('/')[-1]}.txt"))
+        write_transcripts(trajs, os.path.join(a.out, f"transcripts_{name.split('/')[-1]}.txt"), a.transcripts_per_task)
     with open(os.path.join(a.out, "metrics.json"), "w") as f:
         json.dump(m, f, indent=2)
     print(json.dumps({k: v for k, v in m.items() if "/task/" not in k}, indent=2))

@@ -1,0 +1,25 @@
+# RL on the code writer (ASPIRE's code-as-policy, docs/harness/aspire.md): an open model writes the program for a task
+# with the primitive API and the skill library (vlmrl/harness/metaworld_skills.py); GRPO on pref_mw_obj (a program that
+# is invalid, crashes or times out ranks last; then success; then the object's final distance to the goal), from the
+# base model (no cloning: there is no expert for programs). 2-GPU lanes (trainer + vLLM), e.g.
+#   --only 'library=metaworld' --gpus 2 --gpus_per_lane 2
+# Qwen3.5-27B on 4-GPU lanes: --set policy=... with configs/policy/pear_27b_lora_mlp.yaml's split (device_map) and
+# vllm_args --tensor-parallel-size 2, --gpus 4 --gpus_per_lane 4.
+group: aspire-code-rl
+project: vlm-rl-metaworld
+vllm_port: 8011
+overrides:
+  - experiment=metaworld_code_ml10
+  - policy=qwen35_9b_lora_mlp
+  - loss_agg=traj_mean
+  - temperature=1.0
+  - lr=1e-5
+  - save_every=30
+  - resume_every=5
+  - "wandb_tags='metaworld,aspire,code,rl'"
+grid:
+  env_kwargs.library: [metaworld, none]
+vllm_args:
+  Qwen/Qwen3.5-4B: [--mm-processor-cache-gb, "0"]
+  Qwen/Qwen3.5-9B: [--mm-processor-cache-gb, "0"]
+  Qwen/Qwen3.5-27B: [--mm-processor-cache-gb, "0", --tensor-parallel-size, "2"]

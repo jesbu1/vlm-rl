@@ -1,0 +1,14 @@
+# @package _global_
+# Metaworld through code (vlmrl/envs/metaworld_code.py): the policy writes one program per episode against the
+# ASPIRE-style primitive API (vlmrl/harness/aspire_metaworld.py), the harness runs it as a closed-loop episode in a pool
+# of simulator subprocesses. One turn; the reply is the program.
+env: metaworld_code
+env_kwargs:
+  benchmark: ML10
+  eval_split: test           # test = held-out tasks | train
+  library: metaworld         # skill library in the prompt and the program namespace: metaworld | none | <path>
+  library_docs: signatures   # signatures (+ docstrings) | source
+  workers: 12                # simulator subprocesses (no rendering: ~1-3 s per episode)
+  timeout_s: 30.0            # per program; past it the program is invalid
+  max_turns: 1
+reward: pref_mw_obj
