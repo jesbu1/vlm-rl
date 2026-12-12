@@ -43,7 +43,7 @@ class Slot:
 
 
 class LiberoServer:
-    def __init__(self, fp, method: str = "project", replan: int = 8, max_steps: int = 64, tol: float = 0.01,
+    def __init__(self, fp, method: str = "trust", replan: int = 8, max_steps: int = 64, tol: float = 0.01,
                  grip_steps: int = 10, image_size: int = 256, hdf5_dir: str | None = None, max_delta: float = 15.0,
                  seed: int = 0):
         self.fp, self.method, self.replan, self.max_steps, self.tol = fp, method, replan, max_steps, tol
@@ -175,7 +175,7 @@ def main():
     p.add_argument("--intrinsics", required=True)
     p.add_argument("--libero-root", default=None)
     p.add_argument("--hdf5-dir", default=None)
-    p.add_argument("--method", default="project")
+    p.add_argument("--method", default="trust", help="trust | project | sdedit_project | guide | straight")
     p.add_argument("--replan", type=int, default=8)
     p.add_argument("--steps", type=int, default=4)
     p.add_argument("--port", type=int, default=8765)

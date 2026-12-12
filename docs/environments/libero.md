@@ -17,7 +17,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | | |
 |---|---|
 | Reproduction (action-only, Flex-π's own eval) | libero_spatial task 0: 5/5; libero_10 task 0: 5/5. Our runtime: libero_spatial task 0: 5/5 |
-| Reaching commanded targets | steered chunks (`project`): median hand error 0.7 cm, 92% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 92% |
+| Reaching commanded targets (48 commands, 4 suites) | steered chunks (`project`): median hand error 0.7 cm, 90% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 90%; Flex-π alone: 25 cm, 0% |
 | Task success from the same commands | steering is no better than the straight-line controller (in distribution `project` 0.40–0.70 vs straight 0.45–0.80); Flex-π's own policy 1.00 in distribution but 0.00–0.10 under LIBERO-PRO's position perturbation, where command-driven execution keeps 0.40–0.50 |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
 
@@ -74,18 +74,21 @@ state (`scripts/flexpi_steer_eval.py reach`):
 
 | method | commands | hand error, median (cm) | p90 (cm) | within 2 cm | cos(commanded, achieved) | steps per move | s per move |
 |---|---|---|---|---|---|---|---|
-| `straight` | 24 | 0.6 | 0.9 | 0.92 | 0.99 | 26 | 0.8 |
-| `project` | 24 | 0.7 | 1.0 | 0.92 | 1.00 | 31 | 3.1 |
-| `sdedit_project` | 24 | 0.7 | 1.0 | 0.92 | 1.00 | 30 | 2.6 |
-| `guide` | 24 | 0.7 | 1.6 | 0.96 | 0.99 | 40 | 18.4 |
-| `sdedit` | 24 | 18.0 | 36.9 | 0.00 | 0.02 | 64 | 4.8 |
-| `policy` | 24 | 20.2 | 38.1 | 0.00 | 0.14 | 64 | 5.6 |
+| `straight` | 48 | 0.6 | 2.0 | 0.90 | 0.99 | 27 | 0.7 |
+| `project` | 48 | 0.7 | 1.3 | 0.90 | 1.00 | 32 | 3.7 |
+| `sdedit_project` | 48 | 0.7 | 1.4 | 0.90 | 1.00 | 32 | 2.5 |
+| `guide` | 48 | 0.7 | 1.2 | 0.96 | 1.00 | 39 | 17.4 |
+| `sdedit` (libero_spatial only) | 24 | 18.0 | 36.9 | 0.00 | 0.02 | 64 | 4.8 |
+| `policy` | 48 | 24.8 | 41.4 | 0.00 | 0.12 | 64 | 5.4 |
 
-libero_spatial tasks 0–2, 3 start states each, 14 random targets and 10 above objects (the 8% misses are targets
-outside the arm's reach, missed by every method). The hard-constrained methods follow the command as well as the
-straight-line controller and take a few more steps (Flex-π's paths are not straight); `guide` is as accurate but six
-times slower; `sdedit` (projection onto Flex-π's own policy) ignores the command, as Flex-π alone does. Wall-clock
-includes the simulator (about 28 ms per step with two 256x256 cameras and depth).
+48 commands on the four suites (libero_spatial tasks 0–2 with 3 start states each; libero_goal, libero_object and
+libero_10 tasks 0–1 with one), half to random targets and half to 8 cm above an object. The misses are five targets
+the hand cannot reach directly (out of reach, or behind something): the straight line and both hard projections miss
+all five (ending 2–6 cm short), `guide` reaches three of them. The hard-constrained methods follow the command as
+accurately as the straight-line controller and take a few more steps (Flex-π's paths are not straight);
+`guide` is as accurate but five times slower; `sdedit` (projection onto Flex-π's own policy) ignores the command, as
+Flex-π alone does. Wall-clock includes the simulator (about 28 ms per step with two 256x256 cameras and depth) and
+was measured with other jobs on the GPU.
 
 ### Task success from simple command sources
 
