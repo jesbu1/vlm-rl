@@ -106,7 +106,7 @@ interface and fine-tunes on its replies before RL.
 | `configs/policy/qwen35_4b_lora_mlp.yaml` | the policy preset used for almost everything (Qwen3.5-4B, LoRA rank 64 on the MLPs) |
 | `scripts/batch_submit.py`, `scripts/job_entry.py`, `scripts/sweep.py` | cloud submission, the container entry, multi-run lanes |
 | `scripts/make_results_pdf.py`, `reports/` | the results PDF (figures drawn from wandb) |
-| `scripts/make_smolvlm_procgen_report.py`, `scripts/report_notes/*.md` | the wandb report |
+| `scripts/make_project_report.py`, `scripts/report_notes/*.md` | the wandb report (text in the notes, live panels) |
 | `tests/` | `pytest -q`; Metaworld rendering tests skip without a renderer |
 
 ## Setup on your own machines
@@ -333,6 +333,7 @@ Numbers to reproduce on your machines (Qwen3.5-4B, LoRA on the MLPs):
     `uv`'s throwaway environment.
   - `--fetch --entity <you> --metaworld_project <project>` refreshes from your wandb. It reads the runs it can, keeps the
     cached copies of the rest (ours), and so mixes yours with ours.
-- **wandb report:** `scripts/make_smolvlm_procgen_report.py` builds our report from our runs (groups and run IDs in its
-  tables). With another entity it creates a new report (`--entity <you> --project <project>`); swap in your own groups
-  first. The PDF is the summary to keep up to date.
+- **wandb report:** `scripts/make_project_report.py` builds our report from our runs (the groups in its tables, each
+  pinned to its longest run; `--check` prints what each panel shows, `--draft` saves a new unpublished copy to review).
+  The text lives in `scripts/report_notes/*.md`; update it with the PDF. With another entity it creates a new report
+  (`--entity <you> --project <project>`); swap in your own groups first.
