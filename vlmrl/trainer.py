@@ -128,7 +128,7 @@ class TrainConfig:
 
 
 ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld": "vlmrl.envs.metaworld:make_metaworld",
-                "metaworld_wam": "vlmrl.envs.metaworld_wam:make_metaworld_wam"}
+                "metaworld_wam": "vlmrl.envs.metaworld_wam:make_metaworld_wam", "libero": "vlmrl.envs.libero:make_libero"}
 
 
 def make_env_bundle(name: str, kwargs: dict) -> EnvBundle:

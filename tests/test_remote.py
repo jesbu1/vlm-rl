@@ -1,0 +1,96 @@
+"""Remote environments and WAMs over HTTP (vlmrl/envs/remote.py) against a toy in-process server, and the LIBERO text
+interface (vlmrl/envs/libero.py)."""
+import socket
+import threading
+
+import numpy as np
+
+from vlmrl.envs.libero import LiberoTextInterface, TaskStarts, parse_tasks
+from vlmrl.envs.remote import RemoteVecEnv, RemoteWAM, obs_to_dict, pack, serve, unpack
+from vlmrl.envs.world_model import WorldModelVecEnv
+from vlmrl.types import Obs
+
+
+def test_pack_roundtrip():
+    msg = {"a": np.arange(6, dtype=np.float32).reshape(2, 3), "b": [1, "x", None, {"c": np.ones(2, bool)}],
+           "d": np.float32(1.5), "e": (np.int64(3),)}
+    out = unpack(pack(msg))
+    assert np.array_equal(out["a"], msg["a"]) and out["a"].dtype == np.float32
+    assert out["b"][:3] == [1, "x", None] and out["b"][3]["c"].dtype == bool
+    assert out["d"] == 1.5 and out["e"] == [3]
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Toy:
+    """A 1-D world: the state is a position, a move adds to it; frames show it as a brightness."""
+
+    def __init__(self):
+        self.pos = {}
+
+    def frame(self, x):
+        return np.full((4, 4, 3), int(np.clip(x * 10, 0, 255)), np.uint8)
+
+    def wam_init(self, msg):
+        ids = []
+        for s in msg["start_states"]:
+            i = len(self.pos)
+            self.pos[i] = float(s["x"])
+            ids.append(i)
+        return {"ids": ids, "frames": [self.frame(self.pos[i]) for i in ids]}
+
+    def wam_step(self, msg):
+        for i, a in zip(msg["ids"], msg["actions"]):
+            self.pos[i] += float(a[0])
+        ids = msg["ids"]
+        return {"ids": ids, "frames": [self.frame(self.pos[i]) for i in ids],
+                "extras": {"done": np.array([self.pos[i] >= 3 for i in ids]), "success": np.array([self.pos[i] >= 3 for i in ids])}}
+
+    def env_reset(self, msg):
+        self.pos = {k: float(s["x"]) for k, s in enumerate(msg["start_states"])}
+        return {"obs": [obs_to_dict(Obs(self.frame(x), np.array([x]), {"x": x})) for x in self.pos.values()]}
+
+    def env_step(self, msg):
+        res = []
+        for i, a in zip(msg["ids"], msg["actions"]):
+            self.pos[i] += float(a[0])
+            res.append({"obs": obs_to_dict(Obs(self.frame(self.pos[i]), np.array([self.pos[i]]), {})),
+                        "reward": float(self.pos[i] >= 3), "terminated": self.pos[i] >= 3, "info": {"success": self.pos[i] >= 3}})
+        return {"results": res}
+
+
+def test_remote_wam_and_vecenv():
+    toy, port = _Toy(), _free_port()
+    routes = {"/wam/init": toy.wam_init, "/wam/step": toy.wam_step, "/env/reset": toy.env_reset, "/env/step": toy.env_step}
+    threading.Thread(target=serve, args=(routes, port, "127.0.0.1"), daemon=True).start()
+    import time
+    time.sleep(0.3)
+    url = f"http://127.0.0.1:{port}"
+    env = WorldModelVecEnv(RemoteWAM(url), carry_keys=("goal",))
+    obs = env.reset([{"x": 0.0, "goal": "g"}, {"x": 2.0}])
+    assert obs[0].extras["goal"] == "g" and obs[1].image[0, 0, 0] == 20
+    res = env.step([0, 1], [np.array([1.0]), np.array([1.0])])
+    assert not res[0].terminated and res[1].terminated and res[1].info["success"] and res[1].obs.image[0, 0, 0] == 30
+    venv = RemoteVecEnv(url)
+    o = venv.reset([{"x": 1.0}])
+    assert o[0].state[0] == 1.0 and o[0].extras["x"] == 1.0
+    r = venv.step([0], [np.array([2.5])])[0]
+    assert r.terminated and r.reward == 1.0 and r.obs.state[0] == 3.5
+
+
+def test_libero_interface_and_tasks():
+    it = LiberoTextInterface()
+    a = it.parse_action('The bowl is left. {"dx": -3.5, "dy": 2, "dz": 0, "grip": "close"}')
+    assert np.allclose(a, [-3.5, 2.0, 0.0, -1.0])
+    assert np.allclose(it.parse_action(it.format_action([1.0, -2.0, 0.5, 1.0])), [1.0, -2.0, 0.5, 1.0])
+    assert it.parse_action("no move") is None
+    assert "Task: put the bowl on the plate." in it.system_prompt({"instruction": "put the bowl on the plate"})
+    msg = it.observation_message(Obs(np.zeros((8, 8, 3), np.uint8), np.array([1, 2, 3, 0.2]), {"moved": [1, 0, 0]}), 1, None, False)
+    assert "Gripper: closed" in msg[1]["text"] and "dx=+1.0" in msg[1]["text"]
+    assert parse_tasks(["libero_goal:0", "libero_10:2-4"]) == [("libero_goal", 0), ("libero_10", 2), ("libero_10", 3), ("libero_10", 4)]
+    st = TaskStarts([("libero_goal", 0)], {"libero_goal:0": "x"}, "demo", n=5).sample(3, np.random.default_rng(0))
+    assert all(s["suite"] == "libero_goal" and 0 <= s["demo"] < 5 and s["instruction"] == "x" for s in st)
