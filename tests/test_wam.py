@@ -270,3 +270,22 @@ def test_probe_judge_pairs_episodes_and_rules(ckpt, tmp_path):
     assert len(t.turns) == len(real[eps[0]]["frames"]) - 1 and t.turns[-1].result.obs.extras["object_offset"] is not None
     r = pj.rank(pj.state_rules()["success_head"], pairs, real)
     assert r["accuracy"] == 1.0 and r["tie_rate"] == 0.0
+
+
+def test_wam_control_inverse_dynamics_and_projection(ckpt, shards):
+    from vlmrl.wam.adapter import MetaWorldWAM
+    from vlmrl.wam.control import inverse_dynamics, project
+    _, paths = shards
+    data = D.load_episodes(paths)
+    wam = MetaWorldWAM(ckpt, device="cpu", sample_steps=2, policy_steps=2)
+    states = wam.init(data.start_states(data.ep_first[:3]))
+    hand = np.stack([s["state"][:3] for s in states])
+    moves, pred, straight = inverse_dynamics(wam, states, hand + np.array([3.0, 0.0, 0.0]), iters=3, steps=2)
+    assert moves.shape == (3, 4) and pred.shape == (3, 3) and np.isfinite(moves).all()
+    assert np.allclose(np.linalg.norm(straight[:, :3], axis=1), 3.0, atol=1e-4)      # R = I in the fixture
+    cmd = np.array([[2.0, 0.0, 0.0, 1.0]] * 3, np.float32)
+    assert np.allclose(project(wam, states, cmd, 0.0)[:, :3], cmd[:, :3])
+    for mode in ("sdedit", "invert"):
+        out = project(wam, states, cmd, 0.5, mode, steps=4)
+        assert out.shape == (3, 4) and set(np.unique(out[:, 3])) <= {-1.0, 1.0}
+        assert (np.linalg.norm(out[:, :3], axis=1) <= 10.0 + 1e-4).all()
