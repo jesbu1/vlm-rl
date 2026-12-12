@@ -1,0 +1,23 @@
+# @package _global_
+# RL on the code writer (X-as-Policies on Metaworld ML45): as xap_metaworld_ml10, on ML45's 45 training tasks and 5
+# held-out tasks (bin-picking, box-close, hand-insert, door-lock, door-unlock).
+defaults:
+  - pointmaze_q3vl4b_vllm
+  - override /task: xap_metaworld
+env_kwargs:
+  benchmark: ML45
+max_frames: 1
+groups_per_step: 16
+group_size: 8
+max_resample_rounds: 2
+max_new_tokens: 4096
+micro_batch_size: 1
+temperature: 1.0
+loss_agg: traj_mean
+steps: 300
+eval_every: 10
+eval_episodes: 100
+eval_sets:
+  train_tasks: {eval_split: train, episodes: 135}
+  heldout_tasks: {eval_split: test, episodes: 100}
+out_dir: runs/xap_metaworld_ml45

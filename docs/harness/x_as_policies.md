@@ -1,0 +1,98 @@
+# X-as-Policies on Metaworld: policy code, evolution, and RL on the code writer
+
+[X-as-Policies](https://github.com/google-research/x-as-policies) (package `x_harness`, Apache-2.0) has a VLM write
+compact **policy code** (`class Program` with `set_task` / `get_action` / `update_step`) that drives a robot in closed
+loop through motion primitives, perception tools and, optionally, a base policy; its "pre-test evolution" improves the
+code on training seeds, then freezes it. It ships no Metaworld adapter. This page covers ours, the baselines it gives,
+and RL (GRPO) on the code writer with our trainer.
+
+## The integration
+
+| File | What |
+|---|---|
+| `vlmrl/harness/xap_metaworld.py` | Metaworld as an `x_harness` benchmark (`"metaworld"`): the facts text, the action contract, `MetaWorldEpisode`, `MetaWorldBenchmark`, the optional base policy (`WAMPolicy`), `run_program` (one episode of one program) and `local_vlm` (the harness's client for our vLLM servers) |
+| `vlmrl/harness/runner.py` | `WorkerPool`: episodes in fresh worker interpreters, each under a hard timeout; a dead or killed worker is replaced |
+| `vlmrl/envs/xap.py` | `env=xap_metaworld`: program writing as a one-turn env bundle for the trainer |
+| `scripts/xap_evolve.py` | the harness's own `EvolutionLoop` per training task, zero-shot programs for held-out tasks, and the evaluation of both on the trainer's eval episodes |
+| `configs/task/xap_metaworld.yaml`, `configs/experiment/xap_metaworld_ml{10,45}.yaml`, `configs/sweeps/xap_metaworld.yaml` | presets |
+
+`x_harness` is installed from a pinned commit (`pip install -e .[xap]`; numpy is its only dependency); nothing of it is
+copied here. Its tests skip without it (`tests/test_xap.py`, with a point-mass stand-in for Metaworld; the real
+Metaworld test runs in the image).
+
+### What a program sees and does
+
+Positions are centimetres in the camera-aligned frame of our turn-by-turn interface (`action_frame=camera`: +x right
+in the corner camera's image, +y away from the camera along the table, +z up). Every observation:
+
+```python
+obs = {"tcp": {"xyz": [x, y, z], "gripper_opening": 0.3..1, "gripper_command": 1.0 | -1.0},
+       "scene_graph": {"objects": [{"id": 0, "label": "object", "xyz": [x, y, z]}, ...], "relations": []},
+       "goal": {"xyz": [x, y, z]},           # the first observation only (what set_task receives)
+       "controls": ["move", "gripper", "done"], "remaining_steps": n, "env_step": t}
+```
+
+The object is Metaworld's own observation (the task's first object; a second one for the three tasks that have it),
+the goal is the one fact the ML benchmarks hide and our best turn-by-turn recipe states at the start (`goal_text`). No
+images are rendered and `vision` has no tools: the facts say so.
+
+| Control | Effect |
+|---|---|
+| `{"control": "move", "xyz": [x, y, z], "gripper"?: g}` | our waypoint controller (`MetaWorldVecEnv`, gain 0.5) moves the hand straight to xyz: `reached` within 0.5 cm, `blocked` when it stops moving, `step_cap` after 150 env steps |
+| `{"control": "gripper", "value": g}` | g > 0 opens, g < 0 closes (about 12 env steps) |
+| `{"control": "policy", "instruction": s, "steps": n}` | only with a base policy bound (`env_kwargs.base_policy={kind: wam, checkpoint: ...}`): the Metaworld WAM's policy makes n moves of up to 10 cm (40 env steps each) |
+| `{"control": "done"}` | ends the episode (a failure unless it already succeeded) |
+
+An episode ends on Metaworld's success check (after every env step), at its 500-step limit, or on `done`. The prompt
+is `x_harness.harness.context.build_context` (the program contract, allowed imports, our facts, vision, the task and
+its one-line instruction) plus the harness's first-draft request; `scripts/xap_evolve.py` and the trainer send the same
+text.
+
+### How programs run
+
+`run_program` builds an `x_harness.ProgramHost` (the harness's static audit: allowed imports only, no file / process /
+network names, no dunder access; guarded builtins; per-call deadlines of 5 s for loading and `set_task`, 2 s for
+`get_action` / `update_step`, 30 s of the program's own time per episode) and runs `x_harness.run_episode`. Every
+episode runs in a `WorkerPool` subprocess (a fresh interpreter, one episode at a time on its main thread so the
+SIGALRM deadlines work, 8 GB address-space cap, a 120 s hard timeout after which the worker is killed). Without
+rendering an episode takes 0.05 to 0.5 s.
+
+| Outcome | Counts as |
+|---|---|
+| success / step limit / `done` | a valid episode |
+| no `python` block, or the audit refuses the source | an invalid reply (`parse_action` returns None) |
+| the program raises, overruns a deadline, or sends an action the contract refuses (`program_error`) | invalid (`info["invalid"]`; the rollout ends it as `"invalid"`) |
+| the worker is killed at the hard timeout | invalid |
+| the worker dies twice on the same episode, or a simulator error | retried once, then raised (never scored) |
+
+Invalid episodes keep no Metaworld measures, so under `pref_mw_obj` every invalid reply ranks below every valid one
+and ties with the others.
+
+## Running it
+
+**Zero-shot** (any model; vLLM only, no trainer copy), the same eval episodes as the trainer:
+
+```bash
+ENABLE_LORA=0 scripts/launch_vllm.sh Qwen/Qwen3.5-9B 8011 0 &
+python scripts/probe_zero_shot.py --model Qwen/Qwen3.5-9B --vllm_url http://localhost:8011 --env xap_metaworld \
+    --env_kwargs '{"benchmark": "ML10"}' --sets train_tasks=train:100,heldout_tasks=test:100 \
+    --max_new_tokens 4096 --temperature 0 --on_invalid terminate --out runs/xap_zeroshot/q35-9b-ml10
+```
+
+**Pre-test evolution** (training tasks; held-out tasks zero-shot):
+
+```bash
+python scripts/xap_evolve.py --model Qwen/Qwen3.5-9B --vllm_url http://localhost:8011 --benchmark ML10 --rounds 8 \
+    --out runs/xap_evolve/q35-9b-ml10 --sets train_tasks=train:100,heldout_tasks=test:100 [--skill_cards]
+```
+
+**RL on the code writer** (2 GPUs: trainer + vLLM):
+
+```bash
+python scripts/sweep.py configs/sweeps/xap_metaworld.yaml --lanes 1 --only 'xap_metaworld_ml10' \
+    --set policy=qwen35_9b_lora_mlp --group xap-rl-q35-9b-ml10
+```
+
+## Results
+
+Pending: zero-shot, evolution and RL numbers are added here as the runs finish.

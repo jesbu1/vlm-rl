@@ -1,0 +1,17 @@
+# @package _global_
+# Policy code on Metaworld (vlmrl/envs/xap.py; X-as-Policies' program contract and Metaworld benchmark in
+# vlmrl/harness/xap_metaworld.py): one turn. The prompt is the harness's request for a program (contract, facts,
+# controls, the task's instruction); the reply is the program, which the env runs as one closed-loop episode in worker
+# subprocesses. Episode results carry Metaworld's success / mw_obj_dist / mw_progress, so pref_mw_obj works unchanged.
+env: xap_metaworld
+env_kwargs:
+  benchmark: ML10
+  eval_split: test           # test = held-out tasks | train
+  train_seeds: 10            # training variations from 10 benchmark seeds (the recipe's)
+  form: freeform             # or one of x_harness's structured forms: coro | rules | bt | pddl | rekep
+  move_max_steps: 150        # env steps one move primitive may take
+  timeout_s: 120             # hard limit per episode (the worker is killed; the program is invalid)
+  episode_budget_s: 30       # the program's own seconds per episode (x_harness ProgramHost)
+  workers: 0                 # episode worker processes (0: cpu count - 4, at most 32)
+reward: pref_mw_obj
+on_invalid: terminate

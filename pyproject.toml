@@ -25,6 +25,8 @@ wandb = ["wandb"]
 smolvlm = ["num2words"]
 docs = ["mkdocs-material>=9.5"]
 dev = ["pytest"]
+# X-as-Policies (google-research/x-as-policies: x_harness, numpy only), pinned to a commit: vlmrl/harness, env=xap_metaworld
+xap = ["x-harness @ https://github.com/google-research/x-as-policies/archive/c5c8fed6fc1898a64b4aca47c9af557090ad6866.tar.gz"]
 
 [build-system]
 requires = ["setuptools>=64"]

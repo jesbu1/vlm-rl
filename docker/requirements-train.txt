@@ -126,3 +126,5 @@ scipy
 einops==0.8.2
 fla-core==0.6.0
 flash-linear-attention==0.6.0
+# X-as-Policies (vlmrl/harness, env=xap_metaworld): pure Python + numpy, pinned to a commit
+x-harness @ https://github.com/google-research/x-as-policies/archive/c5c8fed6fc1898a64b4aca47c9af557090ad6866.tar.gz

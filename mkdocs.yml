@@ -101,6 +101,7 @@ nav:
       - "VLM-RL through a WAM": training/wam_rl.md
   - Code as policy:
       - "ASPIRE on Metaworld": harness/aspire.md
+      - "X-as-Policies: policy code and RL": harness/x_as_policies.md
   - Development:
       - development/index.md
       - Testing: development/testing.md

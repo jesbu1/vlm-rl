@@ -129,7 +129,9 @@ class TrainConfig:
 
 ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld": "vlmrl.envs.metaworld:make_metaworld",
                 "metaworld_wam": "vlmrl.envs.metaworld_wam:make_metaworld_wam", "libero": "vlmrl.envs.libero:make_libero",
-                "metaworld_code": "vlmrl.envs.metaworld_code:make_metaworld_code"}
+                "metaworld_code": "vlmrl.envs.metaworld_code:make_metaworld_code",
+                # Metaworld policy code (X-as-Policies): one turn, the reply is a program run in closed loop
+                "xap_metaworld": "vlmrl.envs.xap:make_xap_metaworld"}
 
 
 def make_env_bundle(name: str, kwargs: dict) -> EnvBundle:
@@ -565,6 +567,9 @@ class Trainer:
         lines.append("")
         for m in tr.messages:
             lines += [f"--- {m['role']}", " ".join(c.get("text", "<image>") for c in m["content"])]
+        rep = tr.turns[-1].result.info.get("report") if tr.turns and tr.turns[-1].result is not None else None
+        if rep:                                  # how the env ran the last reply (e.g. a program's episode)
+            lines += ["--- env", str(rep)]
         text = "\n".join(lines)
         with open(f"{d}/{tag}.txt", "w") as f:
             f.write(text)

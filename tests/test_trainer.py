@@ -158,7 +158,8 @@ def test_hydra_type_checking():
 
 
 @pytest.mark.parametrize("exp", ["pointmaze_q3vl4b_vllm", "pointmaze_q3vl4b_vllm_legacy", "pear_recipe",
-                                 "toy_wam_prefs", "smoke", "pointmaze_generalization"])
+                                 "toy_wam_prefs", "smoke", "pointmaze_generalization",
+                                 "xap_metaworld_ml10", "xap_metaworld_ml45"])
 def test_shipped_experiments_compose(exp):
     from vlmrl.config import compose
     c = compose([f"experiment={exp}"])

@@ -166,14 +166,18 @@ class TaskSampler:
                         self.pool.setdefault(name, []).append((s, i))
             self.env_names = sorted(self.pool)
 
-    def sample(self, n, rng):
+    def sample(self, n, rng, task: str | None = None):
+        """``n`` start states; ``task``: all of this task (one of ``env_names``) instead of a draw over the tasks."""
         out = []
         probs = None
         if self.weights:
             w = np.array([max(0.0, float(self.weights.get(k, 0.0))) for k in self.env_names])
             probs = w / w.sum() if w.sum() > 0 else None
+        assert task is None or task in self.env_names, f"{task!r} is not a task of this sampler: {self.env_names}"
         for _ in range(n):
-            if probs is None:
+            if task is not None:
+                name = task
+            elif probs is None:
                 name = self.env_names[int(rng.integers(len(self.env_names)))]
             else:
                 name = self.env_names[int(rng.choice(len(self.env_names), p=probs))]
@@ -214,8 +218,9 @@ class MetaWorldVecEnv:
         ``"camera"``: +x = right in the image, +y = away from the camera along the table, +z = up, from the camera's
         pose; a reasoning model can say "move right and back" without decoding diagonal axes.
 
-        ``render=False``: observations carry no image (``Obs.image`` is None) and no renderer is created, for consumers
-        that read only the state (the code-as-policy harness, ``vlmrl.harness.aspire_metaworld``)."""
+        ``render=False``: observations carry no image (``Obs.image`` is None) and nothing is rendered unless
+        ``frame_image`` is called, for consumers that read only the state (the code-as-policy harnesses,
+        ``vlmrl.harness.aspire_metaworld`` and ``vlmrl.harness.xap_metaworld``)."""
         assert crop in ("resize", "center"), crop
         assert action_frame in ("world", "camera"), action_frame
         self.action_frame = action_frame
@@ -292,14 +297,16 @@ class MetaWorldVecEnv:
         r.update_scene(env.data, camera=self.camera)
         return r.render()
 
+    def frame_image(self, k: int) -> np.ndarray:
+        """Simulator k's camera frame as the policy sees it: rendered, upright, cropped to ``image_size``."""
+        img = self._render(k)
+        if self._envs[k].camera_name == "corner":   # Metaworld's corner camera is rolled 180 degrees (its "up" axis
+            img = img[::-1, ::-1]                   # points down): rotate, not flip rows only, which would mirror it
+        return np.ascontiguousarray(self._crop(img))
+
     def _view(self, k: int, extras: dict | None = None) -> Obs:
         env, o = self._envs[k], self._obs[k]
-        img = None
-        if self.render:
-            img = self._render(k)
-            if env.camera_name == "corner":      # Metaworld's corner camera is rolled 180 degrees (its "up" axis points
-                img = img[::-1, ::-1]            # down): rotate, not flip rows only, which would mirror the scene
-            img = np.ascontiguousarray(self._crop(img))
+        img = self.frame_image(k) if self.render else None
         state = np.r_[o[:3] * 100.0, o[3]]       # hand xyz in cm, gripper opening in [0, 1]
         # the task's goal relative to the hand, in cm, in the dx/dy/dz frame of the moves (shown only by
         # prompt_style=compact_rel_goal, once, at the start: the same information the goal marker draws in the image)
@@ -407,6 +414,25 @@ class MetaWorldVecEnv:
     def to_frame(self, k: int, v) -> np.ndarray:
         """A world vector (3,) in the action frame."""
         return self.frame(k).T @ np.asarray(v, dtype=float)
+
+    def positions(self, k: int) -> dict:
+        """Absolute positions (cm, in the action frame, origin at the world origin) from simulator k's own observation:
+        ``hand``, ``object`` (the task's first object), ``object2`` (the second object, None when the task has none:
+        Metaworld zero-pads it) and ``goal`` (the task's target, None when the env has none)."""
+        o, env = self._obs[k], self._envs[k]
+        goal = getattr(env, "_target_pos", None)
+        pos = lambda v: [float(x) for x in self.to_frame(k, np.asarray(v, dtype=float)[:3] * 100.0)]
+        return {"hand": pos(o[:3]), "object": pos(o[4:7]),
+                "object2": pos(o[11:14]) if np.any(np.abs(o[11:14]) > 1e-9) else None,
+                "goal": pos(goal) if goal is not None else None}
+
+    def path_length(self, k: int) -> int:
+        """Simulator steps taken in simulator k's episode."""
+        return int(self._envs[k].curr_path_length)
+
+    def max_path(self, k: int) -> int:
+        """The benchmark's step limit of simulator k's episode (500 for every Metaworld v3 task)."""
+        return int(self._envs[k].max_path_length)
 
     def close(self):
         for e in self._envs + [e for pool in self._pool.values() for e in pool]:

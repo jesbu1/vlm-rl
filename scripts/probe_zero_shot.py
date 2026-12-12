@@ -77,6 +77,8 @@ def write_transcripts(trajs, path: str, per_task: int = 2) -> None:
                 info = t.result.info if t.result is not None else {}
                 if info.get("termination"):
                     f.write(f"--- termination={info['termination']} error={info.get('error')}\n")
+                if info.get("report"):            # e.g. how an X-as-Policies program's episode went
+                    f.write(f"--- env\n{info['report']}\n")
 
 
 def main() -> None:

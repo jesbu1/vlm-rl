@@ -1,0 +1,21 @@
+# RL on the code writer, X-as-Policies on Metaworld (configs/experiment/xap_metaworld_ml{10,45}.yaml; docs:
+# docs/harness/x_as_policies.md). One run per benchmark: 2-GPU lanes for 4B / 9B (trainer + vLLM); 27B models need
+# 4-GPU lanes (--set policy=pear_27b_lora_mlp or a 27B preset, --gpus 4 --gpus_per_lane 4). Episodes run on the CPUs
+# (worker subprocesses), so give the machine vCPUs: --vcpus 24 runs 20 episode workers.
+#   --only 'xap_metaworld_ml10' --set policy=qwen35_9b_lora_mlp
+group: xap-metaworld
+project: vlm-rl-metaworld
+vllm_port: 8011
+overrides:
+  - policy=qwen35_9b_lora_mlp
+  - lr=1e-5
+  - save_every=30
+  - resume_every=5
+  - "wandb_tags='metaworld,xap,rl'"
+grid:
+  experiment: [xap_metaworld_ml10, xap_metaworld_ml45]
+vllm_args:
+  Qwen/Qwen3.5-4B: [--mm-processor-cache-gb, "0"]
+  Qwen/Qwen3.5-9B: [--mm-processor-cache-gb, "0"]
+  Qwen/Qwen3.5-27B: [--mm-processor-cache-gb, "0", --tensor-parallel-size, "2"]
+  mit-han-lab/Qwen3.8-27B-PEAR: [--mm-processor-cache-gb, "0", --tensor-parallel-size, "2"]

@@ -1,0 +1,25 @@
+# @package _global_
+# RL on the code writer (X-as-Policies on Metaworld ML10): each rollout is one program, run as one episode from the
+# group's start state; groups of 8 programs per start state, pref_mw_obj (valid, success, object >= 1 cm closer, dense
+# reward). Evaluated greedy (in effect one program per task: the prompt is per task) on the 10 training tasks'
+# variations and the 5 held-out tasks: the same start states as metaworld_ml10's eval sets.
+defaults:
+  - pointmaze_q3vl4b_vllm
+  - override /task: xap_metaworld
+env_kwargs:
+  benchmark: ML10
+max_frames: 1                # one turn: the exact sampled token ids are trained
+groups_per_step: 16
+group_size: 8
+max_resample_rounds: 2
+max_new_tokens: 4096
+micro_batch_size: 1
+temperature: 1.0
+loss_agg: traj_mean
+steps: 300
+eval_every: 10
+eval_episodes: 100
+eval_sets:
+  train_tasks: {eval_split: train, episodes: 100}
+  heldout_tasks: {eval_split: test, episodes: 100}
+out_dir: runs/xap_metaworld_ml10
