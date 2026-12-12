@@ -237,3 +237,20 @@ def test_code_env_in_the_trainer_registry():
     s = b.eval_sampler.sample(3, np.random.default_rng(0))
     assert b.max_turns == 1 and len(s) == 3 and all(x["split"] == "train" for x in s)
     assert isinstance(FakeSampler().sample(1, np.random.default_rng(0))[0]["instruction"], str)
+
+
+def test_campaign_programs_follow_the_rules():
+    """The frontier agent's selected programs (examples/aspire_metaworld) and the skill library pass the validator,
+    and every library function has a docstring (the prompt shows them)."""
+    import ast
+    import glob
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples", "aspire_metaworld")
+    files = sorted(glob.glob(os.path.join(root, "*", "*.py")))
+    assert len(files) >= 25
+    for f in files:
+        H.validate(open(f).read(), f)
+    lib = H.load_library("metaworld")
+    fns = [n for n in ast.parse(lib).body if isinstance(n, ast.FunctionDef)]
+    assert len(fns) >= 6 and all(ast.get_docstring(n) for n in fns)
+    doc = H.library_doc(lib)
+    assert all(f"{n.name}(" in doc for n in fns)
