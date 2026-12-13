@@ -61,7 +61,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     rng = np.random.default_rng(a.seed)
     tasks = parse_tasks(a.tasks)
-    env = RemoteVecEnv(a.url)
+    env = RemoteVecEnv(a.url, group="collect")             # alongside a trainer's sessions on the same server
     expert = lambda ids: env.client.call("/env/expert", {"ids": list(ids), "session": env.session})["actions"]
     n = len([f for f in os.listdir(a.out) if f.endswith(".npz")])
     while n < a.episodes:

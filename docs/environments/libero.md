@@ -198,6 +198,31 @@ on them would only reward agreeing with Flex-π's own plan. The closest workable
 2. **Online VLM-RL in the real simulator**, with Flex-π as the steered controller: `env=libero` below runs today
    (training and evaluation through `vlmrl.flexpi.server`), but it is online, not offline.
 
+## Online VLM-RL in the simulator, Flex-π as the controller
+
+`configs/experiment/libero_flexpi.yaml`: Qwen3.5-4B (LoRA on the MLPs) acts through `env=libero`; every move is
+executed by Flex-π's `trust` steering in the real simulator (`vlmrl.flexpi.server`).
+
+| | |
+|---|---|
+| tasks | training: libero_spatial 0–6 and libero_object 0–6 (starts: their demonstrations' initial scenes); held out (zero-shot): libero_spatial 7–9, libero_object 7–9; LIBERO-PRO perturbations of the training tasks: positions swapped (libero_spatial_swap / libero_object_swap 0–6), object appearance (libero_spatial_object 0–6), paraphrased instructions (libero_spatial_lan 0–6) |
+| observation | the agentview image (current turn only; the text of earlier turns stays), the gripper's state, the last move, and where the task's goal objects are relative to the hand (LIBERO's object-state observation for the objects of the BDDL goal, in the move frame) |
+| action | `{"dx", "dy", "dz", "grip"}` in cm (at most 15), executed by `trust` steering |
+| behaviour cloning | 60 steps × 64 episodes of the demonstrations' waypoints through the text protocol, executed with the straight-line controller (no Flex-π calls; success-only episodes kept), lr 5e-5 |
+| RL | GRPO from the clone, 6 groups × 8 episodes per step, lr 2e-6, `loss_agg=traj_mean`, temperature 1.0, at most 24 turns |
+| reward | `success + 0.25 * goal_progress`: success, plus a quarter of how much of the goal objects' initial distance to their targets was closed (mean over the BDDL goal's pick-and-place predicates; generic) |
+| evaluation | greedy, every 10 steps, 2 benchmark start states per task over all 48 tasks above (one eval set: `scripts/libero_eval_summary.py` splits it by category and applies the plateau rule) |
+
+The server runs 24 simulator processes (MuJoCo's physics, ~23 ms per control step, is the CPU cost; rendering a
+frame costs ~2 ms) and Flex-π in its own process. A slot is a saved simulator state, swapped into one of a worker's at
+most two LIBERO envs before each advance, so any number of episodes fits in a fixed number of envs (each costs ~0.5
+GB of GPU memory for its renderer; the workers render on both GPUs). Workers send Flex-π's chunk requests as they
+arise; the main loop batches them (up to 16, waiting up to 0.3 s for a fuller batch: one chunk costs 0.35 s alone and
+0.13 s in a batch of 16) while the other workers keep stepping. A reset ends every other session, so the trainer
+gets one eval set (the default; a balanced sampler covers all its tasks).
+
+PHASE_A_RESULTS
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
@@ -210,11 +235,13 @@ arrays (frames travel as binary; nothing is pickled).
 | `/env/reset` | `start_states`: `{"suite", "task_id", "init": i}` (benchmark start) or `{..., "demo": k}` (hdf5 demonstration k) | `obs` |
 | `/env/step` | `ids`, `actions` [n, 4]: (dx, dy, dz) cm in the image frame, grip | `results` (obs, reward = success, terminated, info) |
 | `/env/expert` | `ids` | the move toward each slot's next demonstration waypoint (for `bc_steps`) |
+| `/env/trace` | `ids` | the recorded steps of slots reset with `"record": true` (actions every step; frames, depth and state every 4th) |
 | `/tasks` | `tasks` [(suite, id)] | instructions |
 | `/wam/init`, `/wam/step`, `/wam/predict_action` | (RemoteWAM's protocol) | not served by the Flex-π server: no action-conditioned imagination (above) |
 
-Moves of all slots in a step are batched: each slot's move is a generator of chunk requests
-(`Mover.move_gen`), and `drive` answers every pending request with one Flex-π call.
+Every request carries a `session` and a `group`; a start state may also set `"controller"` (e.g. `straight`, for
+cheap expert episodes). With `--reserve collect:6`, the last 6 workers serve only the `collect` group and requests are
+served concurrently (Flex-π's forwards take turns), so a data collection can share the server with a trainer.
 
 `env=libero` (`vlmrl/envs/libero.py`) is the trainer side: the VLM sees the agentview camera (upright, 256x256) and
 replies `{"dx", "dy", "dz", "grip"}` in centimetres (+dx right in the image, +dy away from the camera, +dz up; at

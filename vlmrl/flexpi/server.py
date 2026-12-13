@@ -15,8 +15,9 @@ number of slots fits in a fixed number of envs (each costs ~0.5 GB of GPU memory
 Flex-π's chunk requests here as they arise; the main loop answers them in batches of ``--max-batch`` while the
 workers keep stepping the slots already answered.
 
-Clients name a ``session`` (``RemoteVecEnv`` uses one per instance); a reset ends the other sessions (one rollout at
-a time), so give the trainer a single eval set (``vlmrl.envs.libero``'s balanced eval sampler covers many tasks). ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning).
+Clients name a ``session`` (``RemoteVecEnv`` uses one per instance) and a ``group``; a reset ends the other sessions
+of its group (one rollout at a time per client), so give the trainer a single eval set (``vlmrl.envs.libero``'s
+balanced eval sampler covers many tasks); another group (a data collection) can share the server. ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning).
 Start states: ``{"suite", "task_id", "init": i}`` (the benchmark's i-th start state, optionally ``"expert_demo": k``,
 the k-th demonstration retargeted to it) or ``{"suite", "task_id", "demo": k}`` (the k-th hdf5 demonstration's initial
 scene; its waypoints are the expert); ``"controller"`` overrides ``--method`` for that slot (e.g. ``straight`` for
@@ -317,10 +318,19 @@ def _worker_main(conn, cfg):
 # ----------------------------------------------------------------------------- the server
 class LiberoServer:
     def __init__(self, fp, cfg: dict, workers: int = 16, max_batch: int = 16, gather: float = 0.3,
-                 render_gpus: list | None = None):
-        """``render_gpus``: the GPU each worker renders on (cycled; default: this process's)."""
+                 render_gpus: list | None = None, reserve: dict | None = None):
+        """``render_gpus``: the GPU each worker renders on (cycled; default: this process's). ``reserve``: workers
+        set aside for a group, ``{group: n}`` (the last n workers serve only that group, the rest every other group),
+        so two clients' requests (served concurrently) never share a worker; Flex-π's forwards take turns."""
         import multiprocessing as mp
+        import threading
         self.fp, self.cfg, self.max_batch, self.gather = fp, cfg, max_batch, gather
+        self.gpu, self.state_lock = threading.Lock(), threading.RLock()
+        self.pools: dict[str, list[int]] = {}
+        free = list(range(workers))
+        for g, n in (reserve or {}).items():
+            self.pools[g], free = free[len(free) - n:], free[:len(free) - n]
+        self.default_pool = free
         ctx = mp.get_context("spawn")
         self.conns, self.procs = [], []
         for i in range(workers):
@@ -333,6 +343,7 @@ class LiberoServer:
         for c in self.conns:
             assert c.recv()[0] == "ready"
         self.sessions: dict[str, list[int]] = {}
+        self.groups: dict[str, str] = {}                 # session -> group
         self.owner: dict[int, int] = {}                  # slot id -> worker
         self.keys: dict[int, tuple] = {}                 # slot id -> (suite, task)
         self.next_sid = 0
@@ -350,42 +361,53 @@ class LiberoServer:
             self.conns[w].send((cmd, payload))
         return {w: self._reply(w) for w in by_worker}
 
-    def _assign(self, key, live: collections.Counter, tasks: dict) -> int:
-        """The worker for a new slot: the least loaded among those already serving its task or with room for one
-        more task's env (``envs_per_worker``), so no worker swaps envs in and out."""
+    def _assign(self, key, live: collections.Counter, tasks: dict, pool: list) -> int:
+        """The worker (of ``pool``) for a new slot: the least loaded among those already serving its task or with
+        room for one more task's env (``envs_per_worker``), so no worker swaps envs in and out."""
         cap = self.cfg["envs_per_worker"]
-        avg = (sum(live.values()) + 1) / len(self.conns)
-        serving = [w for w in range(len(self.conns)) if key in tasks[w] and live[w] < avg + 2]
-        room = [w for w in range(len(self.conns)) if len(tasks[w]) < cap]
-        cand = serving + [w for w in room if live[w] < avg + 1] or room or list(range(len(self.conns)))
+        avg = (sum(live[w] for w in pool) + 1) / len(pool)
+        serving = [w for w in pool if key in tasks[w] and live[w] < avg + 2]
+        room = [w for w in pool if len(tasks[w]) < cap]
+        cand = serving + [w for w in room if live[w] < avg + 1] or room or list(pool)
         w = min(cand, key=lambda w: (live[w], key not in tasks[w]))
         live[w] += 1
         tasks[w].add(key)
         return w
 
     def _sids(self, msg):
-        ss = self.sessions[msg.get("session", "default")]
-        return [ss[int(i)] for i in msg["ids"]]
+        with self.state_lock:
+            ss = self.sessions[msg.get("session", "default")]
+            return [ss[int(i)] for i in msg["ids"]]
 
     # -- routes
     def env_reset(self, msg):
-        """New slots for a session. A reset also ends every other session (one rollout at a time: the trainer's
-        training rollouts and its evaluation alternate), so its envs are free for these."""
+        """New slots for a session. A reset also ends the other sessions of its ``group`` (one rollout at a time per
+        client: the trainer's training rollouts and its evaluation alternate), so their envs are free for these;
+        other groups (e.g. a data collection) keep theirs."""
+        with self.state_lock:
+            return self._reset(msg)
+
+    def _reset(self, msg):
         t0 = time.time()
-        session = msg.get("session", "default")
+        session, group = msg.get("session", "default"), msg.get("group", "default")
         drops = collections.defaultdict(list)
-        for ss in self.sessions.values():
-            for s in ss:
+        for sess in [x for x, g in self.groups.items() if g == group]:
+            for s in self.sessions.pop(sess, []):
                 drops[self.owner.pop(s)].append(s)
                 self.keys.pop(s)
-        self.sessions.clear()
+            self.groups.pop(sess)
         self._scatter("drop", drops)
+        self.groups[session] = group
         live, tasks = collections.Counter(), collections.defaultdict(set)
+        for ss in self.sessions.values():                 # other groups' slots still hold their workers
+            for s in ss:
+                live[self.owner[s]] += 1
+                tasks[self.owner[s]].add(self.keys[s])
         sids, items = [], collections.defaultdict(list)
         for st in msg["start_states"]:
             sid, key = self.next_sid, (st["suite"], int(st["task_id"]))
             self.next_sid += 1
-            w = self._assign(key, live, tasks)
+            w = self._assign(key, live, tasks, self.pools.get(group, self.default_pool))
             self.owner[sid], self.keys[sid] = w, key
             self.sessions.setdefault(session, []).append(sid)
             sids.append(sid)
@@ -440,7 +462,8 @@ class LiberoServer:
                     disp=np.stack([x[2] for x in r]), n=np.array([x[3] for x in r]), grip=np.array([x[4] for x in r]),
                     method=method, seg=self.cfg["replan"], radius=self.cfg["radius"])
                 tc = time.time()
-                chunks = self.fp.chunks([x[0] for x in r], [x[1] for x in r], steer, max_batch=self.max_batch)
+                with self.gpu:
+                    chunks = self.fp.chunks([x[0] for x in r], [x[1] for x in r], steer, max_batch=self.max_batch)
                 self.timing["chunk_sec"] += time.time() - tc
                 self.timing["chunks"] += len(batch)
                 back = collections.defaultdict(list)
@@ -509,6 +532,7 @@ def main():
     p.add_argument("--max-batch", type=int, default=16)
     p.add_argument("--gather", type=float, default=0.3, help="seconds to wait for a fuller chunk batch")
     p.add_argument("--render-gpus", default=None, help="comma-separated GPUs for the workers' renderers (cycled)")
+    p.add_argument("--reserve", default=None, help="workers set aside for a client group, e.g. collect:8")
     p.add_argument("--port", type=int, default=8765)
     a = p.parse_args()
     from vlmrl.envs.remote import serve
@@ -519,9 +543,10 @@ def main():
            "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan,
            "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker}
     gpus = [int(g) for g in a.render_gpus.split(",")] if a.render_gpus else None
-    srv = LiberoServer(fp, cfg, a.workers, a.max_batch, a.gather, gpus)
+    reserve = {g: int(n) for g, n in (x.split(":") for x in a.reserve.split(","))} if a.reserve else None
+    srv = LiberoServer(fp, cfg, a.workers, a.max_batch, a.gather, gpus, reserve)
     serve({"/env/reset": srv.env_reset, "/env/step": srv.env_step, "/env/expert": srv.env_expert,
-           "/env/trace": srv.env_trace, "/tasks": srv.tasks, "/info": srv.info}, a.port)
+           "/env/trace": srv.env_trace, "/tasks": srv.tasks, "/info": srv.info}, a.port, threaded=bool(reserve))
 
 
 if __name__ == "__main__":

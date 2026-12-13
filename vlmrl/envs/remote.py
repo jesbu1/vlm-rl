@@ -116,15 +116,16 @@ class RemoteWAM:
 
 class RemoteVecEnv:
     """A ``VecEnv`` on a server: ``reset(start_states)`` creates the slots there, ``step(ids, actions)`` advances them.
-    Each instance is its own ``session`` on the server, so several envs (e.g. pooled eval sets) can share one."""
+    Each instance is its own ``session`` on the server; sessions of other ``group``s (other clients) coexist."""
 
-    def __init__(self, url: str, timeout: float = 3600.0):
+    def __init__(self, url: str, timeout: float = 3600.0, group: str = "default"):
         import uuid
         self.client = Client(url, timeout)
-        self.session = uuid.uuid4().hex
+        self.session, self.group = uuid.uuid4().hex, group
 
     def reset(self, start_states: Sequence[dict]) -> list[Obs]:
-        r = self.client.call("/env/reset", {"start_states": list(start_states), "session": self.session})
+        r = self.client.call("/env/reset", {"start_states": list(start_states), "session": self.session,
+                                            "group": self.group})
         return [obs_from_dict(o) for o in r["obs"]]
 
     def step(self, ids: Sequence[int], actions: Sequence[np.ndarray]) -> list[StepResult]:
@@ -138,9 +139,10 @@ class RemoteVecEnv:
 
 
 # ----------------------------------------------------------------------------- server
-def serve(handlers: dict[str, Callable[[Any], Any]], port: int, host: str = "0.0.0.0"):
-    """Serve ``handlers`` until interrupted (one request at a time)."""
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+def serve(handlers: dict[str, Callable[[Any], Any]], port: int, host: str = "0.0.0.0", threaded: bool = False):
+    """Serve ``handlers`` until interrupted: one request at a time, or (``threaded``) each in its own thread (the
+    handlers must then be safe to run concurrently)."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
     class H(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -166,4 +168,4 @@ def serve(handlers: dict[str, Callable[[Any], Any]], port: int, host: str = "0.0
             pass
 
     print(f"[remote] serving {sorted(handlers)} on {host}:{port}", flush=True)
-    HTTPServer((host, port), H).serve_forever()
+    (ThreadingHTTPServer if threaded else HTTPServer)((host, port), H).serve_forever()

@@ -195,3 +195,11 @@ def test_action_conditioning_mask():
     rows = mask[:, a0:].any(1)
     assert rows[tpf:Sv].all() and rows[Sv + dtpf:Sv + Sd].all() and rows[Sv + Sd + ptpf:a0].all()
     assert not rows[:tpf].any() and not rows[Sv:Sv + dtpf].any() and not rows[a0:].any()   # first frames, actions
+
+
+def test_server_helpers():
+    from vlmrl.flexpi.server import VLM_TO_WORLD, budget, readable
+    assert readable("akita_black_bowl_1") == "akita black bowl" and readable("basket_1_contain_region") == "basket"
+    assert readable("plate_1") == "plate" and budget("libero_10_swap") == 700 and budget("libero_spatial_lan") == 400
+    assert np.allclose(VLM_TO_WORLD @ [1, 0, 0], [0, 1, 0])          # +dx (right in the image) is world +y
+    assert np.allclose(VLM_TO_WORLD @ [0, 1, 0], [-1, 0, 0])         # +dy (away from the camera) is world -x
