@@ -112,4 +112,30 @@ most tasks.
 | `push_through`: close the gripper, go 1.5x the object-to-goal offset behind the object, push 1.5x past it | 0.45 | 0.34 (door-close 1.0, lever-pull 0.61) | | |
 | `reach_goal`: move the hand to the goal | 0.18 | 0.31 (door-close 1.0, lever-pull 0.28) | 0.26 | 0.03 |
 
+### Zero-shot code writers
+
+Qwen3.5 served by vLLM, no thinking unless noted, 4096 new tokens (`scripts/probe_zero_shot.py --env xap_metaworld`).
+Greedy decoding writes, in effect, one program per task (the prompt is per task); T = 1 samples a program per episode
+(what RL starts from). Invalid = no program the audit accepts (mostly replies cut off at 4096 tokens), or a program
+that raised, overran a deadline or sent an action the contract refuses.
+
+| Code writer | ML10 training | ML10 held-out | invalid | ML45 training | ML45 held-out |
+|---|---|---|---|---|---|
+| Qwen3.5-4B, greedy | 0.09 | 0.20 (door-close 0.74, lever-pull 0.17) | 0.60 / 0.44 | 0.13 | 0.03 |
+| Qwen3.5-4B, T = 1 | 0.08 | 0.04 | 0.81 / 0.86 | | |
+| Qwen3.5-4B, thinking (T = 0.6, 16k tokens) | 0.06 | 0.04 | 0.62 / 0.64 | | |
+| Qwen3.5-9B, greedy | 0.14 (reach 0.8, drawer-close 0.5) | 0.13 (door-close 0.52) | 0.50 / 0.60 | 0.12 | 0.01 |
+| Qwen3.5-9B, T = 1 | 0.05 | 0.05 | 0.80 / 0.79 | | |
+| Qwen3.5-9B, thinking (T = 0.6, 16k tokens) | 0.14 | 0.09 | 0.47 / 0.52 | | |
+| **Qwen3.5-27B, greedy** | **0.52** | **0.50** | 0.03 / 0.16 | ML45_27B_TRAIN | ML45_27B_HO |
+| Qwen3.5-27B, T = 1 | 0.41 | 0.41 | 0.27 / 0.24 | | |
+
+Qwen3.5-27B greedy, per task. Training: reach 1.0, door-open 0.93, drawer-close 0.88, button-press-topdown 0.77,
+pick-place 0.57, window-open 0.57, peg-insert-side 0.18, push 0.10, sweep 0.10, basketball 0. Held-out: shelf-place
+0.80, drawer-open 0.77, door-close 0.65, lever-pull 0.06, sweep-into 0.06. Its held-out 0.50 is above the best
+turn-by-turn policy (0.38) and PEAR's 27B checkpoint (0.37 untrained, 0.49 after RL at xhigh effort), but below the
+10-line `grab_and_carry` program (0.61). The small models' programs mostly fail on their own: `get_action` reading an
+`obs` it never stored, indexing a list with a string, or rationales that run to the token limit. Thinking does not help
+at this scale.
+
 RESULTS_PENDING
