@@ -10,6 +10,7 @@ target: the reference for what the model would do anyway).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -18,6 +19,33 @@ from vlmrl.flexpi.steer import GAIN, SPEED, Steer, steps_for
 
 SUITE_STEPS = {"libero_spatial": 400, "libero_object": 400, "libero_goal": 400, "libero_10": 700, "libero_90": 700}
 NOOP = np.array([0, 0, 0, 0, 0, 0, -1.0])
+
+
+# LIBERO-PLUS's perturbation, appended to its task names (and so to the instructions LIBERO derives from them)
+_PLUS_SUFFIX = re.compile(r" ((table|tb|light|add) \d+|level\d+ sample\d+|(language \d+ )?view( -?\d+){5} initstate -?\d+"
+                          r"( noise \d+)?)$")
+
+
+def instruction(suite: str, file_language: str, bddl_language: str) -> str:
+    """The instruction a policy gets: the one LIBERO derives from the task's file name (what its evaluations use), less
+    a LIBERO-PLUS perturbation suffix; for LIBERO-PRO's paraphrase suites (``*_lan``), the BDDL's, which holds the
+    paraphrase (their file names keep the original). LIBERO-PLUS's language tasks already name the BDDL's."""
+    if suite.endswith("_lan"):
+        return bddl_language
+    return _PLUS_SUFFIX.sub("", file_language)
+
+
+def task_instruction(suite: str, task_id: int) -> str:
+    """``instruction`` of a task without building its environment."""
+    import pathlib
+    from libero.libero import benchmark, get_libero_path
+    task = benchmark.get_benchmark_dict()[suite]().get_task(int(task_id))
+    bddl = task.language
+    if suite.endswith("_lan"):
+        from libero.libero.envs import bddl_utils
+        f = pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
+        bddl = bddl_utils.get_problem_info(str(f))["language_instruction"]
+    return instruction(suite, task.language, bddl)
 
 
 def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256, hard_reset: bool = True):
@@ -39,6 +67,7 @@ def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256, 
                                  camera_depths=True, hard_reset=False)
         env.seed(seed)
         text = task.language
+    text = instruction(suite, text, getattr(env, "language_instruction", text))
     return env, text, bench.get_task_init_states(task_id)
 
 

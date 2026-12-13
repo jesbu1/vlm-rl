@@ -203,3 +203,14 @@ def test_server_helpers():
     assert readable("plate_1") == "plate" and budget("libero_10_swap") == 700 and budget("libero_spatial_lan") == 400
     assert np.allclose(VLM_TO_WORLD @ [1, 0, 0], [0, 1, 0])          # +dx (right in the image) is world +y
     assert np.allclose(VLM_TO_WORLD @ [0, 1, 0], [-1, 0, 0])         # +dy (away from the camera) is world -x
+
+
+def test_instructions_of_perturbed_suites():
+    from vlmrl.flexpi.libero_sim import instruction
+    base = "pick up the black bowl from table center and place it on the plate"
+    for suffix in (" table 12", " tb 3", " light 7", " add 10", " level2 sample4", " view 0 0 100 0 0 initstate 3",
+                   " view -15 0 100 0 0 initstate 0 noise 22"):
+        assert instruction("libero_spatial", base + suffix, "x") == base
+    assert instruction("libero_spatial", base, "x") == base
+    assert instruction("libero_spatial_lan", base, "lift the bowl and set it on the plate") == \
+        "lift the bowl and set it on the plate"

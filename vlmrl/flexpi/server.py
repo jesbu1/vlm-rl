@@ -495,9 +495,8 @@ class LiberoServer:
 
     def tasks(self, msg):
         """Instructions of ``(suite, task_id)`` tasks, keyed ``"suite:task_id"``."""
-        from libero.libero import benchmark
-        d = benchmark.get_benchmark_dict()
-        return {"instructions": {f"{s}:{t}": d[s]().get_task(int(t)).language for s, t in msg["tasks"]}}
+        from vlmrl.flexpi.libero_sim import task_instruction
+        return {"instructions": {f"{s}:{t}": task_instruction(s, int(t)) for s, t in msg["tasks"]}}
 
     def info(self, msg):
         t = dict(self.timing)

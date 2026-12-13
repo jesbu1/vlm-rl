@@ -166,3 +166,21 @@ def test_reward_probe_pairs_and_accuracy():
                for s, f, t in pairs)
     r = m.accuracy({0: 1.0, 1: 0.0, 3: 0.5, 4: 0.5, 5: 0.9}, [(0, 1, "a"), (3, 4, "c"), (3, 5, "c")])
     assert r["accuracy"] == 0.5 and r["per_task"] == {"a": 1.0, "c": 0.25}
+
+
+def test_libero_plus_selection():
+    m = _script("libero_plus_tasks")
+    bases = {"libero_spatial": ["pick_a", "pick_a_and_b", "pick_c"]}
+    cls = {"libero_spatial": [{"id": i + 1, "name": n, "category": c, "difficulty_level": i % 3}
+                              for i, (n, c) in enumerate([("pick_a_table_1", "Background Textures"),
+                                                          ("pick_a_and_b_light_2", "Light Conditions"),
+                                                          ("pick_a_light_3", "Light Conditions"),
+                                                          ("pick_c_light_1", "Light Conditions"),
+                                                          ("pick_a_view_0_0_100_0_0_initstate_0_noise_3", "Sensor Noise")])]}
+    r = m.select(cls, bases, [("libero_spatial", 0), ("libero_spatial", 1)], per=5)
+    assert r["tasks"] == ["libero_spatial:0", "libero_spatial:1", "libero_spatial:2"]   # pick_c (task 2): not a base
+    assert r["categories"] == {"libero_spatial:0": "plus_background", "libero_spatial:1": "plus_light",
+                               "libero_spatial:2": "plus_light"}
+    s = _script("libero_eval_summary")
+    rows = [{"step": 0, "eval/task/libero_spatial:1/success": 1.0, "eval/task/libero_spatial:2/success": 0.0}]
+    assert s.summarize(rows, categories=r["categories"]) == [{"step": 0, "plus_light": 0.5}]

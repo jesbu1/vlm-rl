@@ -26,7 +26,9 @@ def category(task: str) -> str:
     return "train_tasks" if int(tid) in TRAIN.get(suite, ()) else "heldout_tasks"
 
 
-def summarize(rows: list[dict], prefix: str = "eval") -> list[dict]:
+def summarize(rows: list[dict], prefix: str = "eval", categories: dict | None = None) -> list[dict]:
+    """Per eval row, the mean success per category (``categories``: task -> category, e.g. LIBERO-PLUS's from
+    ``scripts/libero_plus_tasks.py``; otherwise ``category``)."""
     out = []
     pat = re.compile(rf"^{prefix}/task/(.+)/success$")
     for r in rows:
@@ -35,7 +37,7 @@ def summarize(rows: list[dict], prefix: str = "eval") -> list[dict]:
             continue
         cats: dict[str, list[float]] = {}
         for t, v in tasks.items():
-            cats.setdefault(category(t), []).append(v)
+            cats.setdefault((categories or {}).get(t) or category(t), []).append(v)
         out.append({"step": r["step"], **{c: float(np.mean(v)) for c, v in sorted(cats.items())}})
     return out
 
@@ -58,9 +60,11 @@ def main():
     p.add_argument("metrics")
     p.add_argument("--json", default=None)
     p.add_argument("--prefix", default="eval", help="the eval set's log prefix (named sets: eval/<name>)")
+    p.add_argument("--categories", default=None, help="scripts/libero_plus_tasks.py's output (its task categories)")
     a = p.parse_args()
     rows = [json.loads(l) for l in open(a.metrics) if l.strip()]
-    evals = summarize(rows, a.prefix)
+    cats = json.load(open(a.categories))["categories"] if a.categories else None
+    evals = summarize(rows, a.prefix, cats)
     keys = sorted({k for e in evals for k in e if k != "step"})
     print("step " + " ".join(f"{k:>14s}" for k in keys))
     for e in evals:
