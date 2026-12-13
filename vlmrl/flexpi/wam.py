@@ -6,7 +6,8 @@ protocol: VLM-RL whose moves are imagined instead of simulated. Runs in Flex-π'
 
 A move ``(dx, dy, dz cm, grip)`` in ``vlmrl.envs.libero``'s frame becomes one Flex-π action chunk steered onto it
 (``trust``, from the current imagined observation), and the fine-tuned model imagines the next 32 steps given that
-chunk; the frame at the move's end (stride 4) is the next observation. The next state is approximate: the agentview and
+chunk; the frame at the move's end (stride 4) is the next observation. A grip change follows as in the simulator: a
+second, stationary chunk with the new grip (``GRIP_STEPS``). The next state is approximate: the agentview and
 wrist views are cut from the imagined composite and resized back, depth comes from the imagined pointmap, and the
 hand's pose is dead-reckoned from the chunk (``GAIN``; rotations summed at OSC's 0.5 rad scale).
 
@@ -26,6 +27,7 @@ from vlmrl.flexpi.server import VLM_TO_WORLD
 from vlmrl.flexpi.steer import GAIN, Steer, steps_for
 
 OPEN, CLOSED = 0.039, 0.010            # finger joint position (m) of an open / closed Panda gripper
+GRIP_STEPS = 12                        # steps to close or open the fingers in place (the simulator's 10, stride 4)
 
 
 def _resize(img: np.ndarray, size: int, nearest: bool = False) -> np.ndarray:
@@ -88,61 +90,87 @@ class ImaginedLibero:
         return {"state": np.r_[s["state"][:3] * 100.0, float(np.clip(s["state"][6] / 0.04, 0, 1))].astype(np.float32),
                 "moved": s.get("moved", np.zeros(3)).astype(np.float32), "goal_sim": s.get("goal_sim", 0.0)}
 
+    # ------------------------------------------------------------------ slots
+    def start(self, suite, task_index, instruction, agent, wrist, depth_a, depth_w, state) -> int:
+        """A new imagined episode from an observation (dataset-convention frames, as ``FlexPi.inputs_from_frames``)."""
+        sid = next(self._ids)
+        s = {"suite": suite, "task_index": int(task_index), "instruction": str(instruction), "agent": agent,
+             "wrist": wrist, "depth_a": depth_a, "depth_w": depth_w, "state": np.asarray(state, np.float64).copy(),
+             "steps": 0}
+        s["grip"] = -1.0 if s["state"][6] > 0.02 else 1.0
+        self.slots[sid] = s
+        return sid
+
+    @torch.no_grad()
+    def advance(self, ids, chunks: np.ndarray, grip: np.ndarray, k: np.ndarray) -> None:
+        """Imagine the next 32 steps of each slot given its action chunk [n, 32, 7]; the imagined frame ``k`` (stride
+        4, the chunk's first ``4 k`` steps executed) becomes the slot's observation."""
+        from vlmrl.flexpi.runtime import split_views
+        ss = [self.slots[int(i)] for i in ids]
+        out = self.fp.imagine([self._inputs(s) for s in ss], [self.fp.prompt(s["instruction"]) for s in ss],
+                              given_action=chunks)
+        k = np.minimum(np.asarray(k, int), out["frames"].shape[1] - 1)
+        depth = self._pointmap_depth(out["latents"]["p"])
+        for j, (s, ch) in enumerate(zip(ss, chunks)):
+            views = split_views(out["frames"][j, k[j]])
+            s["agent"], s["wrist"] = _resize(views["agentview"], self.size), _resize(views["wrist"], self.size)
+            s["depth_a"] = _resize(depth[j][k[j]]["agentview"], self.size, nearest=True)
+            s["depth_w"] = _resize(depth[j][k[j]]["wrist"], self.size, nearest=True)
+            done = np.asarray(ch[:4 * k[j]], np.float64)
+            moved = (done[:, :3] * GAIN).sum(0)
+            s["state"][:3] += moved
+            s["state"][3:6] += 0.5 * done[:, 3:6].sum(0)
+            s["grip"] = float(grip[j])
+            s["state"][6:8] = (CLOSED, -CLOSED) if grip[j] > 0 else (OPEN, -OPEN)
+            s["moved"] = VLM_TO_WORLD.T @ moved * 100.0
+            s["steps"] += 4 * int(k[j])
+        feats = self._dino([self._inputs(s) for s in ss])
+        for s, f in zip(ss, feats):
+            s["goal_sim"] = float(f @ self._goal(s["suite"], s["task_index"]))
+
+    def goal_sim(self, frames: list[dict], suite, task_index) -> np.ndarray:
+        """``goal_sim`` of observations (``{"agent", "wrist", "state", "depth_a", "depth_w"}``) of one task."""
+        f = self._dino([self._inputs(x) for x in frames])
+        return (f @ self._goal(suite, task_index)).cpu().numpy()
+
+    def _steered(self, ids, disp, n, grip):
+        """One trust-steered chunk per slot toward ``disp`` (m) over ``n`` steps, imagined; the observation moves to the
+        chunk's step ``4 ceil(n / 4)``."""
+        ss = [self.slots[int(i)] for i in ids]
+        steer = Steer(disp=disp, n=n, grip=grip, method="trust", seg=None, radius=self.radius)
+        chunks = self.fp.chunks([self._inputs(s) for s in ss], [self.fp.prompt(s["instruction"]) for s in ss], steer)
+        self.advance(ids, chunks, grip, np.ceil(np.asarray(n) / 4).astype(int))
+
     # ------------------------------------------------------------------ protocol
     def wam_init(self, msg):
-        ids, frames, extras = [], [], []
+        ids, frames = [], []
         for st in msg["start_states"]:
             d = self._episode(st["suite"], int(st["episode"]))
             t = int(st.get("t", 0))
-            sid = next(self._ids)
-            s = {"suite": st["suite"], "task_index": d["task_index"], "instruction": d["instruction"],
-                 "agent": d["rgb"]["cam_high"][t], "wrist": d["rgb"]["cam_left_wrist"][t],
-                 "depth_a": d["depth"]["cam_high"][t], "depth_w": d["depth"]["cam_left_wrist"][t],
-                 "state": d["state"][t].astype(np.float64), "steps": 0}
-            s["grip"] = -1.0 if s["state"][6] > 0.02 else 1.0
-            self.slots[sid] = s
+            sid = self.start(st["suite"], d["task_index"], d["instruction"], d["rgb"]["cam_high"][t],
+                             d["rgb"]["cam_left_wrist"][t], d["depth"]["cam_high"][t], d["depth"]["cam_left_wrist"][t],
+                             d["state"][t])
             ids.append(sid)
-            frames.append(self.vlm_frame(s))
+            frames.append(self.vlm_frame(self.slots[sid]))
         return {"ids": ids, "frames": frames}
 
     @torch.no_grad()
     def wam_step(self, msg):
-        from vlmrl.flexpi.runtime import split_views
         ids = [int(i) for i in msg["ids"]]
         acts = np.asarray(msg["actions"], np.float64).reshape(len(ids), -1)
         ss = [self.slots[i] for i in ids]
-        inputs = [self._inputs(s) for s in ss]
-        prompts = [self.fp.prompt(s["instruction"]) for s in ss]
         disp = np.stack([VLM_TO_WORLD @ np.clip(a[:3], -self.max_delta, self.max_delta) / 100.0 for a in acts])
         grip = np.array([s["grip"] if abs(a[3]) < 1e-6 else (1.0 if a[3] < 0 else -1.0) for s, a in zip(ss, acts)])
+        old = np.array([s["grip"] for s in ss])
         n = np.minimum(steps_for(np.linalg.norm(disp, axis=1), horizon=self.fp.horizon), self.fp.horizon)
-        steer = Steer(disp=disp, n=n, grip=grip, method="trust", seg=None, radius=self.radius)
-        chunks = self.fp.chunks(inputs, prompts, steer)
-        out = self.fp.imagine(inputs, prompts, given_action=chunks)
-        k = np.minimum(np.ceil(n / 4).astype(int), out["frames"].shape[1] - 1)
-        depth = self._pointmap_depth(out["latents"]["p"])
-        frames = []
-        for j, (s, ch) in enumerate(zip(ss, chunks)):
-            views = split_views(out["frames"][j, k[j]])
-            s["agent"], s["wrist"] = _resize(views["agentview"], self.size), _resize(views["wrist"], self.size)
-            s["depth_a"] = _resize(depth[j, k[j]]["agentview"], self.size, nearest=True)
-            s["depth_w"] = _resize(depth[j, k[j]]["wrist"], self.size, nearest=True)
-            done = ch[:4 * k[j]]
-            moved = (done[:, :3] * GAIN).sum(0)
-            s["state"][:3] += moved
-            s["state"][3:6] += 0.5 * done[:, 3:6].sum(0)
-            s["grip"] = grip[j]
-            s["state"][6:8] = (CLOSED, -CLOSED) if grip[j] > 0 else (OPEN, -OPEN)
-            s["moved"] = VLM_TO_WORLD.T @ moved * 100.0
-            s["steps"] += 4 * int(k[j])
-            frames.append(self.vlm_frame(s))
-        feats = self._dino([self._inputs(s) for s in ss])
-        for s, f in zip(ss, feats):
-            s["goal_sim"] = float(f @ self._goal(s["suite"], s["task_index"]))
+        self._steered(ids, disp, n, old)                                # the move with the gripper as it was
+        tog = [j for j in range(len(ids)) if grip[j] != old[j]]         # then the fingers close or open in place
+        if tog:
+            self._steered([ids[j] for j in tog], np.zeros((len(tog), 3)), np.full(len(tog), GRIP_STEPS), grip[tog])
         ex = [self._obs_extras(s) for s in ss]
         extras = {key: np.stack([e[key] for e in ex]) for key in ex[0]}
         extras.update({"done": np.zeros(len(ids)), "success": np.zeros(len(ids), bool)})
-        return {"ids": ids, "frames": frames, "extras": extras}
+        return {"ids": ids, "frames": [self.vlm_frame(s) for s in ss], "extras": extras}
 
     @torch.no_grad()
     def _pointmap_depth(self, latents_p) -> list:

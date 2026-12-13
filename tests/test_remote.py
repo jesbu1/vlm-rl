@@ -149,5 +149,20 @@ def test_libero_wam_dataset_starts(tmp_path):
     (d / "tasks.jsonl").write_text("\n".join(json.dumps({"task_index": i, "task": f"task {i}"}) for i in range(2)))
     (d / "episodes.jsonl").write_text("\n".join(json.dumps({"episode_index": e, "tasks": [f"task {e % 2}"], "length": 100})
                                                for e in range(6)))
-    st = DatasetStarts(str(tmp_path), [("libero_goal", 1)], start_frac=0.3).sample(20, np.random.default_rng(0))
+    # benchmark task 0 is the dataset's task 1: matched by instruction, not by index
+    st = DatasetStarts(str(tmp_path), [("libero_goal", 0)], {"libero_goal:0": "task 1"}, start_frac=0.3)
+    st = st.sample(20, np.random.default_rng(0))
     assert {s["episode"] for s in st} <= {1, 3, 5} and all(0 <= s["t"] < 30 and s["instruction"] == "task 1" for s in st)
+    assert all(s["task_id"] == 0 and s["env_name"] == "libero_goal:0" for s in st)
+
+
+def test_reward_probe_pairs_and_accuracy():
+    m = _script("flexpi_reward_probe")
+    meta = [{"task": "a", "success": True}, {"task": "a", "success": False}, {"task": "b", "success": False},
+            {"task": "c", "success": True}, {"task": "c", "success": False}, {"task": "c", "success": False}]
+    pairs = m.episode_pairs(meta, 10, np.random.default_rng(0))
+    assert len(pairs) == 10 and {t for *_, t in pairs} == {"a", "c"}
+    assert all(meta[s]["success"] and not meta[f]["success"] and meta[s]["task"] == meta[f]["task"] == t
+               for s, f, t in pairs)
+    r = m.accuracy({0: 1.0, 1: 0.0, 3: 0.5, 4: 0.5, 5: 0.9}, [(0, 1, "a"), (3, 4, "c"), (3, 5, "c")])
+    assert r["accuracy"] == 0.5 and r["per_task"] == {"a": 1.0, "c": 0.25}

@@ -148,19 +148,21 @@ def onestep_episodes(data, n_pairs: int, checkpoint: str, sample_steps: int, rng
 
 
 def traj(e: dict, task: str):
-    """The fields the preferences read: the task, every frame (turn i: obs = frame i, result = frame i + 1), the final
-    offsets, success and the success probability."""
+    """The fields the preferences read: the task (``e["instruction"]`` if given, else the task name's), every frame
+    (turn i: obs = frame i, result = frame i + 1), the final offsets, success and the success probability."""
     g = e.get("goal_offset")
     g = None if g is None or not np.isfinite(np.asarray(g, float)).all() else g
     fr = e["frames"]
     turns = []
     for i in range(max(1, len(fr) - 1)):
         last = i == len(fr) - 2 or len(fr) == 1
-        extras = {"object_offset": e["object_offset"], "goal_offset": g} if last else {}
-        info = {"success_prob": e["success_prob"], **({"value": e["value"]} if "value" in e else {})} if last else {}
+        extras = {"object_offset": e.get("object_offset"), "goal_offset": g} if last else {}
+        info = {"success_prob": e.get("success_prob", float(e["success"])),
+                **({"value": e["value"]} if "value" in e else {})} if last else {}
         res = NS(obs=NS(image=fr[min(i + 1, len(fr) - 1)], extras=extras), info=info)
         turns.append(NS(obs=NS(image=fr[i], extras={}), result=res))
-    return NS(start_state={"env_name": task}, turns=turns, success=e["success"], end_reason="max_turns")
+    start = {"env_name": task, **({"instruction": e["instruction"]} if e.get("instruction") else {})}
+    return NS(start_state=start, turns=turns, success=e["success"], end_reason="max_turns")
 
 
 def rank(pref, pairs, episodes) -> dict:

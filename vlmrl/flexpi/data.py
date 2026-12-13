@@ -70,6 +70,14 @@ def episodes_of_task(root: str, suite: str, task_index: int) -> list[int]:
     return [e["episode_index"] for e in m["episodes"] if want in e["tasks"]]
 
 
+def task_index(root: str, suite: str, instruction: str) -> int:
+    """The dataset's index of the task with this instruction (the datasets number tasks in another order than the
+    benchmark)."""
+    idx = [k for k, v in meta(root, suite)["tasks"].items() if v == instruction]
+    assert idx, f"no {suite} dataset task {instruction!r}"
+    return int(idx[0])
+
+
 def env_action(a: np.ndarray) -> np.ndarray:
     """Dataset actions (gripper 1 open, 0 close) -> LIBERO env actions (gripper -1 open, +1 close)."""
     a = np.array(a, np.float32, copy=True)

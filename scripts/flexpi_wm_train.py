@@ -8,7 +8,8 @@ visual streams' flow-matching losses train, on ``--p-cond`` of the samples; the 
 objective (one-way attention, all four losses), so the policy it was is not overwritten. LoRA (rank ``--rank``) on the
 attention and FFN Linears of both MoT experts, as Flex-π's own LoRA recipe; the frozen encoders (Wan VAE, DINOv3,
 pointmap) and umT5 are not trained. Saves the adapters (``flexpi.models.lora.adapter_payload``) to ``--out``; load them
-with ``FlexPi(..., adapter=...)``.
+with ``FlexPi(..., adapter=...)``. Several GPUs: ``torchrun --nproc-per-node 2 scripts/flexpi_wm_train.py ...``
+(``--accum`` samples per GPU per step).
 """
 from __future__ import annotations
 
@@ -82,14 +83,16 @@ class Windows:
 def loss_fn(fp, sample, cond: bool, action=None):
     """Flow-matching losses of one sample; ``cond``: the action stream clean and visible to the visual streams, visual
     losses only; otherwise Flex-π's joint objective. ``action``: give these (normalized) actions instead of the
-    sample's (the validation's wrong-action control)."""
+    sample's (the validation's wrong-action control). As ``FlexPi._base_training_loss``: targets ``noise - x0``,
+    clean first frames, padded action channels zeroed and left out of the action loss, the config's loss weights."""
+    from flexpi.models.flexpi import _action_mse_per_step
     m = fp.model
     with torch.no_grad():
         inp = m.build_inputs(sample)
     if action is not None:
         inp["action"] = action
     x_v, x_d, x_p = inp["input_latents"], inp["dino_features"], inp["pointmap_raw"]
-    a = inp["action"].to(fp.device, torch.bfloat16)
+    a = m._zero_padded_action(inp["action"].to(fp.device, torch.bfloat16))
     B, dev = x_v.shape[0], fp.device
     sch = {"v": m.train_video_scheduler, "d": m.train_dino_scheduler, "p": m.train_pointmap_scheduler,
            "a": m.train_action_scheduler}
@@ -101,20 +104,26 @@ def loss_fn(fp, sample, cond: bool, action=None):
     xt = {k: sch[k].add_noise(x0[k], noise[k], t[k]) for k in x0}
     for k in ("v", "d", "p"):                                         # the first frame is the observation
         xt[k][:, :, 0:1] = x0[k][:, :, 0:1]
-    xt["a"] = a if cond else xt["a"]
+    xt["a"] = a if cond else m._zero_padded_action(xt["a"])
     m.act_cond = cond
-    pv, pd, pp, pa = m._predict_joint_noise_unified_impl(
-        latents_video=xt["v"], latents_dino=xt["d"], latents_pointmap=xt["p"], latents_action=xt["a"],
-        timestep_video=t["v"], timestep_dino=t["d"], timestep_pointmap=t["p"], timestep_action=t["a"],
-        context=inp["context"], context_mask=inp["context_mask"], fuse_vae_embedding_in_latents=True)
-    m.act_cond = False
+    try:
+        pv, pd, pp, pa = m._predict_joint_noise_unified_impl(
+            latents_video=xt["v"], latents_dino=xt["d"], latents_pointmap=xt["p"], latents_action=xt["a"],
+            timestep_video=t["v"], timestep_dino=t["d"], timestep_pointmap=t["p"], timestep_action=t["a"],
+            context=inp["context"], context_mask=inp["context_mask"],
+            fuse_vae_embedding_in_latents=inp["fuse_vae_embedding_in_latents"])
+    finally:
+        m.act_cond = False
     tgt = {k: noise[k] - x0[k] for k in x0}
     w = lambda k: sch[k].training_weight(t[k]).float().mean()
-    out = {"video": F.mse_loss(pv[:, :, 1:].float(), tgt["v"][:, :, 1:].float()) * w("v"),
-           "dino": F.mse_loss(pd[:, :, 1:].float(), tgt["d"][:, :, 1:].float()) * w("d"),
-           "pointmap": F.mse_loss(pp[:, :, 1:].float(), tgt["p"][:, :, 1:].float()) * w("p")}
+    out = {"video": m.loss_lambda_video * F.mse_loss(pv[:, :, 1:].float(), tgt["v"][:, :, 1:].float()) * w("v"),
+           "dino": m.loss_lambda_dino * F.mse_loss(pd[:, :, 1:].float(), tgt["d"][:, :, 1:].float()) * w("d"),
+           "pointmap": m.loss_lambda_pointmap * F.mse_loss(pp[:, :, 1:].float(), tgt["p"][:, :, 1:].float()) * w("p")}
     if not cond:
-        out["action"] = F.mse_loss(pa.float(), tgt["a"].float()) * w("a")
+        pad = getattr(m, "_action_dim_mask", None)
+        pad = None if pad is None else pad.to(dev).reshape(1, -1).expand(B, -1)
+        la = _action_mse_per_step(pa, m._zero_padded_action(tgt["a"]), pad).mean()
+        out["action"] = m.loss_lambda_action * la * w("a")
     return out
 
 
@@ -137,8 +146,16 @@ def main():
     from flexpi.models.lora import LoRASpec, adapter_payload, apply_lora_trainability, inject_lora
 
     from vlmrl.flexpi.runtime import FlexPi
-    torch.manual_seed(a.seed)
-    rng = np.random.default_rng(a.seed)
+    world, rank = int(os.environ.get("WORLD_SIZE", 1)), int(os.environ.get("RANK", 0))
+    if world > 1:                                           # torchrun: one process per GPU, gradients averaged
+        import datetime
+
+        import torch.distributed as dist
+        torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
+        dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=60))
+    log = print if rank == 0 else (lambda *x, **k: None)
+    torch.manual_seed(a.seed + rank)
+    rng = np.random.default_rng(a.seed + rank)
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics)
     m = fp.model
     spec = LoRASpec(rank=a.rank, alpha=a.rank, target_modules={
@@ -152,34 +169,45 @@ def main():
     m.to(fp.device)
     m.mot.train()
     params = [q for q in m.parameters() if q.requires_grad]
-    print(f"trainable {sum(q.numel() for q in params) / 1e6:.1f}M", flush=True)
+    if world > 1:
+        for q in params:
+            dist.broadcast(q.data, 0)
+    log(f"trainable {sum(q.numel() for q in params) / 1e6:.1f}M on {world} GPU(s)", flush=True)
     paths = sorted(glob.glob(os.path.join(a.data, "*.npz")))
     n_hold = max(1, int(len(paths) * a.holdout))
     hold, train = paths[:n_hold], paths[n_hold:]
     data, val = Windows(fp, train), Windows(fp, hold)
-    print(f"{len(train)} episodes, {len(data)} windows; held out {len(hold)} episodes, {len(val)} windows", flush=True)
+    log(f"{len(train)} episodes, {len(data)} windows; held out {len(hold)} episodes, {len(val)} windows", flush=True)
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 100))
-    val_idx = rng.choice(len(val), size=min(48, len(val)), replace=False)
+    val_idx = np.random.default_rng(a.seed).choice(len(val), size=min(48, len(val)), replace=False)
 
     def validate():
         """Video loss of the action-conditioned mode with each window's own actions and with another window's (same
         noise): a model that uses its action input fits its own actions better."""
         m.mot.eval()
         own, other = [], []
+        rng_state = torch.random.get_rng_state(), torch.cuda.get_rng_state()
         with torch.no_grad():
-            for j, k in enumerate(val_idx):
-                s, s2 = val.sample(int(k)), val.sample(int(val_idx[(j + 1) % len(val_idx)]))
+            for j in range(rank, len(val_idx), world):
+                k = int(val_idx[j])
+                s, s2 = val.sample(k), val.sample(int(val_idx[(j + 1) % len(val_idx)]))
                 for acts, acc in ((s["action"], own), (s2["action"], other)):
-                    torch.manual_seed(int(k))
+                    torch.manual_seed(k)
                     with torch.autocast("cuda", dtype=torch.bfloat16):
                         acc.append(float(loss_fn(fp, s, True, action=acts.to(fp.device))["video"]))
         m.mot.train()
+        torch.random.set_rng_state(rng_state[0])
+        torch.cuda.set_rng_state(rng_state[1])
+        if world > 1:
+            parts = [None] * world
+            dist.all_gather_object(parts, (own, other))
+            own, other = sum((p[0] for p in parts), []), sum((p[1] for p in parts), [])
         own, other = np.array(own), np.array(other)
         return {"video_loss_own_actions": float(own.mean()), "other_actions": float(other.mean()),
                 "own_lower": float(np.mean(own < other))}
 
-    print("val before", validate(), flush=True)
+    log("val before", validate(), flush=True)
     t0, hist = time.time(), []
     for step in range(1, a.steps + 1):
         opt.zero_grad(set_to_none=True)
@@ -190,19 +218,25 @@ def main():
                 losses = loss_fn(fp, data.sample(int(rng.integers(len(data)))), cond)
             (sum(losses.values()) / a.accum).backward()
             for k, v in losses.items():
-                tot[f"{'c' if cond else 'u'}_{k}"] = tot.get(f"{'c' if cond else 'u'}_{k}", 0) + float(v) / a.accum
+                tot.setdefault(f"{'c' if cond else 'u'}_{k}", []).append(float(v))
+        if world > 1:
+            for q in params:
+                if q.grad is None:
+                    q.grad = torch.zeros_like(q)
+                dist.all_reduce(q.grad)
+                q.grad /= world
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
         sched.step()
         hist.append(tot)
         if step % 25 == 0:
             keys = sorted({k for h in hist[-25:] for k in h})
-            print(f"step {step} {time.time() - t0:.0f}s " + " ".join(
-                f"{k} {np.mean([h[k] for h in hist[-25:] if k in h]):.4f}" for k in keys), flush=True)
+            log(f"step {step} {time.time() - t0:.0f}s " + " ".join(
+                f"{k} {np.mean([x for h in hist[-25:] for x in h.get(k, [])]):.4f}" for k in keys), flush=True)
         if step % a.save_every == 0 or step == a.steps:
-            torch.save(adapter_payload(m, step=step, base_ckpt=a.ckpt), a.out)
-            print(f"saved {a.out} at step {step}; val {validate()}", flush=True)
-
+            if rank == 0:
+                torch.save(adapter_payload(m, step=step, base_ckpt=a.ckpt), a.out)
+            log(f"saved {a.out} at step {step}; val {validate()}", flush=True)
 
 if __name__ == "__main__":
     main()

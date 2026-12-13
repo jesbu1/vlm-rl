@@ -15,19 +15,21 @@ from vlmrl.envs.libero import LiberoTextInterface, make_libero, parse_tasks
 
 
 class DatasetStarts:
-    """Start states from dataset episodes of the given tasks (``{"suite", "episode", "t", ...}``)."""
+    """Start states from dataset episodes of the given tasks (``{"suite", "episode", "t", ...}``). A task's episodes
+    are found by its instruction (``instructions["suite:id"]``, the benchmark's): the datasets number their tasks in
+    another order than the benchmark."""
 
-    def __init__(self, root: str, tasks, start_frac: float = 0.3):
+    def __init__(self, root: str, tasks, instructions: dict, start_frac: float = 0.3):
         from vlmrl.flexpi import data as D
         self.items, self.env_names = [], []
         for suite, tid in tasks:
-            m = D.meta(root, suite)
-            text = m["tasks"][tid]
-            for e in m["episodes"]:
+            text = instructions[f"{suite}:{tid}"]
+            n = len(self.items)
+            for e in D.meta(root, suite)["episodes"]:
                 if text in e["tasks"]:
                     self.items.append((suite, tid, e["episode_index"], int(e["length"]), text))
+            assert len(self.items) > n, f"no dataset episodes for {suite}:{tid} ({text!r})"
             self.env_names.append(f"{suite}:{tid}")
-        assert self.items, "no dataset episodes for these tasks"
         self.start_frac, self.weights = start_frac, None
 
     def sample(self, n, rng):
@@ -50,7 +52,8 @@ def make_libero_wam(wam_url: str = "http://localhost:8780", dataset_root: str = 
     from vlmrl.envs.world_model import WorldModelVecEnv
     kw = {k: v for k, v in libero_kwargs.items() if k != "object_text"}
     sim = make_libero(object_text=False, **kw)                   # instructions, interface, eval starts
-    starts = DatasetStarts(dataset_root, parse_tasks(kw.get("train_tasks", ["libero_spatial:0-6"])), start_frac)
+    starts = DatasetStarts(dataset_root, parse_tasks(kw.get("train_tasks", ["libero_spatial:0-6"])),
+                           sim.train_sampler.instructions, start_frac)
     return EnvBundle(make_vec_env=lambda: WorldModelVecEnv(RemoteWAM(wam_url), carry_keys=("env_name",),
                                                            extra_keys=("moved", "goal_sim")),
                      interface=LiberoTextInterface(sim.interface.max_delta, True, object_text=False),
