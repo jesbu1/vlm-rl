@@ -686,3 +686,24 @@ def test_trainer_adaptive_sampling_updates_the_sampler(tmp_path):
     tr.task_success = {}
     tr.load_resume()
     assert tr.task_success["a"] == pytest.approx(0.25) and tr.bundle.train_sampler.weights is not None
+
+
+def test_refresh_wam_uses_only_the_listed_training_sets():
+    from types import SimpleNamespace as NS
+
+    import pytest
+
+    from vlmrl.trainer import Trainer
+    seen = {}
+
+    class WAM:
+        def update(self, trajs, workdir):
+            seen["n"], seen["dir"] = len(trajs), workdir
+            return {"refresh_episodes": len(trajs)}
+    me = NS(cfg=NS(wam_refresh_sets=["train_tasks"], out_dir="/tmp/run"), env=NS(wam=WAM()))
+    m = Trainer.refresh_wam(me, {"eval/train_tasks": [1, 2, 3], "eval/heldout_tasks": [4, 5]})
+    assert m == {"wam/refresh_episodes": 3} and seen["n"] == 3 and seen["dir"].endswith("wam_refresh")
+    assert Trainer.refresh_wam(NS(cfg=NS(wam_refresh_sets=[], out_dir="/tmp"), env=me.env), {}) == {}
+    assert Trainer.refresh_wam(NS(cfg=me.cfg, env=NS()), {}) == {}                     # no WAM: nothing to do
+    with pytest.raises(AssertionError):
+        Trainer.refresh_wam(NS(cfg=NS(wam_refresh_sets=["heldout_tasks"], out_dir="/tmp"), env=me.env), {})

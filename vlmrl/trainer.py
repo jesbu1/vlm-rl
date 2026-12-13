@@ -96,6 +96,7 @@ class TrainConfig:
     task_sampling: str = "uniform"                      # or "adaptive": tasks by p(1-p) of their recent rollout success
     task_sampling_floor: float = 0.2                    # adaptive: share of uniform draws mixed in
     task_sampling_ema: float = 0.7                      # weight of the old estimate when a task's new rollouts arrive
+    wam_refresh_sets: list = field(default_factory=list)  # e.g. [train_tasks]: fine-tune the WAM on these real evals
     # generation
     max_new_tokens: int = 256
     temperature: float = 1.0
@@ -793,8 +794,22 @@ class Trainer:
             if j < len(tr.turns):
                 tr.turns[j].response = text
 
+    def refresh_wam(self, by_set: dict) -> dict:
+        """Fine-tune the training env's world model on real episodes of the current policy (``wam_refresh_sets``:
+        eval sets of training tasks only; held-out sets must never be listed), so its imagined outcomes stop
+        diverging from the simulator's where the policy goes. Returns ``wam/*`` metrics."""
+        wam = getattr(self.env, "wam", None)
+        if not self.cfg.wam_refresh_sets or wam is None or not hasattr(wam, "update"):
+            return {}
+        assert not any("heldout" in n for n in self.cfg.wam_refresh_sets), "never fine-tune on held-out tasks"
+        trajs = [t for n in self.cfg.wam_refresh_sets for t in by_set.get(f"eval/{n}", [])]
+        return {f"wam/{k}": v for k, v in wam.update(trajs, os.path.join(self.cfg.out_dir, "wam_refresh")).items()}
+
     def train(self):
         c = self.cfg
+        wam = getattr(self.env, "wam", None)
+        if c.wam_refresh_sets and hasattr(wam, "restore"):          # a resumed run continues with its refreshed WAM
+            wam.restore(os.path.join(c.out_dir, "wam_refresh"))
         bc = self.behaviour_clone() if c.bc_steps and self.start_step == 0 else {}
         if c.kl_ref == "clone":                  # set after BC (or on resume), before the first RL step loads the ref
             assert c.bc_steps and c.kl_coef > 0, "kl_ref=clone needs bc_steps > 0 and kl_coef > 0"
@@ -836,6 +851,7 @@ class Trainer:
                 m.update(em)
                 for name, trajs in by_set.items():
                     self.log_episodes(name, step, trajs)
+                m.update(self.refresh_wam(by_set))
             if c.resume_every and (step % c.resume_every == 0 or step == c.steps):
                 self.save_resume(step, m)
             self.log(step, m)

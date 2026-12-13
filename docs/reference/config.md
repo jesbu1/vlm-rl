@@ -91,6 +91,7 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | `task_sampling` | `str` | `'uniform'` | or "adaptive": tasks by p(1-p) of their recent rollout success |
 | `task_sampling_floor` | `float` | `0.2` | adaptive: share of uniform draws mixed in |
 | `task_sampling_ema` | `float` | `0.7` | weight of the old estimate when a task's new rollouts arrive |
+| `wam_refresh_sets` | `list` | `[]` | e.g. [train_tasks]: fine-tune the WAM on these real evals |
 
 ## generation
 

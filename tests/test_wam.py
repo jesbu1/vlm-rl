@@ -313,3 +313,38 @@ def test_target_conditioned_wam_trains_and_steers(shards, tmp_path):
 
 def wam_ckpt_without_target(d):
     return str(d / "wam" / "wam.pt")
+
+
+def test_wam_update_finetunes_on_real_trajectories_and_restores(ckpt, shards, tmp_path):
+    from types import SimpleNamespace as NS
+
+    import torch
+
+    from vlmrl.wam.adapter import MetaWorldWAM
+    _, paths = shards
+    data = D.load_episodes(paths)
+    wam = MetaWorldWAM(ckpt, device="cpu", sample_steps=2, policy_steps=2)
+    wam.refresh_steps = 2
+    rng = np.random.default_rng(0)
+
+    def traj(name):
+        hand = np.array([0.0, 60.0, 15.0])
+        turns = []
+        obs = _obs(rng, hand)
+        for t in range(3):
+            a = np.array([1.0, 0.0, -1.0, 1.0], np.float32)
+            hand = hand + a[:3]
+            nxt = _obs(rng, hand, t=t + 1)
+            turns.append(NS(obs=obs, action=a, result=NS(obs=nxt, info={"success": t == 2})))
+            obs = nxt
+        return NS(start_state={"env_name": name, "benchmark": f"ML1:{name}", "split": "train"}, turns=turns,
+                  end_reason="success")
+    before = {k: v.clone() for k, v in wam.model.state_dict().items()}
+    m = wam.update([traj("push-v3"), traj("reach-v3")], str(tmp_path / "refresh"))
+    assert m["refresh_episodes"] == 2 and m["refresh_buffer"] == 1
+    after = wam.model.state_dict()
+    assert any(not torch.equal(before[k], after[k]) for k in before)               # the weights moved
+    fresh = MetaWorldWAM(ckpt, device="cpu")
+    assert fresh.restore(str(tmp_path / "refresh")) and len(fresh._real) == 1
+    assert all(torch.equal(fresh.model.state_dict()[k], after[k]) for k in after)
+    assert not MetaWorldWAM(ckpt, device="cpu").restore(str(tmp_path / "nothing"))

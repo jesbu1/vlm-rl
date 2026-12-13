@@ -22,6 +22,7 @@ probability; ``WorldModelVecEnv`` thresholds it at ``done_threshold``),
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Sequence
 
 import numpy as np
@@ -64,7 +65,8 @@ def wam_obs(frame, ex: dict, start: dict) -> Obs:
 
 
 def make_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_steps: int = 20, policy_steps: int = 10,
-             seed: int = 0, batch: int = 256) -> "MetaWorldWAM":
+             seed: int = 0, batch: int = 256, refresh_steps: int = 2000, refresh_lr: float = 5e-5,
+             replay: str = "") -> "MetaWorldWAM":
     """Factory for ``env=metaworld_wam`` (``wam="vlmrl.wam.adapter:make_wam"``, ``wam_kwargs={checkpoint: ...}``; a
     local path or an ``s3://`` URI, fetched once).
     ``cfg``: the run's ``MetaWorldConfig``; the WAM was trained in the camera action frame on the 224 centre crop of the
@@ -73,6 +75,10 @@ def make_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_s
     from vlmrl.remote import local_copy
     wam = MetaWorldWAM(local_copy(checkpoint), device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed,
                        max_delta=getattr(cfg, "max_delta", 10.0), batch=batch)
+    wam.refresh_steps, wam.refresh_lr = refresh_steps, refresh_lr
+    if replay:                                     # expert shards mixed into every refresh (keeps the original dynamics)
+        import glob
+        wam.replay = [p for g in replay.split(",") for p in sorted(glob.glob(local_copy(g.strip())))]
     if cfg is not None:
         size = wam.vae.cfg.image_size
         bad = {k: (getattr(cfg, k), want) for k, want in (("action_frame", "camera"), ("camera", "corner"),
@@ -92,6 +98,8 @@ class MetaWorldWAM:
     def __init__(self, checkpoint: str | dict, device: str | None = None, sample_steps: int = 20,
                  policy_steps: int = 20, seed: int = 0, env=None, max_delta: float = 10.0, batch: int = 256):
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False) if isinstance(checkpoint, str) else checkpoint
+        self._ck = ck                                  # kept for update(): fine-tuning starts from the current weights
+        self.refresh_steps, self.refresh_lr, self.replay, self._real = 2000, 5e-5, [], []
         self.dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.cfg = WAMConfig(**ck["model_cfg"])
         self.model = WAMDiT(self.cfg).to(self.dev).eval().requires_grad_(False)
@@ -256,6 +264,46 @@ class MetaWorldWAM:
         a = clip_move(np.concatenate(out), self.max_delta)
         a[:, 3] = np.where(np.abs(a[:, 3]) < 0.5, 0.0, np.sign(a[:, 3]))
         return a.astype(np.float32)
+
+    def update(self, trajectories, workdir: str) -> dict:
+        """Fine-tune on real episodes (``vlmrl.types.Trajectory`` from the real env, camera frame) collected so far,
+        mixed with ``replay`` shards: every call adds this batch to the buffer, then runs ``refresh_steps`` of training
+        from the current weights (``train.finetune``) and loads the result. ``workdir`` keeps the shards and the latest
+        weights (``restore`` loads them on resume)."""
+        import time
+
+        from vlmrl.wam.data import episode_from_trajectory, save_episodes
+        from vlmrl.wam.train import finetune
+        eps = [e for e in (episode_from_trajectory(t) for t in trajectories) if len(e.steps["action"])]
+        if not eps:
+            return {"refresh_episodes": 0}
+        t0 = time.time()
+        os.makedirs(workdir, exist_ok=True)
+        n = len(self._real)
+        self._real.append(save_episodes(os.path.join(workdir, f"real_{n:03d}.npz"), eps, np.asarray(self.R, np.float32)))
+        cur = os.path.join(workdir, "current.pt")
+        w = {k: v.detach().cpu() for k, v in self.model.state_dict().items()}
+        torch.save({**self._ck, "model": w, "raw": w}, cur)     # finetune starts its weights and EMA from these
+        out = finetune(cur, self._real + list(self.replay), os.path.join(workdir, f"ft_{n:03d}"), steps=self.refresh_steps,
+                       lr=self.refresh_lr, device=str(self.dev), eval_every=10 ** 9, val_frac=0.0)
+        self._load(out)
+        os.replace(out, os.path.join(workdir, "latest.pt"))
+        return {"refresh_episodes": len(eps), "refresh_buffer": sum(1 for _ in self._real), "refresh_seconds": time.time() - t0}
+
+    def restore(self, workdir: str) -> bool:
+        """Load the latest refreshed weights and the real-episode buffer from ``workdir`` (a resumed run)."""
+        import glob
+        latest = os.path.join(workdir, "latest.pt")
+        if not os.path.exists(latest):
+            return False
+        self._load(latest)
+        self._real = sorted(glob.glob(os.path.join(workdir, "real_*.npz")))
+        return True
+
+    def _load(self, path: str):
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+        self.model.load_state_dict(ck["model"])
+        self._ck = {**self._ck, "model": ck["model"], "raw": ck.get("raw", ck["model"])}
 
     @torch.no_grad()
     def observe(self, states: list[dict], actions, observations: Sequence[Obs | dict]) -> list[dict]:
