@@ -138,4 +138,25 @@ turn-by-turn policy (0.38) and PEAR's 27B checkpoint (0.37 untrained, 0.49 after
 `obs` it never stored, indexing a list with a string, or rationales that run to the token limit. Thinking does not help
 at this scale.
 
+A greedy program is one sample per task: a task's score is close to all or nothing, and two greedy runs of the same
+model can disagree on a task (27B shelf-place 0.80 here, 0 in the evolution job's draft below; vLLM's greedy decoding
+is not bit-exact). Compare sets, not single tasks.
+
+### After X-as-Policies' pre-test evolution
+
+`scripts/xap_evolve.py`: the harness's `EvolutionLoop` on each training task, 8 rounds on the 10 training seeds (the
+training tasks' training variations; held-out tasks have none), its four-part selection gate, the model sampled at
+T = 0.7 (top-p 0.95), then frozen. Held-out tasks get the harness's first draft for their instruction (greedy) and
+nothing else. Every program then runs on the eval episodes above.
+
+| Code writer | ML10 training: first draft -> evolved | ML10 held-out (zero-shot draft) | Model calls / tokens (in, out) / time |
+|---|---|---|---|
+| Qwen3.5-9B | 0.17 -> **0.57** (button-press-topdown, drawer-close, pick-place, push, reach, window-open 1.0; basketball 0.2) | 0.00 | 56 / 247k, 156k / 15 min |
+| Qwen3.5-27B | 0.60 -> **0.71** (button-press-topdown, door-open, drawer-close, pick-place, reach, window-open 1.0; push 0.8, sweep 0.3, peg-insert-side 0.09) | 0.53 (door-close 1.0, drawer-open 1.0, lever-pull 0.28, sweep-into 0.18) | 43 / 203k, 117k / 28 min |
+
+Evolution does what it is built for: on the tasks it may run, it fixes most failures in one or two rounds (window-open
+0 -> 1.0 after one revision for 27B; push 0 -> 1.0 in four for 9B). It changes nothing on held-out tasks, by
+design. With `--skill_cards` the programs may export helper functions to the held-out tasks' prompts; none of them did,
+so the held-out programs with cards are the plain ones.
+
 RESULTS_PENDING
