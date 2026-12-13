@@ -153,11 +153,14 @@ nothing else. Every program then runs on the eval episodes above.
 |---|---|---|---|
 | Qwen3.5-9B | 0.17 -> **0.57** (button-press-topdown, drawer-close, pick-place, push, reach, window-open 1.0; basketball 0.2) | 0.00 | 56 / 247k, 156k / 15 min |
 | Qwen3.5-27B | 0.60 -> **0.71** (button-press-topdown, door-open, drawer-close, pick-place, reach, window-open 1.0; push 0.8, sweep 0.3, peg-insert-side 0.09) | 0.53 (door-close 1.0, drawer-open 1.0, lever-pull 0.28, sweep-into 0.18) | 43 / 203k, 117k / 28 min |
+| Qwen3.5-27B on **ML45** | 0.44 -> **0.70** (28 of 45 tasks at 1.0, 13 at 0) | 0.49 (hand-insert 0.94, door-lock 0.89, door-unlock 0.85, bin-picking 0, box-close 0); with skill cards 0.32 | 224 / 1.12M, 626k / 96 min |
 
 Evolution does what it is built for: on the tasks it may run, it fixes most failures in one or two rounds (window-open
 0 -> 1.0 after one revision for 27B; push 0 -> 1.0 in four for 9B). It changes nothing on held-out tasks, by
-design. With `--skill_cards` the programs may export helper functions to the held-out tasks' prompts; none of them did,
-so the held-out programs with cards are the plain ones.
+design. With `--skill_cards` the programs may export helper functions to the held-out tasks' prompts. On ML10 none did; on
+ML45 the evolved programs exported 4 functions (`find_object_position`, `safe_approach`, ...) and 7 notes, and the
+held-out programs written with them did worse (0.32 vs 0.49: bin-picking 0 -> 0.78, but door-lock, door-unlock and
+hand-insert fell to 0.15-0.28).
 
 **With the WAM as base policy** (`--base_policy '{"kind": "wam", ...}'`, the ML10 WAM, 27B): the gate's fourth part scores
 the policy-alone wrapper (`{"control": "policy", ...}` until the episode ends). On the training seeds it solves 88 of
@@ -187,14 +190,16 @@ vLLM tensor-parallel on two).
 | 20 | 0.25 | 0.29 | 0.61 | 0.44 |
 | 30 | 0.19 | 0.42 | 0.65 | 0.52 |
 | 40 | 0.31 | 0.33 | 0.58 | 0.57 |
-| 50 | 0.40 | 0.35 | | |
+| 50 | 0.40 | 0.35 | 0.56 | 0.46 |
 | 60 | 0.55 | 0.49 | | |
 | 70 | 0.59 | 0.50 | | |
 | 80 | **0.62** | **0.62** | | |
+| 90 | 0.62 | 0.58 | | |
 
-Both runs were still going when this was written (capped at 300 steps; resumable). The 9B was still rising at
-step 80, before the plateau rule applies (from step 120); the 27B's 3-eval means at step 40 are 0.61 training / 0.51
-held-out, against 0.51 / 0.56 at step 0.
+Both runs were still going when this was written (capped at 300 steps; resumable). The 9B's 3-eval means rose to
+0.61 training / 0.57 held-out by step 90 (0.23 / 0.30 over steps 10-30); the plateau rule applies from step 120.
+The 27B's 3-eval means at step 50 are 0.60 / 0.52, against 0.51 / 0.56 at step 0: training tasks up a little,
+held-out flat.
 
 **What RL changed.** The 9B code writer started with half its replies invalid (rationales that ran past 4096 tokens,
 `get_action` reading an `obs` it never stored) and RL first removed those (invalid 0.76 -> 0.06 of rollouts by step 45;
@@ -251,7 +256,16 @@ tensor-parallel 2).
 | Qwen3.5-27B programs with the WAM as `policy` control, evolved (held-out zero-shot) | 0.95 | 0.49 |
 | `grab_and_carry`, one hand-written 10-line program | 0.70 | 0.61 |
 | Qwen3.5-9B code writer: zero-shot / evolved / RL step 80 | 0.12-0.14 / 0.57 / **0.62** | 0.13-0.19 / 0.00 / **0.62** |
-| Qwen3.5-27B code writer: zero-shot / evolved / RL step 40 | 0.51-0.52 / 0.71 / 0.58 | 0.50-0.56 / 0.53 / 0.57 |
+| Qwen3.5-27B code writer: zero-shot / evolved / RL step 50 | 0.51-0.52 / 0.71 / 0.56 | 0.50-0.56 / 0.53 / 0.46 |
+
+ML45 (no RL run here):
+
+| Policy | Training tasks | Held-out tasks (zero-shot) |
+|---|---|---|
+| Turn-by-turn Qwen3.5-4B, cloned + RL (the recipe) | 0.86 | 0.41 |
+| Metaworld WAM's own policy | 0.75 | 0.44 |
+| `grab_and_carry`, hand-written | 0.54 | 0.50 |
+| Qwen3.5-27B code writer: zero-shot / evolved | 0.41 / 0.70 | 0.46 / 0.49 |
 
 **Related:** [ASPIRE on Metaworld](aspire.md) integrates another code-as-policy harness on the same simulator,
 frame and positions, with a primitive API and a verified skill library (`pick_up`, `carry_to`, `push_to`, ...) in the
