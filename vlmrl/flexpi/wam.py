@@ -47,8 +47,11 @@ def obs_of(d: dict, i: int, prefix: str = "") -> dict:
 
 
 class ImaginedLibero:
-    def __init__(self, fp, starts_dir: str, max_delta: float = 15.0, image_size: int = 256, radius: float = 0.03):
+    def __init__(self, fp, starts_dir: str, max_delta: float = 15.0, image_size: int = 256, radius: float = 0.03,
+                 batch: int = 16):
+        """``batch``: moves imagined together (a ``wam_step`` of any size is split)."""
         self.fp, self.dir, self.max_delta, self.size, self.radius = fp, starts_dir, max_delta, image_size, radius
+        self.batch = batch
         self.slots: dict[int, dict] = {}
         self._ids = itertools.count()
         self._epoch = 0                    # wam_init calls so far: slots of older ones are dropped
@@ -179,10 +182,16 @@ class ImaginedLibero:
 
     @torch.no_grad()
     def wam_step(self, msg):
-        ids = [int(i) for i in msg["ids"]]
-        self.move(ids, msg["actions"])
+        ids, acts = [int(i) for i in msg["ids"]], np.asarray(msg["actions"], np.float64).reshape(len(msg["ids"]), -1)
+        sc = {k: [] for k in SCORES}
+        for b in range(0, len(ids), self.batch):
+            sub = ids[b:b + self.batch]
+            self.move(sub, acts[b:b + self.batch])
+            ss = [self.slots[i] for i in sub]
+            for k, v in self.scores(ss, [s["task"] for s in ss], [s["index"] for s in ss]).items():
+                sc[k].append(v)
+        sc = {k: np.concatenate(v) for k, v in sc.items()}
         ss = [self.slots[i] for i in ids]
-        sc = self.scores(ss, [s["task"] for s in ss], [s["index"] for s in ss])
         extras = {"state": np.stack([np.r_[s["state"][:3] * 100.0, float(np.clip(s["state"][6] / 0.04, 0, 1))]
                                      for s in ss]).astype(np.float32),
                   "moved": np.stack([s.get("moved", np.zeros(3)) for s in ss]).astype(np.float32),
@@ -210,12 +219,13 @@ def main():
     p.add_argument("--intrinsics", required=True)
     p.add_argument("--adapter", required=True)
     p.add_argument("--starts", required=True, help="scripts/flexpi_starts.py's output")
+    p.add_argument("--batch", type=int, default=16, help="moves imagined together")
     p.add_argument("--port", type=int, default=8780)
     a = p.parse_args()
     from vlmrl.envs.remote import serve
     from vlmrl.flexpi.runtime import FlexPi
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, adapter=a.adapter)
-    w = ImaginedLibero(fp, a.starts)
+    w = ImaginedLibero(fp, a.starts, batch=a.batch)
     serve({"/wam/init": w.wam_init, "/wam/step": w.wam_step}, a.port)
 
 
