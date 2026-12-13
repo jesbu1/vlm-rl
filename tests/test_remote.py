@@ -138,3 +138,16 @@ def test_collect_move_mix():
     moves = [m._move("explore", e, rng, 3.0) for _ in range(200)]
     norms = np.array([np.linalg.norm(x[:3]) for x in moves])
     assert np.all(norms <= 15.0 + 1e-6) and np.mean([np.allclose(x, e) for x in moves]) > 0.2
+
+
+def test_libero_wam_dataset_starts(tmp_path):
+    import json
+    from vlmrl.envs.libero_wam import DatasetStarts
+    d = tmp_path / "libero_goal_no_noops_lerobot" / "meta"
+    d.mkdir(parents=True)
+    (d / "info.json").write_text(json.dumps({"chunks_size": 1000}))
+    (d / "tasks.jsonl").write_text("\n".join(json.dumps({"task_index": i, "task": f"task {i}"}) for i in range(2)))
+    (d / "episodes.jsonl").write_text("\n".join(json.dumps({"episode_index": e, "tasks": [f"task {e % 2}"], "length": 100})
+                                               for e in range(6)))
+    st = DatasetStarts(str(tmp_path), [("libero_goal", 1)], start_frac=0.3).sample(20, np.random.default_rng(0))
+    assert {s["episode"] for s in st} <= {1, 3, 5} and all(0 <= s["t"] < 30 and s["instruction"] == "task 1" for s in st)
