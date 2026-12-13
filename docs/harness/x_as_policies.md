@@ -248,6 +248,11 @@ tensor-parallel 2).
 | Qwen3.5-9B code writer: zero-shot / evolved / RL step 80 | 0.12-0.14 / 0.57 / **0.62** | 0.13-0.19 / 0.00 / **0.62** |
 | Qwen3.5-27B code writer: zero-shot / evolved / RL step 40 | 0.51-0.52 / 0.71 / 0.58 | 0.50-0.56 / 0.53 / 0.57 |
 
+**Related:** [ASPIRE on Metaworld](aspire.md) integrates another code-as-policy harness on the same simulator,
+frame and positions, with a primitive API and a verified skill library (`pick_up`, `carry_to`, `push_to`, ...) in the
+prompt. Its zero-shot Qwen3.5-27B numbers without the library (0.60 / 0.55) match this page's (0.52 / 0.50); with the
+library they are 0.90 / 0.79. A library of generic skills does in the prompt what RL found here for the 9B.
+
 ### Open problems
 
 - **The interface gives a lot away.** With the object's and the goal's positions, one generic program scores 0.70 /
