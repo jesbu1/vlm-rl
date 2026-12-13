@@ -159,4 +159,110 @@ Evolution does what it is built for: on the tasks it may run, it fixes most fail
 design. With `--skill_cards` the programs may export helper functions to the held-out tasks' prompts; none of them did,
 so the held-out programs with cards are the plain ones.
 
-RESULTS_PENDING
+**With the WAM as base policy** (`--base_policy '{"kind": "wam", ...}'`, the ML10 WAM, 27B): the gate's fourth part scores
+the policy-alone wrapper (`{"control": "policy", ...}` until the episode ends). On the training seeds it solves 88 of
+100 episodes (the WAM's own 0.86), and evolution starts from it on 6 of the 10 tasks (sweep and window-open: wrapper 10
+/ 10, the model's draft 0 / 10); peg-insert-side goes 6 -> 9 and pick-place 9 -> 10 in later rounds. Its eval-set
+numbers are pending (a second job with the WAM on the GPU; on the CPU a policy-heavy candidate took hours to score).
+
+### RL on the code writer
+
+GRPO with our trainer (`configs/sweeps/xap_metaworld.yaml`, `experiment=xap_metaworld_ml10`): each rollout is one
+program for the group's start state, run as one episode; `pref_mw_obj` (valid, then success, then the object >= 1 cm
+closer to its goal, then the dense reward); groups of 8 at T = 1; 4096 new tokens; LoRA rank 64 on the MLPs;
+`loss_agg=traj_mean`; training variations from 10 benchmark seeds; evals greedy every 10 steps on the eval episodes above.
+Qwen3.5-9B: 16 groups per step, lr 1e-5, 2 GPUs. Qwen3.5-27B: 8 groups per step, lr 5e-6, 4 GPUs (trainer on two,
+vLLM tensor-parallel on two).
+
+![RL curves](../assets/xap/rl_curves_ml10.png)
+
+| Step | 9B training | 9B held-out | 27B training | 27B held-out |
+|---|---|---|---|---|
+| 0 (zero-shot) | 0.12 | 0.19 | 0.51 | 0.56 |
+| 10 | 0.25 | 0.20 | 0.54 | 0.43 |
+| 20 | 0.25 | 0.29 | 0.61 | 0.44 |
+| 30 | 0.19 | 0.42 | 0.65 | 0.52 |
+| 40 | 0.31 | 0.33 | 0.58 | 0.57 |
+| 50 | 0.40 | 0.35 | | |
+| 60 | 0.55 | 0.49 | | |
+| 70 | 0.59 | 0.50 | | |
+| 80 | **0.62** | **0.62** | | |
+
+Both runs were still going when this was written (capped at 300 steps; resumable). The 9B was still rising at
+step 80, before the plateau rule applies (from step 120); the 27B's 3-eval means at step 40 are 0.61 training / 0.51
+held-out, against 0.51 / 0.56 at step 0.
+
+**What RL changed.** The 9B code writer started with half its replies invalid (rationales that ran past 4096 tokens,
+`get_action` reading an `obs` it never stored) and RL first removed those (invalid 0.76 -> 0.06 of rollouts by step 45;
+replies 13.8k -> 6.3k characters by step 30, then back to ~12k with longer rationales). Its programs then converged on
+the generic strategy the reference programs show: move to the object, close the gripper, carry it to the goal (or, for
+doors and buttons, move to the goal). That strategy transfers: at step 80 the held-out tasks score door-close 1.0,
+sweep-into 1.0, shelf-place 0.90, lever-pull 0.22, drawer-open 0, the same 0.61-0.62 as the hand-written
+`grab_and_carry`. A program it writes at step 60 for door-close (held-out), whole:
+
+```python
+class Program:
+    def __init__(self):
+        self.goal_xyz = None
+        self.obj_xyz = None
+        self.phase = 0  # 0: approach, 1: grasp, 2: push
+
+    def set_task(self, instruction, obs, vision):
+        self.goal_xyz = obs["goal"]["xyz"]
+        objects = obs["scene_graph"]["objects"]
+        self.obj_xyz = objects[0]["xyz"] if objects else [0.0, 0.0, 0.0]
+        self.phase = 0
+
+    def get_action(self):
+        if self.phase == 0:
+            action = {"control": "move", "xyz": self.obj_xyz, "gripper": 1.0}
+            self.phase = 1
+        elif self.phase == 1:
+            action = {"control": "gripper", "value": -1.0}
+            self.phase = 2
+        else:
+            action = {"control": "move", "xyz": self.goal_xyz, "gripper": -1.0}
+            self.phase = 3
+        return action
+
+    def update_step(self, outcome, obs, vision):
+        pass
+```
+
+(88 env steps, success; trimmed of its comments and type hints.) The 27B started near that level and moves less.
+
+**Cost per step** (g6e, L40S 48 GB; means over 20 steps): 9B, 16 x 8 programs, 117 trained sequences, 427k tokens:
+rollout 416 s (generation plus DAPO resampling; the episodes themselves take seconds on 16 CPU workers), update 338 s,
+about 12.5 min per step on 2 GPUs (0.42 GPU-hours), plus a 5 min eval every 10 steps. 27B, 8 x 8 programs: rollout
+567 s, update 437 s, about 17 min per step on 4 GPUs (1.1 GPU-hours), plus a 17 min eval (200 greedy programs on vLLM
+tensor-parallel 2).
+
+### Comparison (ML10, success)
+
+| Policy | Training tasks | Held-out tasks (zero-shot) |
+|---|---|---|
+| Turn-by-turn Qwen3.5-4B, cloned + RL, object and goal in text (the recipe) | 0.99 | 0.38 |
+| PEAR's 27B checkpoint, RL (xhigh reasoning) | 0.42 | 0.49 |
+| Metaworld WAM's own policy | 0.86 | 0.15 |
+| `grab_and_carry`, one hand-written 10-line program | 0.70 | 0.61 |
+| Qwen3.5-9B code writer: zero-shot / evolved / RL step 80 | 0.12-0.14 / 0.57 / **0.62** | 0.13-0.19 / 0.00 / **0.62** |
+| Qwen3.5-27B code writer: zero-shot / evolved / RL step 40 | 0.51-0.52 / 0.71 / 0.58 | 0.50-0.56 / 0.53 / 0.57 |
+
+### Open problems
+
+- **The interface gives a lot away.** With the object's and the goal's positions, one generic program scores 0.70 /
+  0.61. RL on the 9B found that program; nothing yet beats it on held-out tasks. Tasks it cannot do need something
+  else: drawer-open (pull a handle away from the goal direction), lever-pull, basketball, peg-insert-side, and the
+  hand cannot follow a hinge (door-open by grabbing the handle and moving straight to the goal works only some of the
+  time).
+- **Greedy evals are one program per task.** A held-out task's score is close to all or nothing and moves by 0.3-0.8
+  between evals (27B shelf-place 0.70, 0.35, 0.15, 0.40, 0.70). Several programs per task (sampled), or pooling evals,
+  would give tighter numbers.
+- **Positions, not perception.** Programs read Metaworld's object position, and the goal, which ML benchmarks hide,
+  as our turn-by-turn recipe does. A version that finds objects in the image (`vision.detect` on a perception server)
+  is the harness's intended setting and is not tried here.
+- **The WAM as a motor skill.** Bound as the `policy` control it raises training-task programs (the gate starts from
+  it on 6 of 10 tasks), but each call costs a WAM forward pass and a render; on CPU a policy-heavy program took hours
+  per evolution candidate.
+- **RL cost.** Every step sends the full 2.5k-token prompt and up to 4096 generated tokens per program; most of a
+  step is generation and the update, not the simulator.

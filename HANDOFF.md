@@ -84,6 +84,7 @@ code.
   (answer-only clones: 0.04). It did **not** hold: at step 40 door-close was back to 0.04 while the training tasks kept
   improving. The reasoning still read the instruction correctly, but the moves drifted toward the training tasks'.
   Making such transfer stick is open.
+- **Policy code (X-as-Policies) transfers too.** A code writer writes a `class Program` per task that drives the simulator through move / gripper primitives, reading the object's and goal's positions ([docs/harness/x_as_policies.md](docs/harness/x_as_policies.md), `env=xap_metaworld`). Zero-shot Qwen3.5-27B: ML10 0.52 / 0.50, ML45 0.41 / 0.46; one hand-written 10-line generic program (grab the object, carry it to the goal) 0.70 / 0.61. GRPO on the program writer (one program per rollout) takes Qwen3.5-9B from 0.12 / 0.19 to 0.62 / 0.62 by step 80 (runs continuing), by converging on that generic program.
 - **Protocol: held-out tasks are zero-shot.** No adaptation phase on the held-out tasks (no RL or cloning on them),
   by the project owner's decision; every held-out number here and in the PDF is zero-shot.
 
@@ -263,6 +264,7 @@ and so are `secret_env` (e.g. `WANDB_API_KEY`), copied from your shell at submit
 |---|---|---|
 | `vlmrl-rlpear-low-ml10`, `-ml45` | RL from PEAR's 27B checkpoint, low reasoning effort | ML10 0.63 / 0.46 at step 160, still rising; ML45 plateaued at ~0.46 / 0.36–0.43 (kept running as a control) |
 | `vlmrl-rlpear-adapt-low-ml45`, `-medium-ml45` | the ML45 run continued from step 100 with adaptive task sampling / medium effort | 0.51 / 0.45 and 0.53 / 0.50 at step 20 |
+| `xap-rl-q35-9b-ml10`, `xap-rl-q35-27b-ml10` | RL on a code writer (X-as-Policies: the reply is a program, run as one episode; `env=xap_metaworld`, [docs](docs/harness/x_as_policies.md)) | 9B: 0.12 / 0.19 zero-shot -> 0.62 / 0.62 at step 80, still rising; 27B: 0.51 / 0.56 -> 0.58 / 0.57 at step 40 |
 | `metaworld-wamrl-*-ml10` (6 runs) | VLM-RL through the learned ML10 WAM from the object-and-goal clone: {online, offline} × {`pref_wam_obj`, `action_align`, `pref_vlm_judge`}; the simulator run from the same clone reached 0.99 / 0.38 | all at step 0–2 (0.89 / 0.33–0.38 at step 0); online `pref_wam_obj` runs on puget, the rest on AWS Batch |
 | `vlmrl-rlthink-q35-9b-ml10` | RL from Qwen3.5-9B with native thinking capped at 4096 tokens | 98% of replies unfinished at step 1 (0.0 / 0.0); stop it if that rate does not fall by step 10–20 |
 
