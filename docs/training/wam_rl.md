@@ -48,6 +48,19 @@ The 4B judge is near chance on imagined frames (and answers the same letter for 
 blurred final frames rarely show whether the task finished. `pref_wam_obj`'s weak tasks are reach (the object is not
 what moves) and door-open (the door's motion is poorly imagined).
 
+## Short horizons and keeping the WAM honest
+
+* **One move per imagined episode** (`env_kwargs.max_turns=1` with `start: offline`): every training episode starts at
+  a recorded state, the policy makes one move, the WAM imagines one step, and the reward scores that outcome. Long
+  imagined rollouts compound the WAM's errors; one step does not. Give the eval sets their own `max_turns` (e.g.
+  `++eval_sets.train_tasks.max_turns=15`) so evaluation in the simulator keeps full episodes, and use more groups per
+  step (episodes are short).
+* **Refreshing the WAM on real episodes** (`wam_refresh_sets=[train_tasks]`): after each eval, the WAM is fine-tuned on
+  the current policy's real episodes from those eval sets (training tasks only; held-out sets are refused), mixed with
+  replay shards (`wam_kwargs.replay`), for `wam_kwargs.refresh_steps` steps (`MetaWorldWAM.update`; `restore` on resume).
+  This targets the WAM's optimism where the policy goes: through an unrefreshed ML10 WAM, rollouts were imagined as
+  successes 94–99% of the time while the simulator measured about 89%.
+
 ## Evaluation
 
 Keep evaluation in the real simulator: give the eval sets `role: eval`, which makes `metaworld_wam` return the plain
