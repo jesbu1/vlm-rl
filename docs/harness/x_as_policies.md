@@ -162,8 +162,12 @@ so the held-out programs with cards are the plain ones.
 **With the WAM as base policy** (`--base_policy '{"kind": "wam", ...}'`, the ML10 WAM, 27B): the gate's fourth part scores
 the policy-alone wrapper (`{"control": "policy", ...}` until the episode ends). On the training seeds it solves 88 of
 100 episodes (the WAM's own 0.86), and evolution starts from it on 6 of the 10 tasks (sweep and window-open: wrapper 10
-/ 10, the model's draft 0 / 10); peg-insert-side goes 6 -> 9 and pick-place 9 -> 10 in later rounds. Its eval-set
-numbers are pending (a second job with the WAM on the GPU; on the CPU a policy-heavy candidate took hours to score).
+/ 10, the model's draft 0 / 10); peg-insert-side goes 6 -> 9 and pick-place 9 -> 10 in later rounds. On the eval episodes the evolved programs score **0.95** on the training tasks (drafts 0.45; basketball
+0.8, push 0.7, the other eight 1.0), above the WAM alone (0.86) and evolution without it (0.71). The held-out
+programs, written zero-shot with the policy control available, score 0.49 (door-close and drawer-open 1.0, lever-pull
+0.22): the WAM's own held-out skill is 0.15, so there is little for a program to orchestrate there. 41 model calls
+(120k / 114k tokens), 26 min; with the WAM on the CPU a policy-heavy candidate took hours to score, so it runs on the
+GPU next to vLLM (`--max-num-seqs 64` at 0.7 GPU memory).
 
 ### RL on the code writer
 
@@ -244,6 +248,7 @@ tensor-parallel 2).
 | Turn-by-turn Qwen3.5-4B, cloned + RL, object and goal in text (the recipe) | 0.99 | 0.38 |
 | PEAR's 27B checkpoint, RL (xhigh reasoning) | 0.42 | 0.49 |
 | Metaworld WAM's own policy | 0.86 | 0.15 |
+| Qwen3.5-27B programs with the WAM as `policy` control, evolved (held-out zero-shot) | 0.95 | 0.49 |
 | `grab_and_carry`, one hand-written 10-line program | 0.70 | 0.61 |
 | Qwen3.5-9B code writer: zero-shot / evolved / RL step 80 | 0.12-0.14 / 0.57 / **0.62** | 0.13-0.19 / 0.00 / **0.62** |
 | Qwen3.5-27B code writer: zero-shot / evolved / RL step 40 | 0.51-0.52 / 0.71 / 0.58 | 0.50-0.56 / 0.53 / 0.57 |
@@ -266,8 +271,8 @@ library they are 0.90 / 0.79. A library of generic skills does in the prompt wha
 - **Positions, not perception.** Programs read Metaworld's object position, and the goal, which ML benchmarks hide,
   as our turn-by-turn recipe does. A version that finds objects in the image (`vision.detect` on a perception server)
   is the harness's intended setting and is not tried here.
-- **The WAM as a motor skill.** Bound as the `policy` control it raises training-task programs (the gate starts from
-  it on 6 of 10 tasks), but each call costs a WAM forward pass and a render; on CPU a policy-heavy program took hours
-  per evolution candidate.
+- **The WAM as a motor skill.** Bound as the `policy` control it takes evolved training-task programs to 0.95, but
+  the held-out programs gain nothing (0.49): the WAM itself barely transfers (0.15), and a program written zero-shot
+  cannot know when its policy will work. Each call also costs a WAM forward pass and a render (GPU only).
 - **RL cost.** Every step sends the full 2.5k-token prompt and up to 4096 generated tokens per program; most of a
   step is generation and the update, not the simulator.
