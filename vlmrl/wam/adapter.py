@@ -236,6 +236,28 @@ class MetaWorldWAM:
         return a.astype(np.float32)
 
     @torch.no_grad()
+    def goal_action(self, states: list[dict], targets, steps: int | None = None, unconditional: bool = True) -> np.ndarray:
+        """Moves toward commanded targets, from a model trained with hindsight targets (``model.target_dim``):
+        ``targets`` (N, 4) = where the hand should get (dx, dy, dz cm from the hand, camera frame) and the grip
+        command on the way (+1 open, -1 close, 0 none). The model picks the move (how to approach, when to grip) the
+        data took toward such targets; ``unconditional``: without the instruction (a task-agnostic motor prior)."""
+        assert self.cfg.target_dim, "this checkpoint has no target input (train with model.target_dim and p_goal)"
+        from vlmrl.wam.train import goal_target
+        t = np.asarray(targets, np.float32).reshape(len(states), -1)
+        tg = torch.as_tensor(goal_target(t[:, :3], np.sign(t[:, 3]) if t.shape[1] > 3 else 0.0), device=self.dev)
+        out = []
+        for i in range(0, len(states), self.bs):
+            hist, past, st, text = self._batch(states[i:i + self.bs])
+            if unconditional:
+                text = torch.zeros_like(text)
+            _, _, _, a = sample(self.model, self.ab, steps or self.policy_steps, "policy", text, hist, past, st,
+                                generator=self.gen, target=tg[i:i + self.bs])
+            out.append((a * self.a_std + self.a_mean).cpu().numpy())
+        a = clip_move(np.concatenate(out), self.max_delta)
+        a[:, 3] = np.where(np.abs(a[:, 3]) < 0.5, 0.0, np.sign(a[:, 3]))
+        return a.astype(np.float32)
+
+    @torch.no_grad()
     def observe(self, states: list[dict], actions, observations: Sequence[Obs | dict]) -> list[dict]:
         """Advance states with real observations (``Obs`` or ``obs_fields`` dicts) after the executed moves (closed-loop
         control with the real env, or teacher-forced evaluation)."""

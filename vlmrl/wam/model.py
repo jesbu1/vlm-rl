@@ -61,6 +61,7 @@ class WAMConfig:
     num_timesteps: int = 1000
     beta_start: float = 1e-4
     beta_end: float = 0.02
+    target_dim: int = 0        # > 0: the move can be conditioned on a target (offset xyz / 10 cm, grip, present flag)
 
     @property
     def n_past(self) -> int:
@@ -195,15 +196,17 @@ class WAMDiT(nn.Module):
         self.text = mlp(cfg.text_dim, d)
         self.past = mlp(cfg.n_past * cfg.action_dim, d)
         self.cur_state = mlp(cfg.state_dim, d)
+        self.target = mlp(cfg.target_dim, d) if cfg.target_dim else None
         self.blocks = nn.ModuleList([Block(d, cfg.heads, cfg.dropout) for _ in range(cfg.depth)])
         self.norm = nn.LayerNorm(d)
         self.frame_out = nn.Linear(d, p * p * C)
         self.action_out, self.state_out, self.success_out = nn.Linear(d, cfg.action_dim), nn.Linear(d, cfg.state_dim), nn.Linear(d, 1)
 
-    def forward(self, z, a, s, t_obs, t_act, text, history, past, state, hist_level=None):
+    def forward(self, z, a, s, t_obs, t_act, text, history, past, state, hist_level=None, target=None):
         """One denoising step. z: noisy next latent [B,C,H,W]; a: noisy move [B,A]; s: noisy next state [B,S];
         t_obs / t_act: [B] timesteps; text [B,T]; history [B,K,C,H,W] (last = current frame); past [B,P,A];
-        state [B,S]; hist_level [B] noise std added to the history (training augmentation; None = 0).
+        state [B,S]; hist_level [B] noise std added to the history (training augmentation; None = 0); target
+        [B, target_dim] (models with ``target_dim``; None = no target, all zeros).
         Returns v-predictions (frame, move, state) and the success logit [B]."""
         B, C, H, W = z.shape
         p = self.cfg.patch
@@ -213,6 +216,8 @@ class WAMDiT(nn.Module):
         lvl = hist_level if hist_level is not None else torch.zeros(B, device=z.device)
         c = (self.t_obs(t_obs) + self.t_act(t_act) + self.text(text) + self.past(past.flatten(1))
              + self.cur_state(state) + self.t_hist(lvl * 1000))
+        if self.target is not None:
+            c = c + self.target(target if target is not None else torch.zeros(B, self.cfg.target_dim, device=z.device))
         for blk in self.blocks:
             x = blk(x, c)
         x = self.norm(x)
@@ -241,7 +246,8 @@ def _ddim(x, v, a, a_prev):
 
 
 @torch.no_grad()
-def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state, action=None, generator=None):
+def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state, action=None, generator=None,
+           target=None):
     """Deterministic DDIM. ``mode="world"``: ``action`` (normalized) is given clean -> (next latent, next state,
     success logit, None). ``mode="policy"``: the observation stays pure noise -> (None, None, None, move)."""
     assert mode in ("world", "policy")
@@ -259,7 +265,7 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
         tb = t.expand(B)
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):   # as in training
             out = model(z, a, s, t_max if mode == "policy" else tb, t0 if mode == "world" else tb,
-                        text, history, past, state)
+                        text, history, past, state, target=target)
         vz, va, vs, logit = (o.float() for o in out)
         a_t = ab[t]
         a_prev = ab[ts[i + 1]] if i + 1 < steps else torch.ones((), device=dev)

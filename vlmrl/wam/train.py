@@ -164,7 +164,11 @@ class WAMTrainConfig:
     weight_decay: float = 0.01
     ema: float = 0.999
     p_world: float = 0.5                          # world samples (move given clean); the rest are policy samples
-    p_policy: float = 0.5                         # (1 - p_world - p_policy: joint samples, both timesteps random)
+    p_policy: float = 0.5                         # (1 - p_world - p_policy - p_goal: joint samples)
+    p_goal: float = 0.0                           # goal samples (model.target_dim > 0): the executed move, given a
+                                                  # hindsight target = where the hand got 1..goal_horizon moves later
+    goal_horizon: int = 3
+    goal_text_dropout: float = 0.5                # goal samples: instruction zeroed with this prob. (motor prior)
     hist_noise: float = 0.3                       # history latents get noise of std U(0, hist_noise), told to the model
     hist_dropout: float = 0.1                     # older history frames (not the current one) zeroed with this prob.
     text_dropout: float = 0.1                     # instruction zeroed with this prob. (an unconditional model too)
@@ -229,16 +233,43 @@ class Transitions:
         self.success = T(s["success"][self.rows + 1])
         self.text = T(text)
         self.cur = T(self.rows, torch.long)
+        if mcfg.target_dim:                     # hindsight targets, one per horizon k = 1 .. goal_horizon
+            last = first + data.ep_len[ep] - 1
+            R = np.asarray(data.frame, np.float64)
+            grip_cmd = np.sign(np.nan_to_num(s["action"][:, 3]))
+            tg = []
+            for k in range(1, cfg.goal_horizon + 1):
+                r = np.minimum(self.rows + k, last[self.rows])
+                off = (s["state"][r, :3] - s["state"][self.rows, :3]) @ R           # world -> action frame (R columns)
+                g = np.array([next((grip_cmd[j] for j in range(r0 + kk - 1, r0 - 1, -1) if grip_cmd[j] != 0), 0.0)
+                              for r0, kk in zip(self.rows, r - self.rows)])
+                tg.append(goal_target(off, g))
+            self.goal = T(np.stack(tg, 1))                                                # [M, H, target_dim]
 
     def __len__(self):
         return len(self.rows)
 
-    def batch(self, idx):
+    def batch(self, idx, generator=None):
         h = self.hist[idx]
-        return {"history": self.z[h].float(), "z": self.z[self.next[idx]].float(), "state": self.state[self.cur[idx]],
-                "next_state": self.state[self.next[idx]], "past": self.past[idx], "act": self.act[idx],
-                "label": self.label[idx], "label_ok": self.label_ok[idx], "success": self.success[idx],
-                "text": self.text[idx]}
+        b = {"history": self.z[h].float(), "z": self.z[self.next[idx]].float(), "state": self.state[self.cur[idx]],
+             "next_state": self.state[self.next[idx]], "past": self.past[idx], "act": self.act[idx],
+             "label": self.label[idx], "label_ok": self.label_ok[idx], "success": self.success[idx],
+             "text": self.text[idx]}
+        if hasattr(self, "goal"):
+            k = torch.randint(self.goal.shape[1], (len(idx),), device=self.goal.device, generator=generator)
+            b["target"] = self.goal[idx, k]
+        return b
+
+
+GOAL_SCALE = 10.0      # cm: target offsets are divided by this
+
+
+def goal_target(offset_cm, grip) -> np.ndarray:
+    """The target input: offset xyz (cm, the action frame) / GOAL_SCALE, the grip command toward it (+1 open, -1
+    close, 0 none), and a 'present' flag (all zeros = no target)."""
+    offset_cm = np.asarray(offset_cm, np.float32).reshape(-1, 3)
+    grip = np.asarray(grip, np.float32).reshape(-1, 1)
+    return np.concatenate([offset_cm / GOAL_SCALE, grip, np.ones_like(grip)], 1).astype(np.float32)
 
 
 def compute_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
@@ -264,10 +295,13 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
     u = rand(B)
     world = u < cfg.p_world
     policy = (u >= cfg.p_world) & (u < cfg.p_world + cfg.p_policy)
+    goal = ((u >= cfg.p_world + cfg.p_policy) & (u < cfg.p_world + cfg.p_policy + cfg.p_goal)
+            if "target" in b else torch.zeros(B, dtype=torch.bool, device=dev))
     t_act = torch.where(world, 0, t_act)
-    t_obs = torch.where(policy, T - 1, t_obs)
-    a0 = torch.where(policy[:, None], b["label"], b["act"])
+    t_obs = torch.where(policy | goal, T - 1, t_obs)
+    a0 = torch.where(policy[:, None], b["label"], b["act"])     # goal samples: the executed move (hindsight)
     a_mask = torch.where(policy, b["label_ok"], (~world).float())
+    target = b["target"] * goal[:, None].float() if "target" in b else None
     nz = lambda x: torch.randn(x.shape, device=dev, generator=generator)
     z_t, vz = add_noise(b["z"], t_obs, ab, nz(b["z"]))
     s_t, vs = add_noise(b["next_state"], t_obs, ab, nz(b["next_state"]))
@@ -280,9 +314,10 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
             hist = hist.masked_fill(drop, 0.0)
         level = rand(B) * cfg.hist_noise
         hist = hist + level.view(-1, 1, 1, 1, 1) * nz(hist)
-        text = text * (rand(B, 1) >= cfg.text_dropout).float()
+        p_drop = torch.where(goal, cfg.goal_text_dropout, cfg.text_dropout)
+        text = text * (rand(B) >= p_drop).float()[:, None]
     with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
-        pz, pa, ps, logit = model(z_t, a_t, s_t, t_obs, t_act, text, hist, b["past"], b["state"], level)
+        pz, pa, ps, logit = model(z_t, a_t, s_t, t_obs, t_act, text, hist, b["past"], b["state"], level, target=target)
     lf = ((pz.float() - vz) ** 2).mean()
     ls = ((ps.float() - vs) ** 2).mean()
     la = (((pa.float() - va) ** 2).mean(1) * a_mask).sum() / a_mask.sum().clamp_min(1.0)

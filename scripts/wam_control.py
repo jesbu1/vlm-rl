@@ -112,6 +112,8 @@ def run_project(wam, a) -> dict:
     rng = np.random.default_rng(a.seed)
     configs = [(src, s, "sdedit") for src in a.sources.split(",") for s in [float(x) for x in a.strengths.split(",")]]
     configs += [(src, s, "invert") for src in a.sources.split(",") for s in [float(x) for x in a.invert.split(",") if x]]
+    if a.goal:
+        configs = [(src, 0.0, "sdedit") for src in a.sources.split(",")] + [(src, 1.0, "goal") for src in a.sources.split(",")]
     env = _env()
     out = {}
     try:
@@ -139,8 +141,12 @@ def run_project(wam, a) -> dict:
                         cmd = straight_intent([obs[k] for k in active], flags)
                         for k, f in zip(active, flags):
                             grasped[k] = f
-                    moves = project(wam, [states[k] for k in active], cmd, strength, mode, a.proj_steps,
-                                    unconditional=a.unconditional)
+                    if mode == "goal":           # the command as a target for a target-conditioned WAM
+                        moves = wam.goal_action([states[k] for k in active], cmd, a.proj_steps,
+                                                unconditional=a.unconditional)
+                    else:
+                        moves = project(wam, [states[k] for k in active], cmd, strength, mode, a.proj_steps,
+                                        unconditional=a.unconditional)
                     results = env.step(active, list(moves))
                     new = wam.observe([states[k] for k in active], moves, [r.obs for r in results])
                     still = []
@@ -178,6 +184,7 @@ def main():
     ap.add_argument("--proj_steps", type=int, default=10)
     ap.add_argument("--unconditional", action="store_true", help="project onto the policy without the instruction")
     ap.add_argument("--splits", default="train,test")
+    ap.add_argument("--goal", action="store_true", help="the raw command vs the command as a target (target_dim WAM)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     from vlmrl.remote import local_copy

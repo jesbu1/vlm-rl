@@ -289,3 +289,27 @@ def test_wam_control_inverse_dynamics_and_projection(ckpt, shards):
         out = project(wam, states, cmd, 0.5, mode, steps=4, unconditional=uncond)
         assert out.shape == (3, 4) and set(np.unique(out[:, 3])) <= {-1.0, 1.0}
         assert (np.linalg.norm(out[:, :3], axis=1) <= 10.0 + 1e-4).all()
+
+
+def test_target_conditioned_wam_trains_and_steers(shards, tmp_path):
+    import dataclasses
+    d, paths = shards
+    vae = train_vae(VAETrainConfig(data=paths, out=str(tmp_path / "vae.pt"), vae=TINY_VAE, steps=2, batch=4,
+                                   max_frames=40, val_frames=8, log_every=2, device="cpu"))
+    out = train_wam(WAMTrainConfig(data=paths, vae=vae, out=str(tmp_path / "wam"), steps=3, batch=8, eval_every=3,
+                                   sample_steps=2, text_model=None, val_frac=0.2, device="cpu", p_world=0.4,
+                                   p_policy=0.3, p_goal=0.3, model=dataclasses.replace(TINY_WAM, target_dim=5)))
+    from vlmrl.wam.adapter import MetaWorldWAM
+    from vlmrl.wam.train import goal_target
+    wam = MetaWorldWAM(out, device="cpu", sample_steps=2, policy_steps=2)
+    data = D.load_episodes(paths)
+    states = wam.init(data.start_states(data.ep_first[:3]))
+    moves = wam.goal_action(states, [[5.0, 0.0, 0.0, -1.0]] * 3)
+    assert moves.shape == (3, 4) and np.isfinite(moves).all() and set(np.unique(moves[:, 3])) <= {-1.0, 0.0, 1.0}
+    assert np.allclose(goal_target([[10.0, 0, 0]], [-1.0]), [[1.0, 0, 0, -1.0, 1.0]])
+    with pytest.raises(AssertionError):                              # a checkpoint without the target input
+        MetaWorldWAM(str(tmp_path / "missing") if False else wam_ckpt_without_target(d), device="cpu").goal_action(states, [[1, 0, 0, 0]] * 3)
+
+
+def wam_ckpt_without_target(d):
+    return str(d / "wam" / "wam.pt")
