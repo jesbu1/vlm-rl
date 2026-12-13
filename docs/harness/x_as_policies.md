@@ -127,7 +127,7 @@ that raised, overran a deadline or sent an action the contract refuses.
 | Qwen3.5-9B, greedy | 0.14 (reach 0.8, drawer-close 0.5) | 0.13 (door-close 0.52) | 0.50 / 0.60 | 0.12 | 0.01 |
 | Qwen3.5-9B, T = 1 | 0.05 | 0.05 | 0.80 / 0.79 | | |
 | Qwen3.5-9B, thinking (T = 0.6, 16k tokens) | 0.14 | 0.09 | 0.47 / 0.52 | | |
-| **Qwen3.5-27B, greedy** | **0.52** | **0.50** | 0.03 / 0.16 | ML45_27B_TRAIN | ML45_27B_HO |
+| **Qwen3.5-27B, greedy** | **0.52** | **0.50** | 0.03 / 0.16 | **0.41** | **0.46** (door-lock 0.72, hand-insert 0.65, box-close 0.50, bin-picking 0.39) |
 | Qwen3.5-27B, T = 1 | 0.41 | 0.41 | 0.27 / 0.24 | | |
 
 Qwen3.5-27B greedy, per task. Training: reach 1.0, door-open 0.93, drawer-close 0.88, button-press-topdown 0.77,

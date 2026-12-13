@@ -11,6 +11,7 @@ groups_per_step: 16
 group_size: 8
 max_resample_rounds: 2
 max_new_tokens: 4096
+vllm_request_timeout: 3600     # an eval sends 200 long generations at once; queued ones wait (27B TP2: ~11 min)
 micro_batch_size: 1
 temperature: 1.0
 loss_agg: traj_mean
