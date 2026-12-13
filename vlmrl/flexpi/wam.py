@@ -41,6 +41,7 @@ class ImaginedLibero:
         self.fp, self.root, self.max_delta, self.size, self.radius = fp, data_root, max_delta, image_size, radius
         self.slots: dict[int, dict] = {}
         self._ids = itertools.count()
+        self._epoch = 0                    # wam_init calls so far: slots of older ones are dropped
         self._episodes: dict = {}
         self._goal_feat: dict = {}
 
@@ -96,7 +97,7 @@ class ImaginedLibero:
         sid = next(self._ids)
         s = {"suite": suite, "task_index": int(task_index), "instruction": str(instruction), "agent": agent,
              "wrist": wrist, "depth_a": depth_a, "depth_w": depth_w, "state": np.asarray(state, np.float64).copy(),
-             "steps": 0}
+             "steps": 0, "epoch": self._epoch}
         s["grip"] = -1.0 if s["state"][6] > 0.02 else 1.0
         self.slots[sid] = s
         return sid
@@ -143,6 +144,10 @@ class ImaginedLibero:
 
     # ------------------------------------------------------------------ protocol
     def wam_init(self, msg):
+        """New episodes; the episodes of all but the last earlier ``wam_init`` are forgotten (a trainer's rollouts are
+        done with them by then)."""
+        self._epoch += 1
+        self.slots = {i: s for i, s in self.slots.items() if s["epoch"] >= self._epoch - 1}
         ids, frames = [], []
         for st in msg["start_states"]:
             d = self._episode(st["suite"], int(st["episode"]))

@@ -1,0 +1,21 @@
+# @package _global_
+# Offline VLM-RL on LIBERO through Flex-π fine-tuned as an action-conditioned world model (vlmrl.flexpi.wam, served on
+# wam_url; docs/environments/libero.md): training episodes start from frames of Flex-π's LIBERO dataset (the training
+# tasks' episodes, dataset_root) and every move is imagined; evaluation (greedy, zero-shot on held-out tasks and
+# LIBERO-PRO) runs in the real simulator through vlmrl.flexpi.server, as libero_flexpi. The VLM sees no goal-object
+# positions (imagination does not track objects): start from a clone trained with object_text=false.
+defaults:
+  - libero_flexpi
+env: libero_wam
+env_kwargs:
+  wam_url: http://localhost:8780
+  dataset_root: ???
+  start_frac: 0.3
+  object_text: false
+  max_turns: 16              # imagined episodes never end early (no success signal)
+eval_sets:
+  all: {role: eval, max_turns: 24}
+# DINOv3 similarity of the last imagined frame to the task's successful dataset final frames
+reward: goal_sim
+bc_steps: 0
+out_dir: runs/libero_flexpi_wam

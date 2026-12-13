@@ -57,9 +57,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("metrics")
     p.add_argument("--json", default=None)
+    p.add_argument("--prefix", default="eval", help="the eval set's log prefix (named sets: eval/<name>)")
     a = p.parse_args()
     rows = [json.loads(l) for l in open(a.metrics) if l.strip()]
-    evals = summarize(rows)
+    evals = summarize(rows, a.prefix)
     keys = sorted({k for e in evals for k in e if k != "step"})
     print("step " + " ".join(f"{k:>14s}" for k in keys))
     for e in evals:
