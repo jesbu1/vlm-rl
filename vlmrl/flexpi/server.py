@@ -59,6 +59,17 @@ def readable(name: str) -> str:
     return name.replace("_", " ")
 
 
+def goal_objects(goal_state, hand: np.ndarray) -> list[dict]:
+    """The VLM's object lines: each goal object and target (``[(obj_pos, target_pos)]``, the BDDL goal's) relative to
+    the hand, named in words, in the move frame (cm)."""
+    objs = []
+    for (on, tn), (op, tp) in goal_state:
+        for name, pos in ((on, op), (tn, tp)):
+            if readable(name) not in [x["name"] for x in objs]:
+                objs.append({"name": readable(name), "offset": (VLM_TO_WORLD.T @ (pos - hand) * 100.0).astype(np.float32)})
+    return objs
+
+
 def budget(suite: str) -> int:
     return SUITE_STEPS.get("_".join(suite.split("_")[:2]), 400)
 
@@ -131,11 +142,7 @@ class _Worker:
         o = s.obs
         env = self.env(s.key)[0]
         p = eef(o)
-        objs = []
-        for (on, tn), (op, tp) in zip(s.goals, self._goal_state(env, s)):
-            for name, pos in ((on, op), (tn, tp)):
-                if readable(name) not in [x["name"] for x in objs]:
-                    objs.append({"name": readable(name), "offset": (VLM_TO_WORLD.T @ (pos - p) * 100.0).astype(np.float32)})
+        objs = goal_objects(zip(s.goals, self._goal_state(env, s)), p)
         state = np.r_[p * 100.0, float(np.clip(o["robot0_gripper_qpos"][0] / 0.04, 0, 1))].astype(np.float32)
         return {"image": vlm_image(o, self.cfg.get("image_size", 256)), "state": state,
                 "extras": {"moved": s.moved.astype(np.float32), "grip": s.mover.grip, "instruction": s.text,

@@ -140,32 +140,35 @@ def test_collect_move_mix():
     assert np.all(norms <= 15.0 + 1e-6) and np.mean([np.allclose(x, e) for x in moves]) > 0.2
 
 
-def test_libero_wam_dataset_starts(tmp_path):
+def test_libero_wam_start_records(tmp_path):
     import json
-    from vlmrl.envs.libero_wam import DatasetStarts
-    d = tmp_path / "libero_goal_no_noops_lerobot" / "meta"
-    d.mkdir(parents=True)
-    (d / "info.json").write_text(json.dumps({"chunks_size": 1000}))
-    (d / "tasks.jsonl").write_text("\n".join(json.dumps({"task_index": i, "task": f"task {i}"}) for i in range(2)))
-    (d / "episodes.jsonl").write_text("\n".join(json.dumps({"episode_index": e, "tasks": [f"task {e % 2}"], "length": 100})
-                                               for e in range(6)))
-    # benchmark task 0 is the dataset's task 1: matched by instruction, not by index
-    st = DatasetStarts(str(tmp_path), [("libero_goal", 0)], {"libero_goal:0": "task 1"}, start_frac=0.3)
-    st = st.sample(20, np.random.default_rng(0))
-    assert {s["episode"] for s in st} <= {1, 3, 5} and all(0 <= s["t"] < 30 and s["instruction"] == "task 1" for s in st)
-    assert all(s["task_id"] == 0 and s["env_name"] == "libero_goal:0" for s in st)
+    from vlmrl.envs.libero_wam import StartRecords
+    rec = lambda d, i: {"task": "libero_goal:0", "index": i, "demo": d, "instruction": "x", "ref_action": [1, 0, 0, 1],
+                        "state": [0, 0, 0, 1], "objects": []}
+    (tmp_path / "index.json").write_text(json.dumps({"tasks": {"libero_goal:0": [rec(d, i) for i, d in
+                                                                                  enumerate([0, 0, 3, 45, 49])]}}))
+    st = StartRecords(str(tmp_path), [("libero_goal", 0)], demos="0-44").sample(20, np.random.default_rng(0))
+    assert {s["index"] for s in st} <= {0, 1, 2} and all(s["env_name"] == "libero_goal:0" and s["task_id"] == 0
+                                                          for s in st)
+    held = StartRecords(str(tmp_path), [("libero_goal", 0)], demos="45-49").sample(10, np.random.default_rng(0))
+    assert {s["demo"] for s in held} <= {45, 49}
 
 
-def test_reward_probe_pairs_and_accuracy():
+def test_reward_probe_moves_and_pairs():
     m = _script("flexpi_reward_probe")
-    meta = [{"task": "a", "success": True}, {"task": "a", "success": False}, {"task": "b", "success": False},
-            {"task": "c", "success": True}, {"task": "c", "success": False}, {"task": "c", "success": False}]
-    pairs = m.episode_pairs(meta, 10, np.random.default_rng(0))
-    assert len(pairs) == 10 and {t for *_, t in pairs} == {"a", "c"}
-    assert all(meta[s]["success"] and not meta[f]["success"] and meta[s]["task"] == meta[f]["task"] == t
-               for s, f, t in pairs)
-    r = m.accuracy({0: 1.0, 1: 0.0, 3: 0.5, 4: 0.5, 5: 0.9}, [(0, 1, "a"), (3, 4, "c"), (3, 5, "c")])
-    assert r["accuracy"] == 0.5 and r["per_task"] == {"a": 1.0, "c": 0.25}
+    rng = np.random.default_rng(0)
+    ref = np.array([4.0, 0.0, -2.0, -1.0])
+    assert np.allclose(m.perturb(ref, "expert", rng), ref)
+    assert np.allclose(m.perturb(ref, "turn90", rng), [0.0, 4.0, -2.0, -1.0])
+    assert np.allclose(m.perturb(ref, "turn180", rng), [-4.0, 0.0, -2.0, -1.0])
+    assert m.perturb(ref, "other_grip", rng)[3] == 1.0
+    assert np.linalg.norm(m.perturb(ref * 4, "longer", rng)[:3]) <= 15.0 + 1e-9
+    assert m.action_align(ref, ref) == 1.0 and m.action_align(m.perturb(ref, "turn180", rng), ref) < 0.3
+    rows = [{"state": "s", "move": "expert", "truth": 1.0, "r": 0.9}, {"state": "s", "move": "turn90", "truth": 5.0,
+            "r": 0.5}, {"state": "s", "move": "half", "truth": 2.0, "r": 0.95}, {"state": "t", "move": "expert",
+            "truth": 1.0, "r": 0.1}, {"state": "t", "move": "random", "truth": 9.0, "r": 0.2}]
+    r = m.pair_accuracy(rows, "r", min_gap=2.0)                 # pairs: (expert, turn90), (half, turn90), (t: expert, random)
+    assert r["pairs"] == 3 and abs(r["accuracy"] - 2 / 3) < 1e-9
 
 
 def test_libero_plus_selection():

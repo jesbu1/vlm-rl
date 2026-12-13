@@ -213,21 +213,36 @@ def settle(env, obs, steps: int = 10):
     return obs
 
 
-def waypoints(ee: np.ndarray, grip: np.ndarray, tol: float = 0.02) -> list[tuple[np.ndarray, float]]:
+def waypoints(ee: np.ndarray, grip: np.ndarray, tol: float = 0.02, index: bool = False) -> list[tuple]:
     """A demonstration's hand path (T, 3) and gripper commands (T,) as a few moves: the path within each constant-grip
     segment simplified (Ramer-Douglas-Peucker, ``tol`` m), each segment's points with that segment's grip; where the
-    command flips, a move to the flip point with the new grip."""
+    command flips, a move to the flip point with the new grip. ``index``: ``(position, grip, step)`` triples, ``step``
+    the demonstration's step at the waypoint."""
     g = np.where(np.asarray(grip) > 0, 1.0, -1.0)
     cuts = [0] + [t for t in range(1, len(g)) if g[t] != g[t - 1]] + [len(g)]
-    out: list[tuple[np.ndarray, float]] = []
+    out: list[tuple] = []
     for a, b in zip(cuts[:-1], cuts[1:]):
         seg = ee[a:b]
         keep = _rdp(seg, tol)
         for i in keep[1:]:
-            out.append((seg[i], g[a]))
+            out.append((seg[i], g[a], a + i))
         if b < len(g):
-            out.append((ee[b], g[b]))
-    return out
+            out.append((ee[b], g[b], b))
+    return out if index else [(p, q) for p, q, _ in out]
+
+
+def expert_step(ee: np.ndarray, grip: np.ndarray, t: int, max_move: float = 0.15, tol: float = 0.02):
+    """At step ``t`` of a demonstration, the waypoint expert's move (as ``bc_steps``' expert, from the demonstration's
+    own hand position): ``(displacement m, grip, step)`` to its next waypoint, or along the path to the first point
+    ``max_move`` away when that waypoint is farther; ``step``: when the demonstration got there."""
+    wps = waypoints(ee, grip, tol, index=True)
+    nxt = next(((p, g, i) for p, g, i in wps if i > t), (ee[-1], wps[-1][1] if wps else -1.0, len(ee) - 1))
+    p, g, i = nxt
+    far = np.nonzero(np.linalg.norm(ee[t:i + 1] - ee[t], axis=1) > max_move)[0]
+    if len(far):
+        i = t + int(far[0])
+        p = ee[i]
+    return np.asarray(p - ee[t], np.float64), float(g), int(i)
 
 
 def pick_place_goals(env) -> list[tuple[str, str]]:

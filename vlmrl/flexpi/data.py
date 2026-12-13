@@ -2,8 +2,7 @@
 RGB and FFV1 depth of the agentview and wrist cameras at 512x512, 20 fps, 8-D state, 7-D actions).
 
 Frames are in the dataset's orientation (LIBERO's renders rotated 180 degrees, as Flex-π sees them). Decoding shells
-out to ``ffmpeg`` (AV1 RGB, FFV1 gray16le depth). ``offline_records`` turns episodes into start states for
-``vlmrl.envs.libero_wam`` (frames, state, instruction, the recorded next actions as the reference).
+out to ``ffmpeg`` (AV1 RGB, FFV1 gray16le depth).
 """
 from __future__ import annotations
 
@@ -68,14 +67,6 @@ def episodes_of_task(root: str, suite: str, task_index: int) -> list[int]:
     m = meta(root, suite)
     want = m["tasks"][task_index]
     return [e["episode_index"] for e in m["episodes"] if want in e["tasks"]]
-
-
-def task_index(root: str, suite: str, instruction: str) -> int:
-    """The dataset's index of the task with this instruction (the datasets number tasks in another order than the
-    benchmark)."""
-    idx = [k for k, v in meta(root, suite)["tasks"].items() if v == instruction]
-    assert idx, f"no {suite} dataset task {instruction!r}"
-    return int(idx[0])
 
 
 def env_action(a: np.ndarray) -> np.ndarray:

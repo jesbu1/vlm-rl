@@ -397,9 +397,9 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         "neg_geo_dist": lambda: info_reward("geo_dist", "last", -1.0),
         # LIBERO (vlmrl.envs.libero): how much of the BDDL goal objects' initial distance to their targets is closed
         "goal_progress": lambda: info_reward("goal_progress", "last", 1.0),
-        # LIBERO through the world model (vlmrl.flexpi.wam): DINO similarity of the last imagined frame to the task's
-        # successful dataset final frames
-        "goal_sim": lambda: info_reward("goal_sim", "last", 1.0),
+        # LIBERO, one imagined move (vlmrl.flexpi.wam.SCORES): the outcome against the demonstration's state where the
+        # waypoint expert's move ends (DINO pooled / per patch, minus the depth error) or its final frame (goal_sim)
+        **{k: (lambda k=k: info_reward(k, "last", 1.0)) for k in ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err")},
         "efficiency": lambda: efficiency_bonus(1.0, max_turns),
         # preference pipeline driven by a privileged-state oracle: prefers lower final distance, then success
         "pref_oracle_dist": lambda: preference_reward(ScoreFnPreference(

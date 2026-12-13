@@ -112,6 +112,20 @@ def test_waypoints_from_a_demo_path():
     assert [g for _, g in wps] == [-1.0, 1.0, 1.0]
     assert np.allclose(wps[0][0], ee[49]) and np.allclose(wps[1][0], ee[50]) and np.allclose(wps[-1][0], ee[-1])
     assert _rdp(ee[:50], 0.01) == [0, 49]
+    assert [i for *_, i in waypoints(ee, grip, tol=0.01, index=True)] == [49, 50, 99]
+
+
+def test_expert_step_targets_the_next_waypoint_within_reach():
+    from vlmrl.flexpi.libero_sim import expert_step
+    t = np.linspace(0, 1, 50)[:, None]
+    ee = np.r_[np.c_[t * 0.2, 0 * t, 1 - 0 * t], np.c_[0.2 + 0 * t, t * 0.1, 1 - 0.1 * t]]
+    grip = np.r_[-np.ones(50), np.ones(50)]
+    d, g, i = expert_step(ee, grip, 40, max_move=0.15, tol=0.01)       # 2 cm to the corner: the waypoint itself
+    assert i == 49 and g == -1.0 and np.allclose(d, ee[49] - ee[40])
+    d, g, i = expert_step(ee, grip, 0, max_move=0.15, tol=0.01)        # the corner is 20 cm away: 15 cm along the path
+    assert 0.15 < np.linalg.norm(d) < 0.16 and i < 49 and g == -1.0
+    d, g, i = expert_step(ee, grip, 49, max_move=0.15, tol=0.01)       # at the corner: the grip flips
+    assert i == 50 and g == 1.0
 
 
 class _ArmEnv:
