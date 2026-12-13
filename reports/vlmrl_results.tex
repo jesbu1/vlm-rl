@@ -1060,39 +1060,149 @@ are 6\,dB better than copying the last frame (MT10 PSNR 26.1 / 24.5 / 23.5\,dB a
 \label{fig:wamstrip}
 \end{figure}
 
-\textbf{Which reward can score imagined rollouts?} Pairs of recorded episodes of the same ML10 training task, one
-successful and one not; each reward ranks the pair (both orders), on the recorded final frames and on what the WAM
-imagines from the first frame with the same moves (\code{scripts/probe\_judge.py}). Accuracy is how often the
-successful episode wins (a tie counts half):
+\textbf{Which reward can score imagined rollouts?} Pairs of recorded episodes of the same ML10 training task, the
+better one first: one succeeded and one did not, or both failed and one ended with the object at least 5\,cm closer
+to its goal (the comparisons GRPO groups mostly contain). Each reward ranks the pair in both orders, on the recorded
+episodes and on what the WAM imagines from the first frame with the same moves (\code{scripts/probe\_judge.py}; 200
+pairs of each kind). Accuracy is how often the better episode wins (a tie counts half):
 
 \begin{center}\small
-\begin{tabular}{lrr}
+\resizebox{\linewidth}{!}{\begin{tabular}{lrrrr}
 \toprule
-Reward & Real episodes & Imagined by the WAM \\
+& \multicolumn{2}{c}{Success vs failure} & \multicolumn{2}{c}{Failure vs failure} \\
+Reward (judge models: Qwen3.5-4B / 9B / 27B) & real & imagined & real & imagined \\
 \midrule
-VLM judge on the final frames (Qwen3.5-4B, \code{pref\_vlm\_judge}) & 0.66 & 0.55 \\
-\quad the same, thinking first & 0.69 & 0.63 \\
-WAM success head (\code{success}) & -- & 0.85 \\
-Object-to-goal distance (true state / WAM's prediction) & 0.93 & 0.89 \\
-\code{pref\_wam\_obj}: success head, then object-to-goal, then success probability & -- & \textbf{0.92} \\
+Final frames, ``A or B'' (\code{pref\_vlm\_judge}) & .66 / .56 / .63 & .54 / .54 / .49 & .61 / .61 / .61 & .56 / .51 / .53 \\
+RL-VLM-F, two stages (analyse, then label) & .65 / .64 / .65 & .56 / .57 / .56 & .59 / .61 / .60 & .50 / .52 / .48 \\
+RL-VLM-F, one stage & .55 / .68 / .64 & .53 / .54 / .56 & .51 / .62 / .61 & .52 / .55 / .52 \\
+D\&A, describe then assess (with / without grounding) & $\approx$.50 & $\approx$.50 & $\approx$.50 & $\approx$.50 \\
+D\&A, frames to progress in one call & .53 / .73 / .65 & .53 / .55 / .58 & .50 / .51 / .58 & .48 / .47 / .49 \\
+WAM success head & -- & .80 & -- & .60 \\
+Object-to-goal distance (true / predicted state) & .93 & .85 & 1.00 & .84 \\
+\code{pref\_wam\_obj}: success head, object-to-goal, success probability & -- & \textbf{.86} & -- & \textbf{.84} \\
+\bottomrule
+\end{tabular}}
+\end{center}
+
+\noindent No VLM judge, in any format or size, ranks imagined rollouts better than 0.58: blurred final frames rarely show
+whether the task finished, and judges often answer the same letter for both orders. A larger judge does not help (27B
+$\approx$ 4B). D\&A's two-stage pipeline, built for frontier models, fails with these local models: the assessor gives
+almost every episode 0\% progress, so 93--100\% of pairs tie. The WAM's own predictions rank far better.
+\code{pref\_wam\_obj} is \code{pref\_mw\_obj}, the reward of the simulator runs, computed from the WAM's predicted state
+(its success head, the predicted object against the goal offset the policy is told at the start), so it needs no
+per-task code.
+
+\textbf{VLM-RL through the WAM} (\code{env=metaworld\_wam}, \code{configs/sweeps/metaworld\_wam\_rl.yaml}). Every
+training move of the VLM is executed by the WAM instead of the simulator; evaluation stays in the simulator. All runs
+start from the object-and-goal clone with the settings of the simulator run from it; episodes start from real resets of
+the simulator (``online'': only the first frame is real) or from recorded expert episodes at any step (``offline'': no
+simulator in training). Training / held-out tasks, mean of the last three evals:
+
+\begin{center}\small
+\begin{tabular}{lrrr}
+\toprule
+Run & Steps & Start & Last \\
+\midrule
+Simulator, \code{pref\_mw\_obj} (reference) & 190 & 0.89 / 0.34 & 0.99 / 0.38 \\
+WAM, online, \code{pref\_wam\_obj} (converged) & 120 & 0.89 / 0.33 & 0.91 / \textbf{0.40} \\
+WAM, online, \code{action\_align} & 100 & 0.89 / 0.35 & 0.87 / 0.31 \\
+WAM, offline, \code{pref\_wam\_obj} & 80 & 0.89 / 0.38 & 0.88 / 0.34 \\
+WAM, offline, \code{action\_align} & 70 & 0.89 / 0.38 & 0.87 / 0.37 \\
+WAM, online / offline, \code{pref\_vlm\_judge} (stopped) & 70 / 50 & 0.89 / 0.33--0.36 & 0.85 / 0.39, 0.84 / 0.24 \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\noindent The 4B judge is close to chance on imagined frames and gives the same letter for both orders in 41--44\% of
-pairs (a tie): blurred final frames rarely show whether the task finished. The WAM's own predictions rank far better.
-\code{pref\_wam\_obj} is \code{pref\_mw\_obj}, the reward of the simulator runs, computed from the WAM's predicted
-state (its success head, the predicted object against the goal offset the policy is told at the start), so it needs
-no per-task code. Its weak tasks are reach (0.66; the object is not what moves) and door-open (0.66; the door's motion is
-poorly imagined, Figure~\ref{fig:wamstrip}).
+\noindent Through the WAM the held-out tasks gain about as much as in the simulator (online \code{pref\_wam\_obj}: 0.33
+$\to$ 0.40, peak 0.44; drawer-open 0.6, shelf-place 0.45), but the training tasks do not improve: the WAM rates 94--99\%
+of rollouts as successes where the simulator measures about 89\%, which leaves little to learn on them. Offline starts and
+\code{action\_align} change nothing measurable, and the VLM judge slowly degrades the policy.
 
-\textbf{VLM-RL through the WAM} (\code{env=metaworld\_wam}, \code{configs/sweeps/metaworld\_wam\_rl.yaml}; queued).
-Every training move of the VLM is executed by the WAM instead of the simulator; evaluation stays in the simulator. Runs
-start from the object-and-goal clone (0.89 / 0.34 on ML10) and use the settings of the run that reached 0.99 / 0.38 by
-RL in the simulator, so the two differ only in what executes and scores the moves. Episodes start from real
-resets of the simulator (online) or from recorded expert episodes (offline: no simulator during training), with
-\code{pref\_wam\_obj}, \code{action\_align} (each move against the recorded or scripted expert's at the start state and
-the WAM's policy at imagined states) or \code{pref\_vlm\_judge}. All six were checked end to end on puget.
+\textbf{Steering the WAM through its flows} (\code{vlmrl/wam/control.py}, \code{scripts/wam\_control.py}; ML10, in the
+simulator). \emph{Inverse dynamics}: optimizing a move through the world model's deterministic sampler so that its
+predicted hand lands on a target works (predicted error 0.1\,cm), but the real hand lands 0.67\,cm from the target
+against 0.38--0.42\,cm for the straight move our controller already executes: the WAM's own error (0.75--0.9\,cm)
+bounds it. \emph{Projection}: a commanded move noised to a strength and denoised by the WAM's policy:
+
+\begin{center}\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Straight-line intent, projection strength & 0 & 0.05 & 0.1 & 0.2 & 0.3 & 1 \\
+\midrule
+Training tasks & 0.28 & 0.41 & 0.63 & 0.84 & 0.87 & 0.87 \\
+Held-out tasks & \textbf{0.23} & 0.24 & 0.06 & 0.04 & 0.03 & 0.06 \\
+No instruction in the prior: training & 0.28 & -- & 0.59 & 0.82 & 0.87 & 0.86 \\
+No instruction in the prior: held-out & 0.23 & -- & 0.07 & 0.13 & 0.18 & 0.19 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent (Straight-line intent: open, go to the object, close, carry it to the goal.) As the target of a
+target-conditioned head instead (hindsight targets, \code{model.target\_dim}): training 0.39, held-out 0.10 (0.40 /
+0.11 without the instruction). The WAM's motor prior restores the training tasks' skill but overrides a held-out command that was right
+(door-close 1.0 $\to$ 0), at every strength that helps the training tasks. Dropping the instruction does not make it
+task-agnostic: it recognises the task from the image. A head trained to reach commanded targets (hindsight relabelling,
+\code{model.target\_dim}) keeps more of the command but still loses held-out tasks and adds little on training tasks.
+Learned from ten tasks of expert data, every motor prior we tried carries those tasks' motions.
+
+\takeaway{A small WAM can stand in for the simulator in VLM-RL: held-out tasks gain as much as with the simulator, with
+a reward computed from its own predictions (\code{pref\_wam\_obj}); VLM judges cannot score its frames. It does not
+improve the training tasks, and its learned motor prior helps only on motions it was trained on.}
+
+\section{Code as policy: ASPIRE and the code writer}
+\label{sec:code}
+Instead of a move per turn, the policy writes one program per episode against a small primitive API for Metaworld
+(\code{vlmrl/harness/aspire\_metaworld.py}: the hand, the task object's and the goal's positions in camera-aligned cm;
+\code{move\_to} / \code{move\_by} through our controller in legs of at most 10\,cm; open / close), under ASPIRE's
+program rules (NVIDIA's code-as-policy harness; sandboxed, with traces). Positions are the same information the VLM's
+best recipe gets in text (the object every turn, the goal at the start), but exact and absolute, and a program runs
+closed loop until success or Metaworld's 500-step limit.
+
+\textbf{ASPIRE's loop on the training tasks.} A frontier coding agent (Claude) followed ASPIRE's iterative debugging
+on ML10's training tasks only: eight of ten worked with the first program; door-open and peg-insert-side were fixed
+from traces (approach the handle from above-front; align the held object, not the hand, with the hole). Training
+success on unseen training variations rose 0.93 $\to$ 0.98, and the fixes became a verified skill library
+(\code{vlmrl/harness/metaworld\_skills.py}: \code{pick\_and\_place}, \code{pull\_to}, \code{push\_to},
+\code{press\_down}, \code{insert\_held}, \dots; each source task re-solved by a one-line program). The same agent's
+zero-shot programs for the held-out tasks: 0.65 (drawer-open, door-close, sweep-into 1.00; shelf-place 0.24;
+lever-pull 0), with the caveat that it used its own knowledge of Metaworld for some offsets.
+
+\textbf{Open models as the code writer}, zero-shot (100 + 100 episodes; training / held-out tasks):
+
+\begin{center}\small
+\begin{tabular}{lrrr}
+\toprule
+Code writer & Greedy & Sampled (T 1.0) & Thinking \\
+\midrule
+Qwen3.5-27B + skill library & \textbf{0.90 / 0.79} & 0.87 / 0.72 & 0.93 / 0.78 \\
+Qwen3.5-27B, primitives only & 0.60 / 0.55 & 0.35 / 0.34 & 0.28 / 0.20 \\
+Qwen3.5-9B + skill library & 0.73 / 0.59 & 0.31 / 0.32 & 0.10 / 0.11 \\
+Qwen3.5-9B, primitives only & 0.37 / 0.15 & 0.09 / 0.06 & 0.01 / 0.01 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent \textbf{RL of the code writer} (one-turn GRPO: the program is the action, \code{pref\_mw\_obj} on its
+episode the reward; \code{env=metaworld\_code}; running): Qwen3.5-9B with the library 0.74 / 0.51 $\to$ \textbf{0.97 /
+0.82} in 20 steps; 9B with primitives only 0.34 / 0.24 $\to$ 0.58 / 0.43 by step 30, still rising; 27B with the library
+0.88 / 0.79 $\to$ 0.96 / 0.80 (lever-pull stays at 0). Held-out success is double our best per-move policy's (0.38).
+
+\takeaway{Code with exact positions and a small skill library transfers to held-out tasks far better than per-move VLM
+policies (0.79--0.82 vs 0.38), and RL trains the code writer quickly: a 9B writer reaches 0.97 / 0.82. The comparison is
+not like for like (exact state and closed-loop legs against images, offsets and 15 turns), and the library was written by
+a frontier agent from the training tasks.}
+
+\section{Flex-$\pi$ on LIBERO}
+\label{sec:flexpi}
+Flex-$\pi$ (\code{flex-pi/flexpi-libero}, a 6B world-action model) behind a server (\code{vlmrl/flexpi},
+\code{env=libero}), driven by x / y / z + gripper commands. \textbf{Steering works}: with trust-region steering (its
+own chunk, its endpoint kept within 3\,cm of the command) demonstration waypoints succeed 0.95 on libero\_spatial (Flex-$\pi$
+alone 1.00, a straight-line controller 0.80), and under LIBERO-PRO's position swaps 0.70 / 0.80, where Flex-$\pi$ alone
+(0.10 / 0.00) has memorised positions. \textbf{Imagination of given actions does not}: in its attention no visual token
+attends to the action stream, and the checkpoint was trained without action conditioning, so two different action
+chunks from the same state give bit-identical imagined frames. Offline VLM-RL through it needs an action-conditioned
+fine-tune (running next, on rollouts with varied moves); online VLM-RL with Flex-$\pi$ as the steered controller is
+running (\code{docs/environments/libero.md}).
 
 \section{Methodology lessons}
 \label{sec:noise}
