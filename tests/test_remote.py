@@ -126,3 +126,15 @@ def test_libero_eval_summary_categories_and_plateau():
     rising = [{"step": s, "train_tasks": s / 300, "heldout_tasks": 0.1} for s in range(0, 301, 10)]
     flat = [{"step": s, "train_tasks": 0.5, "heldout_tasks": 0.1} for s in range(0, 301, 10)]
     assert not m.plateau(rising) and m.plateau(flat) and not m.plateau(flat[:10])
+
+
+def test_collect_move_mix():
+    m = _script("flexpi_collect")
+    rng = np.random.default_rng(0)
+    e = np.array([10.0, 0.0, -2.0, -1.0])
+    assert np.allclose(m._move("clean", e, rng, 3.0), e)
+    d = m._move("dart", e, rng, 3.0)
+    assert d[3] == e[3] and not np.allclose(d[:3], e[:3])
+    moves = [m._move("explore", e, rng, 3.0) for _ in range(200)]
+    norms = np.array([np.linalg.norm(x[:3]) for x in moves])
+    assert np.all(norms <= 15.0 + 1e-6) and np.mean([np.allclose(x, e) for x in moves]) > 0.2

@@ -223,6 +223,31 @@ gets one eval set (the default; a balanced sampler covers all its tasks).
 
 PHASE_A_RESULTS
 
+## Flex-π as an action-conditioned world model
+
+The imagination probe above shows the released checkpoint ignores given actions. Making it a world model takes three
+steps (`scripts/flexpi_collect.py`, `scripts/flexpi_wm_train.py`, then the probe again with `--adapter`):
+
+1. **Data with varied actions.** An expert's action is a predictable function of the scene, so a model trained on
+   expert data alone can predict the future without reading its actions. `flexpi_collect.py` drives the server with
+   a mix of commands on the training tasks' demonstrations' initial scenes: 30% the demonstration's waypoints, 30%
+   the same with Gaussian noise (3 cm) on every move, 30% exploratory (per move: a random 5–15 cm move, the expert's
+   move turned 90–180° about the vertical, or the expert's), 10% Flex-π's own policy; every move executed by `trust`
+   steering. The server records every executed action and every 4th step's frames (agentview, wrist), depth and state
+   (`"record": true` start states, `/env/trace`).
+2. **LoRA fine-tune with visual tokens reading the actions.** `vlmrl.flexpi.runtime.enable_action_conditioning` lets
+   the future (non-first-frame) video, DINO and pointmap tokens attend to the action block of the joint mask. Training
+   samples are 32-step windows (the first frame, the 32 executed actions, the 8 later frames at stride 4). On
+   `--p-cond` of the samples the action stream is given clean (timestep 0) and visible, and only the visual
+   flow-matching losses train; on the rest Flex-π's own joint objective (one-way mask, all four losses) keeps its
+   policy. LoRA rank 16 on both MoT experts' attention and FFN Linears (Flex-π's own LoRA recipe); the encoders stay
+   frozen. Validation: the video loss of the action-conditioned mode with each window's own actions against another
+   window's, with the same noise.
+3. **Rerun the probe.** Go criterion: imagined futures clearly closer to their own move's ground truth than to the
+   other move's, and the end-effector readout well above 50%.
+
+PHASE_B_RESULTS
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
@@ -261,10 +286,20 @@ python scripts/flexpi_steer_eval.py scripted $FP --libero-root <LIBERO-PRO> --hd
 python scripts/flexpi_steer_eval.py summarize reach.jsonl wp.jsonl ood.jsonl
 python scripts/flexpi_imagine_probe.py probe $FP --suites libero_spatial libero_goal --tasks 0 1 --states 2 --out probe.jsonl
 
-# the server, then the trainer against it (its own environment)
-python -m vlmrl.flexpi.server $FP --hdf5-dir <hdf5> --method trust --port 8765
-python scripts/train.py env=libero env_kwargs.url=http://localhost:8765 "env_kwargs.train_tasks=[libero_spatial:0-6]" \
-    "env_kwargs.eval_tasks=[libero_spatial:7-9]" bc_steps=20 ...
+# online RL: the server (GPU 0; 24 simulator workers rendering on both GPUs, 6 more reserved for a collection), vLLM
+# and the trainer (GPU 1, this repo's environment)
+python -m vlmrl.flexpi.server $FP --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --workers 30 --reserve collect:6 \
+    --render-gpus 0,0,1 --max-batch 12 --port 8765
+GPU_UTIL=0.42 MAX_LEN=16384 scripts/launch_vllm.sh Qwen/Qwen3.5-4B 8011 1 --mm-processor-cache-gb 0
+CUDA_VISIBLE_DEVICES=1 python scripts/train.py experiment=libero_flexpi out_dir=runs/libero_flexpi
+python scripts/libero_eval_summary.py runs/libero_flexpi/metrics.jsonl          # per category + the plateau rule
+
+# the world model: collect (alongside, through the reserved workers), fine-tune, probe
+python scripts/flexpi_collect.py --url http://localhost:8765 --tasks libero_spatial:0-6 libero_object:0-6 \
+    --episodes 600 --out <episodes>
+python scripts/flexpi_wm_train.py $FP --data <episodes> --out wm_lora.pt
+python scripts/flexpi_imagine_probe.py probe $FP --adapter wm_lora.pt --suites libero_spatial libero_object \
+    --tasks 0 1 --states 2 --out probe_wm.jsonl
 ```
 
 LIBERO-PRO: clone it and copy its Hugging Face `bddl_files` / `init_files` into `libero/libero/` (its README); pass the
