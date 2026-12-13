@@ -240,7 +240,10 @@ def validate(code: str, filename: str = "<program>"):
     except SyntaxError as e:
         raise ValueError(f"line {e.lineno}: syntax error: {e.msg}") from None
     _Validator().visit(tree)
-    return compile(tree, filename, "exec")
+    try:
+        return compile(tree, filename, "exec")
+    except SyntaxError as e:          # found only when compiling, e.g. `return` outside a function
+        raise ValueError(f"line {e.lineno}: syntax error: {e.msg}") from None
 
 
 def _jsonable(v, depth: int = 0):

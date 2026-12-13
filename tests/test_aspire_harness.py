@@ -40,6 +40,7 @@ def _state(name="pick-fake", task=3):
     ("x = getattr(move_to, 'y')", "getattr"),
     ("def _f():\n    pass", "start with"),
     ("x = (", "syntax"),
+    ("move_by((0, 0, 1))\nreturn", "syntax"),       # a compile-time error (Qwen3.5-9B wrote top-level return)
 ])
 def test_validator_rejects_escape_hatches(code, msg):
     with pytest.raises(ValueError, match=msg):
