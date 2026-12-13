@@ -62,3 +62,4 @@ class EnvBundle:
     eval_sampler: StartStateSampler
     max_turns: int
     expert: Any = None                 # optional scripted expert (vec_env, slot) -> action, for behaviour cloning
+    bc_sampler: Any = None             # optional start states for behaviour cloning (default: train_sampler)

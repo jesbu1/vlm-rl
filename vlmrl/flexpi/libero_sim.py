@@ -20,13 +20,25 @@ SUITE_STEPS = {"libero_spatial": 400, "libero_object": 400, "libero_goal": 400, 
 NOOP = np.array([0, 0, 0, 0, 0, 0, -1.0])
 
 
-def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256):
-    """(env, instruction, benchmark init states) for a LIBERO task, created as Flex-π's eval creates it (depth on)."""
-    from experiments.libero.libero_utils import get_libero_env
+def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256, hard_reset: bool = True):
+    """(env, instruction, benchmark init states) for a LIBERO task, created as Flex-π's eval creates it (depth on).
+    ``hard_reset=False`` keeps the simulator across resets (faster, and robosuite's hard reset leaks an EGL buffer each
+    time, which matters over thousands of episodes)."""
     from libero.libero import benchmark
     bench = benchmark.get_benchmark_dict()[suite]()
     task = bench.get_task(task_id)
-    env, text = get_libero_env(task, resolution, seed, camera_depths=True)
+    if hard_reset:
+        from experiments.libero.libero_utils import get_libero_env
+        env, text = get_libero_env(task, resolution, seed, camera_depths=True)
+    else:
+        import pathlib
+        from libero.libero import get_libero_path
+        from libero.libero.envs import OffScreenRenderEnv
+        bddl = pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
+        env = OffScreenRenderEnv(bddl_file_name=str(bddl), camera_heights=resolution, camera_widths=resolution,
+                                 camera_depths=True, hard_reset=False)
+        env.seed(seed)
+        text = task.language
     return env, text, bench.get_task_init_states(task_id)
 
 

@@ -166,6 +166,12 @@ class Steer:
     def __post_init__(self):
         assert self.method in METHODS, self.method
 
+    def rows(self, idx) -> "Steer":
+        """The same steering for a subset of the rows."""
+        import dataclasses
+        return dataclasses.replace(self, disp=np.asarray(self.disp)[idx], n=np.asarray(self.n)[idx],
+                                   grip=None if self.grip is None else np.asarray(self.grip)[idx])
+
 
 def sample_chunks(velocity: Callable[[torch.Tensor, float], torch.Tensor], codec: ActionCodec, noise: torch.Tensor,
                   sigmas: Sequence[float], steer: Steer | None = None) -> torch.Tensor:

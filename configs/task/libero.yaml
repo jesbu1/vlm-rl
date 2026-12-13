@@ -2,7 +2,8 @@
 # LIBERO with Flex-π as the steered low-level controller (vlmrl/envs/libero.py), served by vlmrl.flexpi.server (run it
 # in Flex-π's environment first; docs/environments/libero.md). Turn-level hand moves in cm in the image frame + grip;
 # sparse task success. Training starts: the training tasks' demonstrations (their waypoints are the bc_steps expert);
-# evaluation: the benchmark's start states, held-out tasks zero-shot.
+# evaluation: the benchmark's start states of eval_tasks, in turn (one eval set: a reset on the server ends the other
+# sessions; per-task success is logged as eval/task/<suite:id>/success).
 env: libero
 env_kwargs:
   url: http://localhost:8765
@@ -12,7 +13,4 @@ env_kwargs:
   train_start: demo          # demo | init
   max_turns: 24
   max_delta: 15.0            # cm per move
-eval_sets:
-  train_tasks: {eval_split: train}
-  heldout_tasks: {eval_split: test}
 reward: success

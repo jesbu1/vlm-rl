@@ -1,0 +1,40 @@
+# @package _global_
+# Online VLM-RL in the real LIBERO simulator, Flex-π's trust-region steering as the controller (docs/environments/
+# libero.md). Start vlmrl.flexpi.server (Flex-π's environment) and a vLLM server first. The VLM sends turn-level hand
+# moves (cm in the image frame + grip) and sees the agentview image plus where the task's goal objects are relative to
+# the hand. Train on 7 tasks each of libero_spatial and libero_object (starts: their demonstrations' initial scenes),
+# evaluate greedy and zero-shot on the benchmark start states of those tasks, of the suites' 3 held-out tasks each, and
+# of LIBERO-PRO's perturbations of the training tasks (object positions swapped, object appearance, paraphrased
+# instructions). Behaviour cloning first: the demonstrations' waypoints through the text protocol, executed with
+# LIBERO's straight-line controller (cheap; the server's Flex-π executes RL and eval episodes).
+defaults:
+  - override /task: libero
+  - override /policy: qwen35_4b_lora_mlp
+  - override /rollout: vllm
+env_kwargs:
+  train_tasks: ["libero_spatial:0-6", "libero_object:0-6"]
+  # one eval set over every category, 2 episodes per task (scripts/libero_eval_summary.py splits it): the training tasks
+  # (14), the held-out tasks (6), LIBERO-PRO's position swaps (14), object appearance (7) and paraphrases (7)
+  eval_tasks: ["libero_spatial:0-9", "libero_object:0-9", "libero_spatial_swap:0-6", "libero_object_swap:0-6",
+               "libero_spatial_object:0-6", "libero_spatial_lan:0-6"]
+  object_text: true
+  max_turns: 24
+eval_episodes: 96
+# success, plus a quarter of the goal objects' progress toward their targets (generic: from the BDDL goal)
+reward: success+0.25*goal_progress
+max_images: 1                # the current image only; the text of every earlier turn stays
+max_new_tokens: 64
+bc_steps: 60
+bc_episodes: 64
+bc_lr: 5e-5
+lr: 2e-6
+loss_agg: traj_mean
+temperature: 1.0
+groups_per_step: 6
+group_size: 8
+max_resample_rounds: 1
+steps: 300
+eval_every: 10
+save_every: 10
+resume_every: 5
+out_dir: runs/libero_flexpi

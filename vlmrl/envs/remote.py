@@ -115,17 +115,21 @@ class RemoteWAM:
 
 
 class RemoteVecEnv:
-    """A ``VecEnv`` on a server: ``reset(start_states)`` creates the slots there, ``step(ids, actions)`` advances them."""
+    """A ``VecEnv`` on a server: ``reset(start_states)`` creates the slots there, ``step(ids, actions)`` advances them.
+    Each instance is its own ``session`` on the server, so several envs (e.g. pooled eval sets) can share one."""
 
     def __init__(self, url: str, timeout: float = 3600.0):
+        import uuid
         self.client = Client(url, timeout)
+        self.session = uuid.uuid4().hex
 
     def reset(self, start_states: Sequence[dict]) -> list[Obs]:
-        return [obs_from_dict(o) for o in self.client.call("/env/reset", {"start_states": list(start_states)})["obs"]]
+        r = self.client.call("/env/reset", {"start_states": list(start_states), "session": self.session})
+        return [obs_from_dict(o) for o in r["obs"]]
 
     def step(self, ids: Sequence[int], actions: Sequence[np.ndarray]) -> list[StepResult]:
-        r = self.client.call("/env/step", {"ids": [int(i) for i in ids], "actions": np.stack([np.asarray(a, np.float64)
-                                                                                             for a in actions])})
+        r = self.client.call("/env/step", {"ids": [int(i) for i in ids], "session": self.session,
+                                           "actions": np.stack([np.asarray(a, np.float64) for a in actions])})
         return [StepResult(obs=obs_from_dict(x["obs"]), reward=float(x["reward"]), terminated=bool(x["terminated"]),
                            info=x.get("info") or {}) for x in r["results"]]
 

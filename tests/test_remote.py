@@ -94,3 +94,13 @@ def test_libero_interface_and_tasks():
     assert parse_tasks(["libero_goal:0", "libero_10:2-4"]) == [("libero_goal", 0), ("libero_10", 2), ("libero_10", 3), ("libero_10", 4)]
     st = TaskStarts([("libero_goal", 0)], {"libero_goal:0": "x"}, "demo", n=5).sample(3, np.random.default_rng(0))
     assert all(s["suite"] == "libero_goal" and 0 <= s["demo"] < 5 and s["instruction"] == "x" for s in st)
+
+
+def test_libero_object_text_and_bc_starts():
+    it = LiberoTextInterface(object_text=True)
+    o = Obs(np.zeros((8, 8, 3), np.uint8), np.array([1, 2, 3, 1.0]),
+            {"objects": [{"name": "akita black bowl", "offset": [3.0, -1.0, -20.0]}]})
+    assert "Akita black bowl: dx=+3.0, dy=-1.0, dz=-20.0" in it.observation_message(o, 0, None, False)[1]["text"]
+    assert "objects are relative to the gripper" in it.system_prompt({"instruction": "x"})
+    st = TaskStarts([("libero_goal", 0)], {"libero_goal:0": "x"}, "demo", controller="straight").sample(2, np.random.default_rng(0))
+    assert all(s["controller"] == "straight" for s in st)

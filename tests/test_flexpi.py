@@ -177,3 +177,21 @@ def test_retarget_follows_object_then_target():
     out = [p for p, _ in retarget(moves, demo, now)]
     assert np.allclose(out[0], [0.1, 0, 0]) and np.allclose(out[1], [1.1, 1, 1])          # reach and grasp: object
     assert np.allclose(out[2], [2, 2.2, 2]) and np.allclose(out[3], [3, 3.2, 3]) and np.allclose(out[4], [4, 4.2, 4])
+
+
+def test_action_conditioning_mask():
+    from vlmrl.flexpi.runtime import enable_action_conditioning
+
+    class M:
+        def _build_mot_attention_mask_unified(self, Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, device):
+            return torch.zeros(Sv + Sd + Sp + Sa, Sv + Sd + Sp + Sa, dtype=torch.bool)
+
+    m = enable_action_conditioning(M())
+    Sv, Sa, Sd, Sp, tpf, dtpf, ptpf = 6, 2, 4, 6, 2, 2, 2
+    assert not m._build_mot_attention_mask_unified(Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, "cpu").any()
+    m.act_cond = True
+    mask = m._build_mot_attention_mask_unified(Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, "cpu")
+    a0 = Sv + Sd + Sp
+    rows = mask[:, a0:].any(1)
+    assert rows[tpf:Sv].all() and rows[Sv + dtpf:Sv + Sd].all() and rows[Sv + Sd + ptpf:a0].all()
+    assert not rows[:tpf].any() and not rows[Sv:Sv + dtpf].any() and not rows[a0:].any()   # first frames, actions

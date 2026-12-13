@@ -723,7 +723,7 @@ class Trainer:
             dagger = i >= c.bc_steps - c.bc_dagger_steps
             if dagger and i > 0 and self.generator is not self.policy:
                 self.generator.sync(self.policy, 0)          # DAgger rolls out the current clone
-            starts = self.bundle.train_sampler.sample(c.bc_episodes, rng)
+            starts = (self.bundle.bc_sampler or self.bundle.train_sampler).sample(c.bc_episodes, rng)
             trajs = expert_rollout(self.env, self.bundle.interface, self.bundle.expert, starts,
                                    list(range(len(starts))), self.bundle.max_turns,
                                    generate=self._gen(c.temperature) if dagger else None, max_images=c.max_images,

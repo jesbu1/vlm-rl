@@ -42,6 +42,31 @@ def add_paths(repo: str, libero_root: str | None = None):
     return repo
 
 
+def enable_action_conditioning(model):
+    """Let the future (non-first-frame) video, DINO and pointmap tokens attend to the action block of the joint
+    attention mask whenever ``model.act_cond`` is true (Flex-π's own mask never lets a visual token see an action).
+    The released checkpoint was not trained this way: a LoRA fine-tune (``scripts/flexpi_wm_train.py``) teaches it to
+    use the actions it is given (clean, at timestep 0)."""
+    if getattr(model, "_act_cond_patched", False):
+        return model
+    build = model._build_mot_attention_mask_unified
+
+    def patched(Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, device):
+        mask = build(Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, device)
+        if not getattr(model, "act_cond", False):
+            return mask
+        mask = mask.clone()
+        a0 = Sv + Sd + Sp
+        for lo, hi in ((tpf, Sv), (Sv + dtpf, Sv + Sd), (Sv + Sd + ptpf, a0)):
+            if hi > lo:
+                mask[..., lo:hi, a0:a0 + Sa] = True
+        return mask
+
+    model._build_mot_attention_mask_unified = patched
+    model.act_cond, model._act_cond_patched = False, True
+    return model
+
+
 @dataclass
 class Prefill:
     """The cached first-frame streams of a batch of observations: what every denoising step attends to."""
@@ -60,10 +85,11 @@ class Prefill:
 class FlexPi:
     def __init__(self, repo: str, ckpt: str, stats: str | None = None, intrinsics: str | None = None,
                  device: str = "cuda", steps: int = 4, seed: int = 0, libero_root: str | None = None,
-                 offload_text: bool = True, load_model: bool = True):
+                 offload_text: bool = True, load_model: bool = True, adapter: str | None = None):
         """``ckpt``: ``<run>/checkpoints/weights/step_N.pt`` (``config.yaml`` and ``dataset_stats.json`` beside the
         run); ``intrinsics``: a LIBERO suite's ``meta/camera_intrinsics.json`` (the four suites share cameras).
-        ``load_model=False``: only the input pipeline and action codec (composites, proprio, no GPU model)."""
+        ``load_model=False``: only the input pipeline and action codec (composites, proprio, no GPU model).
+        ``adapter``: LoRA adapters from ``scripts/flexpi_wm_train.py`` (the action-conditioned world model)."""
         self.repo = add_paths(repo, libero_root)
         from hydra import compose, initialize_config_dir
         from hydra.utils import instantiate
@@ -91,12 +117,19 @@ class FlexPi:
             pad, _ = E.resolve_action_dim_mask(self.processor, model, cfg, None)
             model.set_action_dim_mask(pad)
             model.set_camera_intrinsics(E._load_eval_camera_intrinsics(cfg).to(device))
+            enable_action_conditioning(model)
+            if adapter:
+                from flexpi.models.lora import load_adapter
+                load_adapter(model, adapter)
+                model.to(device)
+                model.requires_grad_(False)
         self.horizon = int(cfg.data.train.num_frames) - 1
         self.H, self.W = (int(v) for v in cfg.data.train.video_size)
         self.depth_hw = E._per_cam_depth_target_hw(cfg)
         self.codec = self._codec()
         self.gen = torch.Generator(device="cpu").manual_seed(seed)
         self._text: dict[str, tuple] = {}               # prompt -> its (cached) text embedding
+        self.action_conditioned = bool(adapter)
         self.timings: dict[str, float] = {}
 
     # ------------------------------------------------------------------ actions <-> model space
@@ -151,34 +184,41 @@ class FlexPi:
 
     # ------------------------------------------------------------------ the action-only path, steerable
     @torch.no_grad()
-    def _prefill_one(self, inp: dict, prompt: str) -> Prefill:
-        """``FlexPi._base_infer_action`` up to the denoising loop (all three streams present, eager path)."""
-        m = self.model
-        img = inp["image"].to(self.device, torch.bfloat16)
-        ff = m._encode_input_image_latents_tensor(input_image=img, tiled=False)
-        context, cmask = self.encode_text(prompt)
+    def _prefill_batch(self, inputs: Sequence[dict], prompts: Sequence[str]) -> Prefill:
+        """``FlexPi._base_infer_action`` up to the denoising loop (all three streams present, eager path), for a batch
+        of observations at once."""
+        m, dev, bf = self.model, self.device, torch.bfloat16
+        B = len(inputs)
+        cat = lambda xs: torch.cat([x.to(dev) for x in xs], 0)
+        img = cat([i["image"] for i in inputs]).to(bf)
+        per_cam = {k: cat([i["per_cam"][k] for i in inputs]) for k in inputs[0]["per_cam"]}
+        depth = {k: cat([i["per_cam_depth"][k] for i in inputs]) for k in inputs[0]["per_cam_depth"]}
+        ff = m.vae.encode([img[b].unsqueeze(1) for b in range(B)], device=dev, tiled=False)    # [B, C, 1, h, w]
+        ff = torch.stack(list(ff)) if isinstance(ff, (list, tuple)) else ff
+        texts = [self.encode_text(p) for p in prompts]
+        context, cmask = torch.cat([t[0] for t in texts], 0), torch.cat([t[1] for t in texts], 0)
         context, cmask = m._append_proprio_to_context(context=context, context_mask=cmask,
-                                                      proprio=inp["proprio"].to(self.device, torch.bfloat16))
+                                                      proprio=cat([i["proprio"] for i in inputs]).to(bf))
         fuse = bool(getattr(m.video_expert, "fuse_vae_embedding_in_latents", False))
-        video_pre = m.video_expert.pre_dit(x=ff, timestep=torch.zeros((1,), dtype=ff.dtype, device=self.device),
+        video_pre = m.video_expert.pre_dit(x=ff, timestep=torch.zeros((B,), dtype=ff.dtype, device=dev),
                                            context=context, context_mask=cmask, action=None, fuse_vae_embedding_in_latents=fuse)
-        dino = m._encode_first_frame_dino(input_image=img, per_cam=inp["per_cam"])
+        dino = m._encode_first_frame_dino(input_image=img, per_cam=per_cam)
         dtpf = dino.shape[1]
-        dino_t = m._build_stream_t_mod(torch.zeros(1, dtpf, device=self.device, dtype=torch.bfloat16), dtpf, 1)
+        dino_t = m._build_stream_t_mod(torch.zeros(B, dtpf, device=dev, dtype=bf), dtpf, B)
         dino_f = m._compute_dino_freqs(1, video_pre["tokens"].device)
-        pt_raw = m._encode_first_frame_pointmap_raw(tiled=False, per_cam_depth=inp["per_cam_depth"])
+        pt_raw = m._encode_first_frame_pointmap_raw(tiled=False, per_cam_depth=depth)
         pt, ptpf, pt_meta = m._embed_pointmap(pt_raw)
-        pt_t = m._build_stream_t_mod(torch.zeros(1, ptpf, device=self.device, dtype=torch.bfloat16), ptpf, 1)
+        pt_t = m._build_stream_t_mod(torch.zeros(B, ptpf, device=dev, dtype=bf), ptpf, B)
         pt_f = m._compute_pointmap_freqs(1, video_pre["tokens"].device, pt_meta=pt_meta)
         tok, freqs, t_mod, mctx = m._merge_aux_into_video_stream(video_pre, dino, dino_t, dino_f, pt, pt_t, pt_f)
         Sv = video_pre["tokens"].shape[1]
         vlen = Sv + dtpf + ptpf
         total = vlen + self.horizon
-        mask = torch.ones((total, total), dtype=torch.bool, device=self.device)
+        mask = torch.ones((total, total), dtype=torch.bool, device=dev)
         mask[:vlen, vlen:] = False
         sub_lens, sub_masks = m._build_video_hbridge_self_masks_unified(
             video_seq_len=Sv, dino_seq_len=dtpf, pointmap_seq_len=ptpf, video_tokens_per_frame=Sv,
-            dino_tokens_per_frame=dtpf, pointmap_tokens_per_frame=ptpf, device=self.device)
+            dino_tokens_per_frame=dtpf, pointmap_tokens_per_frame=ptpf, device=dev)
         cache = m.mot.prefill_video_cache(video_tokens=tok, video_freqs=freqs, video_t_mod=t_mod,
                                           video_context_payload={"context": video_pre["context"], "mask": mctx},
                                           video_attention_mask=mask[:vlen, :vlen], video_sub_stream_lens=sub_lens,
@@ -187,10 +227,7 @@ class FlexPi:
 
     def prefill(self, inputs: Sequence[dict], prompts: Sequence[str]) -> Prefill:
         t0 = time.time()
-        ps = [self._prefill_one(i, p) for i, p in zip(inputs, prompts)]
-        cat = lambda ts: torch.cat(ts, 0)
-        out = Prefill([{n: cat([p.cache[l][n] for p in ps]) for n in ps[0].cache[l]} for l in range(len(ps[0].cache))],
-                      cat([p.context for p in ps]), cat([p.context_mask for p in ps]), ps[0].mask, ps[0].video_seq_len)
+        out = self._prefill_batch(inputs, prompts)
         self.timings["prefill"] = time.time() - t0
         return out
 
@@ -211,9 +248,15 @@ class FlexPi:
         return [float(t) / n for t in ts] + [0.0]
 
     def chunks(self, inputs: Sequence[dict] | Prefill, prompts: Sequence[str] | None = None, steer: Steer | None = None,
-               samples: int = 1, steps: int | None = None, binarize: bool = True) -> np.ndarray:
+               samples: int = 1, steps: int | None = None, binarize: bool = True, max_batch: int = 16) -> np.ndarray:
         """Env-action chunks [len(inputs) * samples, H, 7] (observation-major), steered by ``steer`` (its arrays have
-        one row per output chunk) or Flex-π's own (``steer=None``)."""
+        one row per output chunk) or Flex-π's own (``steer=None``); at most ``max_batch`` observations per forward."""
+        if not isinstance(inputs, Prefill) and samples == 1 and len(inputs) > max_batch:
+            out = []
+            for i in range(0, len(inputs), max_batch):
+                sub = None if steer is None else steer.rows(slice(i, i + max_batch))
+                out.append(self.chunks(inputs[i:i + max_batch], prompts[i:i + max_batch], sub, 1, steps, binarize))
+            return np.concatenate(out)
         pre = inputs if isinstance(inputs, Prefill) else self.prefill(inputs, prompts)
         if samples > 1:
             pre = pre.repeat(samples)
@@ -284,6 +327,7 @@ class FlexPi:
 
         x = clamp(x)
         z_given = None
+        m.act_cond = given_action is not None and self.action_conditioned
         if given_action is not None:
             z_given = self.codec.from_env(torch.as_tensor(np.asarray(given_action, np.float32), device=self.device),
                                           like=torch.zeros(x["a"].shape, device=self.device)).to(torch.bfloat16)
@@ -314,6 +358,7 @@ class FlexPi:
                     x0 = self.codec.from_env(a, like=x0)
                 x["a"] = m._zero_padded_action(((1 - s1) * x0 + s1 * eps).to(torch.bfloat16))
             x = clamp(x)
+        m.act_cond = False
         out = {"action": self.to_env(x["a"]), "latents": x, "sec": time.time() - t0}
         if decode:
             out["frames"] = self.decode(x["v"])

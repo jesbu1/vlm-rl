@@ -1,29 +1,45 @@
 """Flex-π and LIBERO behind HTTP for the trainer (``vlmrl.envs.remote``). Runs in Flex-π's environment:
 
     PYTHONPATH=<this repo> python -m vlmrl.flexpi.server --repo <flex-pi> --ckpt <step_N.pt> --intrinsics <json> \\
-        --hdf5-dir <LIBERO hdf5 demos> --port 8765
+        --libero-root <LIBERO-PRO> --hdf5-dir <LIBERO hdf5 demos> --workers 20 --port 8765
 
 ``/env/*``: the real LIBERO simulator as a ``VecEnv`` whose actions are the VLM's turn-level moves ``(dx, dy, dz cm,
 grip)`` in the camera-aligned frame of ``vlmrl.envs.libero`` (+dx right in the image, +dy away from the camera, +dz
-up; grip < 0 close, > 0 open, 0 keep). Each move is executed by Flex-π's steered chunks (``--method``, re-steered
-every ``--replan`` steps; default ``trust``; ``straight`` = LIBERO's controller straight at the target), batched
-across slots.
-``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning). Start states:
-``{"suite", "task_id", "init": i}`` (the benchmark's i-th start state) or ``{"suite", "task_id", "demo": k}`` (the k-th
-hdf5 demonstration's initial state; its waypoints are the expert).
+up; grip < 0 close, > 0 open, 0 keep). Each move is executed by Flex-π's steered chunks (``--method``, default
+``trust``; ``straight`` = LIBERO's controller straight at the target), re-steered every ``--replan`` steps.
+
+The simulators run in ``--workers`` processes (MuJoCo's physics, ~23 ms per control step, is the CPU cost), Flex-π in
+this one. A slot (one episode) is a simulator state, not a simulator: a worker keeps at most ``--envs-per-worker``
+LIBERO envs (one per task, least recently used first out) and swaps each slot's state in before advancing it, so any
+number of slots fits in a fixed number of envs (each costs ~0.5 GB of GPU memory for its renderer). Workers send
+Flex-π's chunk requests here as they arise; the main loop answers them in batches of ``--max-batch`` while the
+workers keep stepping the slots already answered.
+
+Clients name a ``session`` (``RemoteVecEnv`` uses one per instance); a reset ends the other sessions (one rollout at
+a time), so give the trainer a single eval set (``vlmrl.envs.libero``'s balanced eval sampler covers many tasks). ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning).
+Start states: ``{"suite", "task_id", "init": i}`` (the benchmark's i-th start state, optionally ``"expert_demo": k``,
+the k-th demonstration retargeted to it) or ``{"suite", "task_id", "demo": k}`` (the k-th hdf5 demonstration's initial
+scene; its waypoints are the expert); ``"controller"`` overrides ``--method`` for that slot (e.g. ``straight`` for
+cheap expert episodes).
+
+Observations also carry the task's goal objects relative to the hand (``objects``: name + offset in the move frame,
+cm; LIBERO's object-state observation, for the objects of the BDDL goal), and ``info["goal_progress"]``: how much of
+the goal objects' initial distance to their targets has been closed (mean over the goals, clipped to [0, 1]).
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import os
+import re
 import time
+from multiprocessing.connection import wait
 
 import numpy as np
 
-from vlmrl.flexpi.libero_sim import SUITE_STEPS, Mover, drive, eef, goal_positions, libero_task, retarget, settle, waypoints
-
 # the VLM's move frame (vlmrl.envs.libero) -> LIBERO's world frame: the agentview camera looks along -x
 VLM_TO_WORLD = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+SUITE_STEPS = {"libero_spatial": 400, "libero_object": 400, "libero_goal": 400, "libero_10": 700, "libero_90": 700}
 
 
 def vlm_image(obs, size: int = 256) -> np.ndarray:
@@ -35,129 +51,424 @@ def vlm_image(obs, size: int = 256) -> np.ndarray:
     return img
 
 
-class Slot:
-    """One episode: its env, the ``Mover`` executing its moves, the latest observation and the expert's waypoints."""
+def readable(name: str) -> str:
+    """A BDDL entity name as words: ``akita_black_bowl_1`` -> ``akita black bowl``, ``basket_1_contain_region`` ->
+    ``basket``."""
+    name = re.sub(r"_\d+(_.*)?$", "", name)
+    return name.replace("_", " ")
 
-    def __init__(self, key, env, text, mover: Mover, budget: int):
-        self.key, self.env, self.text, self.mover, self.budget = key, env, text, mover, budget
-        self.obs, self.steps, self.moved, self.waypoints, self.wp, self.success = None, 0, np.zeros(3), [], 0, False
+
+def budget(suite: str) -> int:
+    return SUITE_STEPS.get("_".join(suite.split("_")[:2]), 400)
 
 
-class LiberoServer:
-    def __init__(self, fp, method: str = "trust", replan: int = 8, max_steps: int = 64, tol: float = 0.01,
-                 grip_steps: int = 10, image_size: int = 256, hdf5_dir: str | None = None, max_delta: float = 15.0,
-                 seed: int = 0):
-        self.fp, self.method, self.replan, self.max_steps, self.tol = fp, method, replan, max_steps, tol
-        self.grip_steps, self.image_size, self.hdf5_dir, self.max_delta, self.seed = grip_steps, image_size, hdf5_dir, max_delta, seed
-        self.slots: list[Slot] = []
-        self.pool: dict[tuple, list] = {}            # (suite, task) -> idle LIBERO envs
-        self._inits: dict[tuple, np.ndarray] = {}
-        self._demos: dict[tuple, list] = {}
-        self.timing = {"moves": 0, "chunk_calls": 0, "sec": 0.0}
+# ----------------------------------------------------------------------------- the simulator workers
+class _Slot:
+    def __init__(self, key, text, mover):
+        self.key, self.text, self.mover = key, text, mover
+        self.state = self.obs = None
+        self.steps, self.moved, self.success, self.waypoints, self.wp = 0, np.zeros(3), False, [], 0
+        self.goals, self.d0 = [], None
+        self.trace = None                                 # recorded steps (start state "record": true)
 
-    # ------------------------------------------------------------------ helpers
-    def _env(self, suite, task_id):
-        idle = self.pool.setdefault((suite, task_id), [])
-        if idle:
-            env, text = idle.pop()
+
+class _Worker:
+    """Owns the LIBERO envs of one process and the slots assigned to it."""
+
+    def __init__(self, cfg: dict):
+        from vlmrl.flexpi.runtime import FlexPi, add_paths
+        add_paths(cfg["repo"], cfg.get("libero_root"))
+        self.cfg = cfg
+        self.fp = FlexPi(cfg["repo"], cfg["ckpt"], intrinsics=cfg["intrinsics"], load_model=False, device="cpu",
+                         libero_root=cfg.get("libero_root"))
+        self.envs: collections.OrderedDict = collections.OrderedDict()       # key -> (env, text, inits)
+        self.slots: dict[int, _Slot] = {}
+        self.gens: dict = {}
+        self._demos: dict = {}
+
+    # -- envs
+    def env(self, key):
+        from vlmrl.flexpi.libero_sim import libero_task
+        if key in self.envs:
+            self.envs.move_to_end(key)
         else:
-            env, text, inits = libero_task(suite, task_id, self.seed)
-            self._inits[(suite, task_id)] = inits
-        return env, text
+            while len(self.envs) >= self.cfg["envs_per_worker"]:
+                _, (old, _, _) = self.envs.popitem(last=False)
+                old.close()
+            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False)
+        return self.envs[key]
 
-    def _demo(self, suite, task_id, k):
-        key = (suite, task_id)
+    def activate(self, s: _Slot):
+        from vlmrl.flexpi.libero_sim import restore
+        env = self.env(s.key)[0]
+        s.mover.env = env
+        if s.state is not None:
+            restore(env, s.state)
+        return env
+
+    def demo(self, key, k):
         if key not in self._demos:
             import h5py
             from libero.libero import benchmark
-            name = benchmark.get_benchmark_dict()[suite]().get_task(task_id).name
-            with h5py.File(os.path.join(self.hdf5_dir, suite, f"{name}_demo.hdf5")) as f:
+            base = "_".join(key[0].split("_")[:2])
+            name = benchmark.get_benchmark_dict()[key[0]]().get_task(key[1]).name
+            with h5py.File(os.path.join(self.cfg["hdf5_dir"], base, f"{name}_demo.hdf5")) as f:
                 ks = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))
-                self._demos[key] = [(f["data"][d]["states"][0], f["data"][d]["obs/ee_pos"][:], f["data"][d]["actions"][:, 6])
-                                    for d in ks]
-        return self._demos[key][k % len(self._demos[key])]
+                self._demos[key] = [(f["data"][d]["states"][0], f["data"][d]["obs/ee_pos"][:],
+                                     f["data"][d]["actions"][:, 6]) for d in ks]
+        d = self._demos[key]
+        return d[k % len(d)]
 
-    def _obs(self, s: Slot) -> dict:
+    # -- observations
+    def _goal_state(self, env, s: _Slot):
+        from vlmrl.flexpi.libero_sim import entity_pos
+        return [(entity_pos(env, o), entity_pos(env, t)) for o, t in s.goals]
+
+    def obs(self, sid) -> dict:
+        from vlmrl.flexpi.libero_sim import eef
+        s = self.slots[sid]
         o = s.obs
-        state = np.r_[eef(o) * 100.0, float(np.clip(o["robot0_gripper_qpos"][0] / 0.04, 0, 1))]
-        return {"image": vlm_image(o, self.image_size), "state": state.astype(np.float32),
+        env = self.env(s.key)[0]
+        p = eef(o)
+        objs = []
+        for (on, tn), (op, tp) in zip(s.goals, self._goal_state(env, s)):
+            for name, pos in ((on, op), (tn, tp)):
+                if readable(name) not in [x["name"] for x in objs]:
+                    objs.append({"name": readable(name), "offset": (VLM_TO_WORLD.T @ (pos - p) * 100.0).astype(np.float32)})
+        state = np.r_[p * 100.0, float(np.clip(o["robot0_gripper_qpos"][0] / 0.04, 0, 1))].astype(np.float32)
+        return {"image": vlm_image(o, self.cfg.get("image_size", 256)), "state": state,
                 "extras": {"moved": s.moved.astype(np.float32), "grip": s.mover.grip, "instruction": s.text,
-                           "steps": s.steps}}
+                           "steps": s.steps, "objects": objs}}
 
-    # ------------------------------------------------------------------ routes
-    def env_reset(self, msg):
-        for s in self.slots:                                   # return the old slots' envs to the pool
-            self.pool.setdefault(s.key, []).append((s.env, s.text))
-        self.slots = []
+    def progress(self, s: _Slot, env) -> float:
+        d = np.array([np.linalg.norm(o - t) for o, t in self._goal_state(env, s)])
+        if not len(d):
+            return 0.0
+        return float(np.mean(np.clip(1.0 - d / np.maximum(s.d0, 1e-3), 0.0, 1.0)))
+
+    # -- commands
+    def reset(self, items):
+        from vlmrl.flexpi.libero_sim import Mover, goal_positions, pick_place_goals, retarget, settle, waypoints
         out = []
-        for st in msg["start_states"]:
-            suite, tid = st["suite"], int(st["task_id"])
-            env, text = self._env(suite, tid)
-            mover = Mover(env, text, self.method, self.fp, replan=self.replan, max_steps=self.max_steps, tol=self.tol,
-                          grip_steps=self.grip_steps)
-            s = Slot((suite, tid), env, text, mover, SUITE_STEPS.get("_".join(suite.split("_")[:2]), 400))
+        for sid, st in items:
+            key = (st["suite"], int(st["task_id"]))
+            env, text, inits = self.env(key)
+            c = self.cfg
+            mover = Mover(env, text, st.get("controller") or c["method"], self.fp, replan=c["replan"],
+                          max_steps=c["max_steps"], radius=c["radius"])
+            s = _Slot(key, text, mover)
             env.reset()
             if st.get("demo") is not None:
-                s0, ee, g = self._demo(suite, tid, int(st["demo"]))
+                s0, ee, g = self.demo(key, int(st["demo"]))
                 s.obs = settle(env, env.set_init_state(s0), 10)
                 s.waypoints = waypoints(ee, g)
             else:
-                inits = self._inits[(suite, tid)]
                 s.obs = settle(env, env.set_init_state(inits[int(st.get("init", 0)) % len(inits)]), 30)
-                if self.hdf5_dir and st.get("expert_demo") is not None:       # a demonstration retargeted here
-                    s0, ee, g = self._demo(suite, tid, int(st["expert_demo"]))
-                    probe, _ = self._env(suite, tid)
-                    probe.reset()
-                    probe.set_init_state(s0)
-                    s.waypoints = retarget(waypoints(ee, g), goal_positions(probe), goal_positions(env))
-                    self.pool[(suite, tid)].append((probe, text))
-            self.slots.append(s)
-            out.append(self._obs(s))
-        return {"obs": out}
+                if st.get("expert_demo") is not None:
+                    s0, ee, g = self.demo(key, int(st["expert_demo"]))
+                    here = goal_positions(env)
+                    state = env.get_sim_state()
+                    env.set_init_state(s0)
+                    there = goal_positions(env)
+                    s.obs = env.set_init_state(state)
+                    s.waypoints = retarget(waypoints(ee, g), there, here)
+            s.goals = pick_place_goals(env)
+            s.d0 = np.array([np.linalg.norm(o - t) for o, t in self._goal_state(env, s)])
+            s.state = env.get_sim_state()
+            if st.get("record"):
+                self._start_trace(s, st)
+            self.slots[sid] = s
+            out.append((sid, self.obs(sid)))
+        return out
+
+    # -- recording (data for fine-tuning Flex-π as a world model)
+    def _start_trace(self, s: _Slot, st: dict):
+        """Record every executed step's action and state, and every ``frame_stride``-th step's frames and depth in
+        the dataset's orientation (LIBERO's renders rotated 180 degrees), from the initial observation on."""
+        s.trace = {"start": dict(st), "instruction": s.text, "action": [], "state": [], "frame_t": [], "agentview": [],
+                   "wrist": [], "depth_agentview": [], "depth_wrist": [], "success": []}
+        stride = self.cfg.get("frame_stride", 4)
+        self._record_frame(s, s.obs, s.mover.env)
+        orig = s.mover._step
+
+        def step(a, s=s, orig=orig):
+            obs = orig(a)
+            s.trace["action"].append(np.asarray(a, np.float32))
+            s.trace["success"].append(bool(s.mover.success))
+            if len(s.trace["action"]) % stride == 0:
+                self._record_frame(s, obs, s.mover.env)
+            return obs
+
+        s.mover._step = step
+
+    def _record_frame(self, s: _Slot, obs, env):
+        from experiments.libero.libero_utils import get_libero_image, get_libero_per_cam_depth_uint16_mm, quat2axisangle
+        img, dep = get_libero_image(obs), get_libero_per_cam_depth_uint16_mm(obs, env)
+        tr = s.trace
+        tr["frame_t"].append(len(tr["action"]))
+        tr["agentview"].append(img["image"])
+        tr["wrist"].append(img["wrist_image"])
+        tr["depth_agentview"].append(dep["image"])
+        tr["depth_wrist"].append(dep["wrist_image"])
+        tr["state"].append(np.concatenate([obs["robot0_eef_pos"], quat2axisangle(obs["robot0_eef_quat"]),
+                                           obs["robot0_gripper_qpos"]]).astype(np.float32))
+
+    def trace(self, sids):
+        """The recorded traces of these slots (and forget them)."""
+        out = []
+        for sid in sids:
+            s = self.slots[sid]
+            tr, s.trace = s.trace, None
+            if tr is not None:
+                tr = {k: (np.stack(v) if isinstance(v, list) and v and isinstance(v[0], np.ndarray) else v)
+                      for k, v in tr.items()}
+            out.append((sid, tr))
+        return out
+
+    def _advance(self, sid, value):
+        from vlmrl.flexpi.libero_sim import eef
+        s = self.slots[sid]
+        env = self.activate(s)
+        try:
+            req = self.gens[sid].send(value)
+            s.state = env.get_sim_state()
+            return [("req", sid, (*req, s.mover.method))]
+        except StopIteration as e:
+            r = e.value
+            del self.gens[sid]
+            s.moved = VLM_TO_WORLD.T @ (eef(r.obs) - s.start) * 100.0
+            s.obs, s.steps, s.success = r.obs, s.steps + r.steps, s.mover.success
+            s.state = env.get_sim_state()
+            done = s.success or s.steps >= budget(s.key[0])
+            info = {"success": bool(s.success), "steps": s.steps, "goal_progress": self.progress(s, env)}
+            return [("done", sid, {"obs": self.obs(sid), "reward": float(s.success), "terminated": bool(done),
+                                   "info": info})]
+
+    def move(self, items):
+        from vlmrl.flexpi.libero_sim import eef
+        out = []
+        for sid, a in items:
+            s = self.slots[sid]
+            self.activate(s)
+            a = np.asarray(a, np.float64)
+            move = np.clip(a[:3], -self.cfg["max_delta"], self.cfg["max_delta"]) / 100.0
+            grip = None if abs(a[3]) < 1e-6 else (1.0 if a[3] < 0 else -1.0)       # VLM: < 0 close; LIBERO: +1 close
+            s.start = eef(s.obs)
+            self.gens[sid] = s.mover.move_gen(s.obs, s.start + VLM_TO_WORLD @ move, grip)
+            out += self._advance(sid, None)
+        return out
+
+    def chunks(self, items):
+        out = []
+        for sid, chunk in items:
+            out += self._advance(sid, chunk)
+        return out
+
+    def expert(self, sids):
+        """The move (VLM frame, cm, grip) to each slot's demonstration waypoints in turn; a waypoint the last move did
+        not reach (farther than 1.5 cm, or the trust radius + 0.5 cm, e.g. a move clipped to ``max_delta``) is
+        issued again."""
+        from vlmrl.flexpi.libero_sim import eef
+        out = []
+        for sid in sids:
+            s = self.slots[sid]
+            if not s.waypoints:
+                out.append((sid, np.zeros(4)))
+                continue
+            p = eef(s.obs)
+            tol = self.cfg["radius"] + 0.005 if s.mover.method == "trust" else 0.015
+            last = s.waypoints[s.wp - 1] if s.wp > 0 else None
+            if last is not None and (np.linalg.norm(last[0] - p) > tol or last[1] != s.mover.grip):
+                target, g = last
+            else:
+                target, g = s.waypoints[min(s.wp, len(s.waypoints) - 1)]
+                s.wp = min(s.wp + 1, len(s.waypoints))
+            out.append((sid, np.r_[VLM_TO_WORLD.T @ (np.asarray(target) - p) * 100.0, -1.0 if g > 0 else 1.0]))
+        return out
+
+    def drop(self, sids):
+        for sid in sids:
+            self.slots.pop(sid, None)
+            self.gens.pop(sid, None)
+        return []
+
+
+def _worker_main(conn, cfg):
+    import traceback
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):    # many workers share the cores
+        os.environ[k] = str(cfg.get("threads", 2))
+    if cfg.get("render_gpu") is not None:            # the GPU this worker's MuJoCo renderers live on (EGL)
+        os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["MUJOCO_EGL_DEVICE_ID"] = str(cfg["render_gpu"])
+    import torch
+    torch.set_num_threads(cfg.get("threads", 2))
+    w = _Worker(cfg)
+    conn.send(("ready", os.getpid()))
+    while True:
+        cmd, payload = conn.recv()
+        if cmd == "close":
+            break
+        try:
+            conn.send(("ok", getattr(w, cmd)(payload)))
+        except Exception as e:                           # report instead of hanging the server
+            traceback.print_exc()
+            conn.send(("error", repr(e)))
+
+
+# ----------------------------------------------------------------------------- the server
+class LiberoServer:
+    def __init__(self, fp, cfg: dict, workers: int = 16, max_batch: int = 16, gather: float = 0.3,
+                 render_gpus: list | None = None):
+        """``render_gpus``: the GPU each worker renders on (cycled; default: this process's)."""
+        import multiprocessing as mp
+        self.fp, self.cfg, self.max_batch, self.gather = fp, cfg, max_batch, gather
+        ctx = mp.get_context("spawn")
+        self.conns, self.procs = [], []
+        for i in range(workers):
+            a, b = ctx.Pipe()
+            wcfg = {**cfg, "render_gpu": render_gpus[i % len(render_gpus)] if render_gpus else None}
+            p = ctx.Process(target=_worker_main, args=(b, wcfg), daemon=True)
+            p.start()
+            self.conns.append(a)
+            self.procs.append(p)
+        for c in self.conns:
+            assert c.recv()[0] == "ready"
+        self.sessions: dict[str, list[int]] = {}
+        self.owner: dict[int, int] = {}                  # slot id -> worker
+        self.keys: dict[int, tuple] = {}                 # slot id -> (suite, task)
+        self.next_sid = 0
+        self.timing = collections.Counter()
+
+    # -- helpers
+    def _reply(self, w):
+        tag, val = self.conns[w].recv()
+        if tag != "ok":
+            raise RuntimeError(f"worker {w}: {val}")
+        return val
+
+    def _scatter(self, cmd, by_worker: dict):
+        for w, payload in by_worker.items():
+            self.conns[w].send((cmd, payload))
+        return {w: self._reply(w) for w in by_worker}
+
+    def _assign(self, key, live: collections.Counter, tasks: dict) -> int:
+        """The worker for a new slot: the least loaded among those already serving its task or with room for one
+        more task's env (``envs_per_worker``), so no worker swaps envs in and out."""
+        cap = self.cfg["envs_per_worker"]
+        avg = (sum(live.values()) + 1) / len(self.conns)
+        serving = [w for w in range(len(self.conns)) if key in tasks[w] and live[w] < avg + 2]
+        room = [w for w in range(len(self.conns)) if len(tasks[w]) < cap]
+        cand = serving + [w for w in room if live[w] < avg + 1] or room or list(range(len(self.conns)))
+        w = min(cand, key=lambda w: (live[w], key not in tasks[w]))
+        live[w] += 1
+        tasks[w].add(key)
+        return w
+
+    def _sids(self, msg):
+        ss = self.sessions[msg.get("session", "default")]
+        return [ss[int(i)] for i in msg["ids"]]
+
+    # -- routes
+    def env_reset(self, msg):
+        """New slots for a session. A reset also ends every other session (one rollout at a time: the trainer's
+        training rollouts and its evaluation alternate), so its envs are free for these."""
+        t0 = time.time()
+        session = msg.get("session", "default")
+        drops = collections.defaultdict(list)
+        for ss in self.sessions.values():
+            for s in ss:
+                drops[self.owner.pop(s)].append(s)
+                self.keys.pop(s)
+        self.sessions.clear()
+        self._scatter("drop", drops)
+        live, tasks = collections.Counter(), collections.defaultdict(set)
+        sids, items = [], collections.defaultdict(list)
+        for st in msg["start_states"]:
+            sid, key = self.next_sid, (st["suite"], int(st["task_id"]))
+            self.next_sid += 1
+            w = self._assign(key, live, tasks)
+            self.owner[sid], self.keys[sid] = w, key
+            self.sessions.setdefault(session, []).append(sid)
+            sids.append(sid)
+            items[w].append((sid, st))
+        obs = {sid: o for rep in self._scatter("reset", items).values() for sid, o in rep}
+        self.timing["reset_sec"] += time.time() - t0
+        return {"obs": [obs[s] for s in sids]}
 
     def env_step(self, msg):
+        from vlmrl.flexpi.steer import Steer
         t0 = time.time()
-        ids, acts = [int(i) for i in msg["ids"]], np.asarray(msg["actions"], np.float64)
-        gens = {}
-        for k, a in zip(ids, acts):
-            s = self.slots[k]
-            move = np.clip(a[:3], -self.max_delta, self.max_delta) / 100.0
-            grip = None if abs(a[3]) < 1e-6 else (1.0 if a[3] < 0 else -1.0)       # VLM: < 0 close; LIBERO: +1 close
-            gens[k] = s.mover.move_gen(s.obs, eef(s.obs) + VLM_TO_WORLD @ move, grip)
-        out = drive({k: self.slots[k].mover for k in gens}, gens)
-        for k, r in out.items():
-            s = self.slots[k]
-            s.moved = VLM_TO_WORLD.T @ (eef(r.obs) - eef(s.obs)) * 100.0
-            s.obs, s.steps = r.obs, s.steps + r.steps
-        self.timing["moves"] += len(ids)
-        self.timing["chunk_calls"] = sum(s.mover.calls for s in self.slots)
-        self.timing["sec"] += time.time() - t0
-        res = []
-        for k in ids:
-            s = self.slots[k]
-            s.success = s.mover.success
-            done = s.success or s.steps >= s.budget
-            res.append({"obs": self._obs(s), "reward": float(s.success), "terminated": bool(done),
-                        "info": {"success": bool(s.success), "steps": s.steps}})
-        return {"results": res}
+        sids = self._sids(msg)
+        items = collections.defaultdict(list)
+        for sid, a in zip(sids, np.asarray(msg["actions"], np.float64)):
+            items[self.owner[sid]].append((sid, a))
+        for w, payload in items.items():
+            self.conns[w].send(("move", payload))
+        outstanding = collections.Counter({w: 1 for w in items})
+        reqs, done = collections.deque(), {}
+        while len(done) < len(sids):
+            # collect worker replies until a full batch is queued, or `gather` seconds after the first request (larger
+            # batches use the GPU better), or nothing is outstanding
+            deadline = time.time() + self.gather if reqs else None
+            while len(reqs) < self.max_batch:
+                pending = [self.conns[w] for w in outstanding if outstanding[w]]
+                if not pending:
+                    break
+                ready = wait(pending, timeout=None if deadline is None else max(0.0, deadline - time.time()))
+                if not ready:
+                    break
+                for c in ready:
+                    w = self.conns.index(c)
+                    outstanding[w] -= 1
+                    for kind, sid, val in self._reply(w):
+                        if kind == "req":
+                            reqs.append((sid, val))
+                        else:
+                            done[sid] = val
+                if reqs and deadline is None:
+                    deadline = time.time() + self.gather
+                if not reqs and len(done) == len(sids):
+                    break
+            if not reqs and not any(outstanding.values()) and len(done) < len(sids):
+                raise RuntimeError(f"lost slots: {sorted(set(sids) - set(done))}")
+            if reqs:
+                method = reqs[0][1][5]
+                batch = []
+                while reqs and len(batch) < self.max_batch and reqs[0][1][5] == method:
+                    batch.append(reqs.popleft())
+                r = [v for _, v in batch]
+                steer = None if method == "policy" else Steer(
+                    disp=np.stack([x[2] for x in r]), n=np.array([x[3] for x in r]), grip=np.array([x[4] for x in r]),
+                    method=method, seg=self.cfg["replan"], radius=self.cfg["radius"])
+                tc = time.time()
+                chunks = self.fp.chunks([x[0] for x in r], [x[1] for x in r], steer, max_batch=self.max_batch)
+                self.timing["chunk_sec"] += time.time() - tc
+                self.timing["chunks"] += len(batch)
+                back = collections.defaultdict(list)
+                for (sid, _), ch in zip(batch, chunks):
+                    back[self.owner[sid]].append((sid, ch))
+                for w, payload in back.items():
+                    self.conns[w].send(("chunks", payload))
+                    outstanding[w] += 1
+        self.timing["moves"] += len(sids)
+        self.timing["step_sec"] += time.time() - t0
+        return {"results": [done[s] for s in sids]}
 
     def env_expert(self, msg):
-        """The move (VLM frame, cm, grip) toward each slot's next waypoint, skipping waypoints already within 1 cm."""
-        out = []
-        for k in msg["ids"]:
-            s = self.slots[int(k)]
-            p = eef(s.obs)
-            while s.wp < len(s.waypoints) - 1 and np.linalg.norm(s.waypoints[s.wp][0] - p) < 0.01 and \
-                    s.waypoints[s.wp][1] == s.mover.grip:
-                s.wp += 1
-            if not s.waypoints:
-                out.append(np.zeros(4))
-                continue
-            target, g = s.waypoints[min(s.wp, len(s.waypoints) - 1)]
-            s.wp += 1
-            move = VLM_TO_WORLD.T @ (np.asarray(target) - p) * 100.0
-            out.append(np.r_[move, -1.0 if g > 0 else 1.0])
-        return {"actions": np.stack(out)}
+        sids = self._sids(msg)
+        items = collections.defaultdict(list)
+        for sid in sids:
+            items[self.owner[sid]].append(sid)
+        moves = {sid: m for rep in self._scatter("expert", items).values() for sid, m in rep}
+        return {"actions": np.stack([moves[s] for s in sids])}
+
+    def env_trace(self, msg):
+        """The recorded steps of slots reset with ``"record": true`` (see ``_Worker._start_trace``)."""
+        sids = self._sids(msg)
+        items = collections.defaultdict(list)
+        for sid in sids:
+            items[self.owner[sid]].append(sid)
+        tr = {sid: t for rep in self._scatter("trace", items).values() for sid, t in rep}
+        return {"traces": [tr[s] for s in sids]}
 
     def tasks(self, msg):
         """Instructions of ``(suite, task_id)`` tasks, keyed ``"suite:task_id"``."""
@@ -166,7 +477,18 @@ class LiberoServer:
         return {"instructions": {f"{s}:{t}": d[s]().get_task(int(t)).language for s, t in msg["tasks"]}}
 
     def info(self, msg):
-        return {"method": self.method, "replan": self.replan, "timing": self.timing, "slots": len(self.slots)}
+        t = dict(self.timing)
+        if t.get("chunks"):
+            t["sec_per_chunk"] = t["chunk_sec"] / t["chunks"]
+        if t.get("moves"):
+            t["sec_per_move"] = t["step_sec"] / t["moves"]
+        return {"cfg": {k: v for k, v in self.cfg.items() if k not in ("repo", "ckpt", "intrinsics", "libero_root",
+                                                                       "hdf5_dir")},
+                "timing": t, "slots": len(self.owner), "sessions": len(self.sessions)}
+
+    def close(self):
+        for c in self.conns:
+            c.send(("close", None))
 
 
 def main():
@@ -174,20 +496,32 @@ def main():
     p.add_argument("--repo", required=True)
     p.add_argument("--ckpt", required=True)
     p.add_argument("--intrinsics", required=True)
-    p.add_argument("--libero-root", default=None)
+    p.add_argument("--libero-root", default=None, help="a LIBERO tree (LIBERO-PRO: its perturbed suites too)")
     p.add_argument("--hdf5-dir", default=None)
-    p.add_argument("--method", default="trust", help="trust | project | sdedit_project | guide | straight")
+    p.add_argument("--method", default="trust", help="trust | project | sdedit_project | guide | straight | policy")
+    p.add_argument("--radius", type=float, default=0.03, help="trust region (m)")
     p.add_argument("--replan", type=int, default=8)
-    p.add_argument("--steps", type=int, default=4)
+    p.add_argument("--max-steps", type=int, default=64, help="simulator steps per move")
+    p.add_argument("--max-delta", type=float, default=15.0, help="cm per move")
+    p.add_argument("--steps", type=int, default=4, help="denoising steps")
+    p.add_argument("--workers", type=int, default=16)
+    p.add_argument("--envs-per-worker", type=int, default=2)
+    p.add_argument("--max-batch", type=int, default=16)
+    p.add_argument("--gather", type=float, default=0.3, help="seconds to wait for a fuller chunk batch")
+    p.add_argument("--render-gpus", default=None, help="comma-separated GPUs for the workers' renderers (cycled)")
     p.add_argument("--port", type=int, default=8765)
     a = p.parse_args()
     from vlmrl.envs.remote import serve
     from vlmrl.flexpi.runtime import FlexPi
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
                 load_model=a.method != "straight")
-    srv = LiberoServer(fp, method=a.method, replan=a.replan, hdf5_dir=a.hdf5_dir)
-    serve({"/env/reset": srv.env_reset, "/env/step": srv.env_step, "/env/expert": srv.env_expert, "/tasks": srv.tasks,
-           "/info": srv.info}, a.port)
+    cfg = {"repo": a.repo, "ckpt": a.ckpt, "intrinsics": a.intrinsics, "libero_root": a.libero_root,
+           "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan,
+           "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker}
+    gpus = [int(g) for g in a.render_gpus.split(",")] if a.render_gpus else None
+    srv = LiberoServer(fp, cfg, a.workers, a.max_batch, a.gather, gpus)
+    serve({"/env/reset": srv.env_reset, "/env/step": srv.env_step, "/env/expert": srv.env_expert,
+           "/env/trace": srv.env_trace, "/tasks": srv.tasks, "/info": srv.info}, a.port)
 
 
 if __name__ == "__main__":
