@@ -28,6 +28,7 @@ import torch
 def _fp(a, load_model=True):
     from vlmrl.flexpi.runtime import FlexPi
     return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, load_model=load_model,
+                  adapter=getattr(a, "adapter", None) if load_model else None,
                   device="cuda" if load_model else "cpu")
 
 
@@ -250,6 +251,8 @@ def main():
         s.add_argument("--steps", type=int, default=4)
         s.add_argument("--seed", type=int, default=0)
         s.add_argument("--readout", default=None, help="end-effector readout weights (written by train-readout)")
+        s.add_argument("--adapter", default=None, help="LoRA adapters of the action-conditioned world model "
+                                                         "(scripts/flexpi_wm_train.py): `given` then shows it the chunk")
         s.add_argument("--suites", nargs="+", default=["libero_spatial", "libero_goal"])
     t = sub.choices["train-readout"]
     t.add_argument("--data", required=True, help="the flex-pi/libero_mujoco3.3.2_depth download")

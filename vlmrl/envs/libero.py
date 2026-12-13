@@ -138,12 +138,28 @@ def make_libero(role: str = "train", **kwargs) -> EnvBundle:
     instr = Client(cfg.url).call("/tasks", {"tasks": [list(t) for t in train + held]})["instructions"]
 
     class Env(RemoteVecEnv):
+        """``expert_move(k)``: the demonstration expert's move for slot k, fetched for every slot at once per step."""
+        _moves, _n = None, 0
+
+        def reset(self, start_states):
+            self._moves, self._n = None, len(start_states)
+            return super().reset(start_states)
+
+        def step(self, ids, actions):
+            self._moves = None
+            return super().step(ids, actions)
+
         def expert(self, ids):
             return self.client.call("/env/expert", {"ids": [int(i) for i in ids], "session": self.session})["actions"]
+
+        def expert_move(self, k):
+            if self._moves is None:
+                self._moves = self.expert(range(self._n))
+            return self._moves[k]
 
     eval_tasks = held if cfg.eval_split == "test" else train
     return EnvBundle(make_vec_env=lambda: Env(cfg.url), interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text),
                      train_sampler=TaskStarts(train, instr, cfg.train_start),
                      eval_sampler=TaskStarts(eval_tasks, instr, "init", balanced=True), max_turns=cfg.max_turns,
-                     expert=lambda env, k: env.expert([k])[0],
+                     expert=lambda env, k: env.expert_move(k),
                      bc_sampler=TaskStarts(train, instr, "demo", controller=cfg.bc_controller))

@@ -104,3 +104,25 @@ def test_libero_object_text_and_bc_starts():
     assert "objects are relative to the gripper" in it.system_prompt({"instruction": "x"})
     st = TaskStarts([("libero_goal", 0)], {"libero_goal:0": "x"}, "demo", controller="straight").sample(2, np.random.default_rng(0))
     assert all(s["controller"] == "straight" for s in st)
+
+
+def _script(name):
+    import importlib.util
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location(name, os.path.join(root, "scripts", f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_libero_eval_summary_categories_and_plateau():
+    m = _script("libero_eval_summary")
+    assert [m.category(t) for t in ("libero_spatial:3", "libero_object:8", "libero_spatial_swap:2", "libero_object_swap:0",
+                                    "libero_spatial_object:1", "libero_spatial_lan:6")] == \
+        ["train_tasks", "heldout_tasks", "pro_positions", "pro_positions", "pro_objects", "pro_language"]
+    rows = [{"step": 0, "eval/task/libero_spatial:0/success": 0.5, "eval/task/libero_spatial:8/success": 0.0}]
+    assert m.summarize(rows) == [{"step": 0, "heldout_tasks": 0.0, "train_tasks": 0.5}]
+    rising = [{"step": s, "train_tasks": s / 300, "heldout_tasks": 0.1} for s in range(0, 301, 10)]
+    flat = [{"step": s, "train_tasks": 0.5, "heldout_tasks": 0.1} for s in range(0, 301, 10)]
+    assert not m.plateau(rising) and m.plateau(flat) and not m.plateau(flat[:10])
