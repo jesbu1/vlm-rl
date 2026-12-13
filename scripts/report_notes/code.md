@@ -1,0 +1,17 @@
+The policy writes one program per episode against a small primitive API for Metaworld (the hand, the task object and
+the goal in camera-aligned cm; `move_to` / `move_by` through our controller; open / close), under ASPIRE's program
+rules (sandboxed, traced). A frontier coding agent ran ASPIRE's debugging loop on ML10's training tasks only (0.93 → 0.98)
+and turned the fixes into a verified skill library (`pick_and_place`, `pull_to`, `push_to`, `press_down`,
+`insert_held`, …). Then an open model writes the programs, zero-shot or after RL: one-turn GRPO where the program is the
+action and `pref_mw_obj` on its episode is the reward (`env=metaworld_code`).
+
+| Code writer, zero-shot (training / held-out) | Greedy | Sampled (T 1.0) |
+|---|---|---|
+| Qwen3.5-27B + library | 0.90 / 0.79 | 0.87 / 0.72 |
+| Qwen3.5-27B, primitives only | 0.60 / 0.55 | 0.35 / 0.34 |
+| Qwen3.5-9B + library | 0.73 / 0.59 | 0.31 / 0.32 |
+| Qwen3.5-9B, primitives only | 0.37 / 0.15 | 0.09 / 0.06 |
+
+RL (greedy evals, running): 9B + library 0.74 / 0.51 → 0.97 / 0.82 in 20 steps; 9B primitives only 0.34 / 0.24 → 0.58 /
+0.43 by step 30; 27B + library 0.88 / 0.79 → 0.96 / 0.80 (lever-pull stays at 0). Not like for like with the per-move
+policies: programs get exact positions and closed-loop moves.

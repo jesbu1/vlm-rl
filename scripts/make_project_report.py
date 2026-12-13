@@ -6,7 +6,7 @@
 
 Text comes from scripts/report_notes/*.md (static: rerun to refresh it); every panel queries its runs live. Sections
 follow the PDF (reports/vlmrl_results.pdf): summary, setup, the best recipe, PEAR's checkpoint, RL through a learned
-world-action model, reasoning without cloning, earlier steps, mazes. Each panel grid answers one question with a few
+world-action model, code as policy, reasoning without cloning, earlier steps, mazes. Each panel grid answers one question with a few
 runs, one line per configuration: a group's run is pinned by ID (the one with the most steps), so restarts never show
 twice. Runs affected by since-fixed bugs are not listed.
 """
@@ -54,6 +54,9 @@ WAM = [("simulator: RL from the same clone (pref_mw_obj)", "metaworld-objgoalclo
        ("WAM, offline: pref_wam_obj", "metaworld-wamrl-offline-pref-wam-obj-ml10"),
        ("WAM, offline: action_align", "metaworld-wamrl-offline-action-align-ml10"),
        ("WAM, offline: pref_vlm_judge", "metaworld-wamrl-offline-pref-vlm-judge-ml10")]
+CODE = [("Qwen3.5-9B + skill library", "aspire-code-rl-q35-9b-lib"),
+        ("Qwen3.5-9B, primitives only", "aspire-code-rl-q35-9b-none"),
+        ("Qwen3.5-27B + skill library", "aspire-code-rl-q35-27b-lib")]
 REASON = {
     "ML10": [("9B, short reasoning, object", "metaworld-rlobj-q35-9b-ml10"),
              ("9B, short reasoning, object + goal", "metaworld-rlobjgoal-q35-9b-ml10"),
@@ -196,6 +199,9 @@ def build(a) -> str:
         wr.MarkdownBlock(note("wam")),
         grid(MW, WAM, mw_panels("ML10", "Training rollouts (judged by the WAM; simulator for the first run)")
              + [line("rollout/score", "Mean reward of training rollouts")]),
+        wr.H1("Code as policy: RL of the code writer"),
+        wr.MarkdownBlock(note("code")),
+        grid(MW, CODE, mw_panels("ML10", "Training episodes (sampled programs, T = 1)")),
         wr.H1("Reasoning without cloning: RL from the base Qwen3.5-9B"),
         wr.MarkdownBlock("A short reason before each move, camera axes, the scene's conventions, the text history and the "
                          "object's position; no cloning. The held-out gain on ML10 is mostly door-close. Native "

@@ -14,12 +14,15 @@ not), imagined by the WAM from the first frame with the recorded moves: how ofte
 
 | Reward | Real episodes | Imagined |
 |---|---|---|
-| Qwen3.5-4B judging the final frames (`pref_vlm_judge`) | 0.66 | 0.55 |
-| the same, thinking first | 0.69 | 0.63 |
-| the WAM's success head | – | 0.85 |
-| `pref_wam_obj`: success head, then predicted object-to-goal distance, then success probability | – | **0.92** |
+| VLM judges on the final frames or the episode: ours, RL-VLM-F (two / one stage), D&A (three variants), Qwen3.5 4B / 9B / 27B | 0.50–0.73 | 0.47–0.58 |
+| the WAM's success head | – | 0.80 |
+| `pref_wam_obj`: success head, then predicted object-to-goal distance, then success probability | – | **0.86** |
+
+(Success-vs-failure pairs; on failure-vs-failure pairs `pref_wam_obj` gets 0.84, the judges at most 0.56.)
 
 **VLM-RL through the WAM** (ML10): every training move is executed by the WAM; evals stay in the simulator. All runs
 start from the object-and-goal clone (0.89 / 0.34) with the settings of the simulator run from it (shown for
 comparison). Episodes start from real resets of the simulator (*online*) or from recorded expert episodes (*offline*,
-no simulator during training). "Rollout success" here is the WAM's own judgement.
+no simulator during training). "Rollout success" here is the WAM's own judgement. Result: online with `pref_wam_obj`
+converged at 0.91 / 0.40 (held-out up from 0.33, as in the simulator run's 0.38, but training tasks barely move); offline
+starts and `action_align` change nothing; the VLM judge degrades the policy (stopped).
