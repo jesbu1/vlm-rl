@@ -1,0 +1,10 @@
+# @package _global_
+# Qwen3.5-27B (the base of PEAR's checkpoint), LoRA rank 64 on the language model's MLPs, split over two 48 GB GPUs as in
+# pear_27b_lora_mlp: the bf16 weights (~55 GB) do not fit one. device_max_memory leaves GPU 0 room for the
+# activations and the LM-head logits (with an even split a 2048-token reply's fp32 logits ran it out of memory).
+# Submit with --gpus 4 --gpus_per_lane 4 and vLLM --tensor-parallel-size 2 (the sweep's vllm_args).
+defaults:
+  - qwen35_4b_lora_mlp
+model: Qwen/Qwen3.5-27B
+device_map: balanced
+device_max_memory: {0: 23GiB, 1: 44GiB}

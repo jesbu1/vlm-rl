@@ -52,6 +52,32 @@ def test_validator_accepts_ordinary_programs():
     H.validate(H.load_library("metaworld"), "<library>")          # the skill library follows the same rules
 
 
+MAIN_IDIOM = """
+def main():
+    obs = get_observation()
+    open_gripper()
+    move_to(obs.object + (0, 0, 8))
+    move_to(obs.object)
+    close_gripper()
+    move_by((0, 0, 10))
+    move_to(obs.goal + (0, 0, 5))
+    move_to(obs.goal)
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def test_main_idiom_runs_but_other_dunders_stay_forbidden():
+    """`if __name__ == "__main__": main()` (what Qwen3.5-9B writes) is a valid program that runs main(); reading
+    `__name__` is the only underscore name allowed."""
+    out = H.run_program(MAIN_IDIOM, PointMassVecEnv(), _state())
+    assert out["program_ok"] and out["task_success"], out
+    for bad in ("__name__ = 'x'", "x = __builtins__", "x = __file__", "x = move_to.__name__", "x = __import__"):
+        with pytest.raises(ValueError):
+            H.validate(bad)
+
+
 def test_vec3_arithmetic():
     v = H.Vec3((1, 2, 3))
     assert v + (1, 1, 1) == (2, 3, 4) and (1, 1, 1) + v == (2, 3, 4) and v - (1, 2, 3) == (0, 0, 0)

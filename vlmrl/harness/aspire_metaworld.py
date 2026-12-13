@@ -19,8 +19,9 @@ z, so positions are absolute). ``object`` is the task's first object (puck, hand
 observation; ``goal`` is the task's goal position, the information ``goal_text`` gives the VLM at the first turn. No
 per-task code: every task gets the same primitives.
 
-Programs follow ASPIRE's contract: ``import math`` is the only import; no names or attributes that start with ``_``; no
-classes, ``with``, ``global``; set a top-level ``result`` (recorded). The episode ends by itself as soon as Metaworld
+Programs follow ASPIRE's contract: ``import math`` is the only import; no names or attributes that start with ``_``
+(except reading ``__name__``, which is ``"__main__"``, for the ``if __name__ == "__main__":`` idiom); no classes,
+``with``, ``global``; set a top-level ``result`` (recorded). The episode ends by itself as soon as Metaworld
 reports success, or at its 500-step path limit. Every program runs in a worker subprocess (``ProgramPool``) with a
 timeout and a minimal environment; a rejected, crashing or timed-out program is invalid (``outcome["invalid"]``).
 
@@ -206,6 +207,10 @@ class _Validator(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Name(self, node):
+        # reading the plain name `__name__` is harmless and models write `if __name__ == "__main__": main()` by habit
+        # (Qwen3.5-9B: in nearly every program, which the underscore rule then rejected as a whole)
+        if node.id == "__name__" and isinstance(node.ctx, ast.Load):
+            return
         if node.id.startswith("_") or node.id in FORBIDDEN_NAMES:
             raise ValueError(f"line {node.lineno}: name {node.id!r} is not allowed")
         self.generic_visit(node)
@@ -470,7 +475,7 @@ def run_program(code: str, vec, start_state: dict, library: str = "", timeout_s:
     if recorder is not None:
         recorder.program(code, library)
     ep = Episode(vec, start_state, instruction=instruction, recorder=recorder)
-    ns: dict[str, Any] = {"__builtins__": SAFE_BUILTINS, "__name__": "program", **ep.tools()}
+    ns: dict[str, Any] = {"__builtins__": SAFE_BUILTINS, "__name__": "__main__", **ep.tools()}
     buf = io.StringIO()
     sources = {"<program>": code, "<library>": library}
     try:

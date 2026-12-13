@@ -1,0 +1,24 @@
+# RL on the code writer from Qwen3.5-27B (docs/harness/aspire.md), with the skill library: 4-GPU lanes (trainer split
+# over two GPUs, vLLM tensor-parallel over two), e.g.
+#   --gpus 4 --gpus_per_lane 4 --vcpus 48 --memory_mib 340000
+# Zero-shot it already writes working programs for 0.90 of the training-task and 0.79 of the held-out episodes
+# (greedy), so most groups succeed throughout and are filtered (DAPO); 8 groups per step keeps a 27B step affordable.
+group: aspire-code-rl-27b
+project: vlm-rl-metaworld
+vllm_port: 8011
+vllm_gpu_util: 0.9
+overrides:
+  - experiment=metaworld_code_ml10
+  - policy=qwen35_27b_lora_mlp
+  - loss_agg=traj_mean
+  - temperature=1.0
+  - lr=1e-5
+  - groups_per_step=8
+  - max_new_tokens=1536
+  - save_every=20
+  - resume_every=5
+  - "wandb_tags='metaworld,aspire,code,rl,27b'"
+grid:
+  env_kwargs.library: [metaworld, none]
+vllm_args:
+  Qwen/Qwen3.5-27B: [--mm-processor-cache-gb, "0", --tensor-parallel-size, "2"]
