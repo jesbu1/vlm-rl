@@ -128,7 +128,8 @@ class TrainConfig:
 
 
 ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld": "vlmrl.envs.metaworld:make_metaworld",
-                "metaworld_wam": "vlmrl.envs.metaworld_wam:make_metaworld_wam", "libero": "vlmrl.envs.libero:make_libero"}
+                "metaworld_wam": "vlmrl.envs.metaworld_wam:make_metaworld_wam", "libero": "vlmrl.envs.libero:make_libero",
+                "metaworld_code": "vlmrl.envs.metaworld_code:make_metaworld_code"}
 
 
 def make_env_bundle(name: str, kwargs: dict) -> EnvBundle:
@@ -557,7 +558,11 @@ class Trainer:
         video = f"{d}/{tag}.{self.cfg.video_format}"
         if tr.frames:
             write_video(tr.frames, video, self.cfg.video_fps, self.cfg.video_min_size, self.cfg.video_crf)
-        lines = [f"success={tr.success} score={tr.score:.3f} adv={tr.advantage:.3f} end={tr.end_reason}", ""]
+        lines = [f"success={tr.success} score={tr.score:.3f} adv={tr.advantage:.3f} end={tr.end_reason}"]
+        info = tr.turns[-1].result.info if tr.turns and tr.turns[-1].result is not None else {}
+        if info.get("termination"):      # code-as-policy envs: how the program ended, and its error
+            lines.append(f"termination={info['termination']} error={info.get('error')}")
+        lines.append("")
         for m in tr.messages:
             lines += [f"--- {m['role']}", " ".join(c.get("text", "<image>") for c in m["content"])]
         text = "\n".join(lines)

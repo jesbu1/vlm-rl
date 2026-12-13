@@ -1,0 +1,24 @@
+# @package _global_
+# RL on the code writer, Metaworld ML10 (env=metaworld_code): each episode the policy writes one program for the task
+# (prompt: the instruction plus the primitive API and the skill library), the harness runs it in the simulator.
+# Train on ML10's 10 training tasks, evaluate greedy on them and on the 5 held-out tasks (zero-shot), as
+# metaworld_ml10. The prompt does not depend on the task variation (programs read positions at run time), so a greedy
+# eval writes one program per task and measures it on that task's variations.
+defaults:
+  - pointmaze_q3vl4b_vllm
+  - override /task: metaworld_code
+env_kwargs:
+  benchmark: ML10
+max_frames: 1                # one sample per episode, trained on the sampled token ids
+micro_batch_size: 1
+groups_per_step: 16
+group_size: 8
+max_resample_rounds: 3
+max_new_tokens: 2048
+steps: 300
+eval_every: 10
+eval_episodes: 100
+eval_sets:
+  train_tasks: {eval_split: train}
+  heldout_tasks: {eval_split: test}
+out_dir: runs/metaworld_code_ml10

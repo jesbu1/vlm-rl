@@ -201,7 +201,7 @@ class MetaWorldVecEnv:
                  max_delta: float = 10.0, max_substeps: int = 40, pos_tol: float = 0.5, blocked_window: int = 6,
                  blocked_eps: float = 0.05, gain: float = 0.5, grip_steps: int = 12,
                  render_size: tuple[int, int] = (640, 480), crop: str = "center", goal_marker_scale: float = 1.0,
-                 action_frame: str = "world", ref_actions: bool = False):
+                 action_frame: str = "world", ref_actions: bool = False, render: bool = True):
         """Lengths in cm. ``max_delta``: longest hand move per action; ``max_substeps``: simulator steps per turn.
         Frames are rendered at ``render_size`` (width, height) and cropped to ``image_size`` square:
         ``crop="center"`` (default) takes the central ``image_size`` pixels of the full-resolution frame: a zoom on
@@ -212,10 +212,14 @@ class MetaWorldVecEnv:
         ``action_frame``: the axes of moves, of the reported last move and of the goal offset. ``"world"``: Metaworld's
         x / y / z (from the corner camera both x and y point diagonally away, one to the right, one to the left).
         ``"camera"``: +x = right in the image, +y = away from the camera along the table, +z = up, from the camera's
-        pose; a reasoning model can say "move right and back" without decoding diagonal axes."""
+        pose; a reasoning model can say "move right and back" without decoding diagonal axes.
+
+        ``render=False``: observations carry no image (``Obs.image`` is None) and no renderer is created, for consumers
+        that read only the state (the code-as-policy harness, ``vlmrl.harness.aspire_metaworld``)."""
         assert crop in ("resize", "center"), crop
         assert action_frame in ("world", "camera"), action_frame
         self.action_frame = action_frame
+        self.render = render
         self.ref_actions = ref_actions    # put the scripted expert's move at each state in Obs.extras["ref_action"]
         self._frames: dict[int, np.ndarray] = {}
         self.render_size, self.crop = tuple(render_size), crop
@@ -290,18 +294,21 @@ class MetaWorldVecEnv:
 
     def _view(self, k: int, extras: dict | None = None) -> Obs:
         env, o = self._envs[k], self._obs[k]
-        img = self._render(k)
-        if env.camera_name == "corner":          # Metaworld's corner camera is rolled 180 degrees (its "up" axis points
-            img = img[::-1, ::-1]                # down): rotate, not flip rows only, which would mirror the scene
-        img = self._crop(img)
+        img = None
+        if self.render:
+            img = self._render(k)
+            if env.camera_name == "corner":      # Metaworld's corner camera is rolled 180 degrees (its "up" axis points
+                img = img[::-1, ::-1]            # down): rotate, not flip rows only, which would mirror the scene
+            img = np.ascontiguousarray(self._crop(img))
         state = np.r_[o[:3] * 100.0, o[3]]       # hand xyz in cm, gripper opening in [0, 1]
         # the task's goal relative to the hand, in cm, in the dx/dy/dz frame of the moves (shown only by
         # prompt_style=compact_rel_goal, once, at the start: the same information the goal marker draws in the image)
         goal = getattr(env, "_target_pos", None)
         offset = ([round(float(v), 1) for v in self.to_frame(k, (np.asarray(goal, dtype=float)[:3] - o[:3]) * 100.0)]
                   if goal is not None else None)
-        return Obs(image=np.ascontiguousarray(img), state=state,
+        return Obs(image=img, state=state,
                    extras={"env_name": self._keys[k][1], "path": int(env.curr_path_length),
+                           "max_path": int(env.max_path_length),
                            "mw_progress": self._progress[k], "mw_obj_dist": self._obj_dist[k], "goal_offset": offset,
                            # the task's first object (puck, handle, button, ...) relative to the hand: Metaworld's
                            # observation has its position for every task (ML benchmarks hide only the goal)

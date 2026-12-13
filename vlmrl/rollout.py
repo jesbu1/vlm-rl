@@ -172,7 +172,9 @@ def rollout_pooled(generate: Generate, tasks: Sequence[RolloutTask], max_images:
             obs[i][k] = res.obs
             if res.terminated or res.truncated:
                 tr.done = True
-                tr.end_reason = "success" if res.info.get("success") else ("terminated" if res.terminated else "truncated")
+                # info["invalid"]: the env found the action invalid only when executing it (a program that crashed)
+                tr.end_reason = ("success" if res.info.get("success") else "invalid" if res.info.get("invalid")
+                                 else "terminated" if res.terminated else "truncated")
             elif t == tasks[i].max_turns - 1:
                 tr.done, tr.end_reason = True, "max_turns"
             elif max_context_tokens and ntok[j] >= max_context_tokens:
