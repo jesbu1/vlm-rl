@@ -1,0 +1,1673 @@
+{
+ "Qwen3.5-4B": {
+  "model": "Qwen/Qwen3.5-4B",
+  "thinking": false,
+  "pairs": {
+   "success": 200,
+   "progress": 200
+  },
+  "tasks": "ML10",
+  "data": "WAM training-pool shards (ML10 training tasks, 1 shard per task)",
+  "wam_checkpoint": "ML10 WAM (ml10_v2)",
+  "results": {
+   "success/real/object_to_goal": {
+    "accuracy": 0.925,
+    "tie_rate": 0.02,
+    "says_A_rate": 0.49,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 1.0,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 1.0,
+     "pick-place-v3": 1.0,
+     "push-v3": 1.0,
+     "reach-v3": 0.275,
+     "sweep-v3": 0.975,
+     "window-open-v3": 1.0
+    }
+   },
+   "success/wam/pref_wam_obj": {
+    "accuracy": 0.86,
+    "tie_rate": 0.02,
+    "says_A_rate": 0.49,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.75,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.95,
+     "push-v3": 0.95,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.925,
+     "window-open-v3": 0.95
+    }
+   },
+   "success/wam/success_head": {
+    "accuracy": 0.7975,
+    "tie_rate": 0.385,
+    "says_A_rate": 0.3075,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.825,
+     "button-press-topdown-v3": 0.875,
+     "door-open-v3": 0.55,
+     "drawer-close-v3": 0.825,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.875,
+     "push-v3": 0.85,
+     "reach-v3": 0.7,
+     "sweep-v3": 0.75,
+     "window-open-v3": 0.8
+    }
+   },
+   "success/wam/object_to_goal": {
+    "accuracy": 0.8525,
+    "tie_rate": 0.035,
+    "says_A_rate": 0.4825,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.75,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.95,
+     "push-v3": 0.95,
+     "reach-v3": 0.425,
+     "sweep-v3": 0.925,
+     "window-open-v3": 0.975
+    }
+   },
+   "progress/real/object_to_goal": {
+    "accuracy": 1.0,
+    "tie_rate": 0.0,
+    "says_A_rate": 0.5,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 1.0,
+     "peg-insert-side-v3": 1.0,
+     "pick-place-v3": 1.0,
+     "push-v3": 1.0,
+     "sweep-v3": 1.0,
+     "window-open-v3": 1.0
+    }
+   },
+   "progress/wam/pref_wam_obj": {
+    "accuracy": 0.84,
+    "tie_rate": 0.03,
+    "says_A_rate": 0.485,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.74,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.74,
+     "peg-insert-side-v3": 0.98,
+     "pick-place-v3": 0.74,
+     "push-v3": 0.62,
+     "sweep-v3": 0.9,
+     "window-open-v3": 1.0
+    }
+   },
+   "progress/wam/success_head": {
+    "accuracy": 0.595,
+    "tie_rate": 0.8,
+    "says_A_rate": 0.1,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.54,
+     "button-press-topdown-v3": 0.9,
+     "door-open-v3": 0.52,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.52,
+     "push-v3": 0.5,
+     "sweep-v3": 0.62,
+     "window-open-v3": 0.64
+    }
+   },
+   "progress/wam/object_to_goal": {
+    "accuracy": 0.835,
+    "tie_rate": 0.03,
+    "says_A_rate": 0.485,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.7,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.74,
+     "peg-insert-side-v3": 0.98,
+     "pick-place-v3": 0.74,
+     "push-v3": 0.62,
+     "sweep-v3": 0.9,
+     "window-open-v3": 1.0
+    }
+   },
+   "success/real/ab": {
+    "accuracy": 0.655,
+    "tie_rate": 0.48,
+    "says_A_rate": 0.365,
+    "seconds": 5.9,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 0.65,
+     "door-open-v3": 0.9,
+     "drawer-close-v3": 0.975,
+     "peg-insert-side-v3": 0.675,
+     "pick-place-v3": 0.625,
+     "push-v3": 0.6,
+     "reach-v3": 0.45,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.175
+    }
+   },
+   "success/wam/ab": {
+    "accuracy": 0.54,
+    "tie_rate": 0.39,
+    "says_A_rate": 0.395,
+    "seconds": 5.7,
+    "per_task": {
+     "basketball-v3": 0.6,
+     "button-press-topdown-v3": 0.775,
+     "door-open-v3": 0.575,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.525,
+     "pick-place-v3": 0.7,
+     "push-v3": 0.725,
+     "reach-v3": 0.4,
+     "sweep-v3": 0.325,
+     "window-open-v3": 0.275
+    }
+   },
+   "progress/real/ab": {
+    "accuracy": 0.6075,
+    "tie_rate": 0.445,
+    "says_A_rate": 0.4025,
+    "seconds": 5.0,
+    "per_task": {
+     "basketball-v3": 0.76,
+     "button-press-topdown-v3": 0.9,
+     "door-open-v3": 0.54,
+     "peg-insert-side-v3": 0.64,
+     "pick-place-v3": 0.66,
+     "push-v3": 0.6,
+     "sweep-v3": 0.54,
+     "window-open-v3": 0.22
+    }
+   },
+   "progress/wam/ab": {
+    "accuracy": 0.555,
+    "tie_rate": 0.38,
+    "says_A_rate": 0.375,
+    "seconds": 5.3,
+    "per_task": {
+     "basketball-v3": 0.66,
+     "button-press-topdown-v3": 0.54,
+     "door-open-v3": 0.48,
+     "peg-insert-side-v3": 0.42,
+     "pick-place-v3": 0.78,
+     "push-v3": 0.66,
+     "sweep-v3": 0.42,
+     "window-open-v3": 0.48
+    }
+   },
+   "success/real/rlvlmf": {
+    "accuracy": 0.6475,
+    "tie_rate": 0.545,
+    "says_A_rate": 0.2075,
+    "seconds": 61.9,
+    "per_task": {
+     "basketball-v3": 0.875,
+     "button-press-topdown-v3": 0.675,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 0.925,
+     "peg-insert-side-v3": 0.675,
+     "pick-place-v3": 0.65,
+     "push-v3": 0.55,
+     "reach-v3": 0.45,
+     "sweep-v3": 0.575,
+     "window-open-v3": 0.475
+    }
+   },
+   "success/wam/rlvlmf": {
+    "accuracy": 0.5625,
+    "tie_rate": 0.545,
+    "says_A_rate": 0.2075,
+    "seconds": 59.0,
+    "per_task": {
+     "basketball-v3": 0.675,
+     "button-press-topdown-v3": 0.75,
+     "door-open-v3": 0.525,
+     "drawer-close-v3": 0.55,
+     "peg-insert-side-v3": 0.55,
+     "pick-place-v3": 0.6,
+     "push-v3": 0.575,
+     "reach-v3": 0.625,
+     "sweep-v3": 0.325,
+     "window-open-v3": 0.45
+    }
+   },
+   "progress/real/rlvlmf": {
+    "accuracy": 0.5875,
+    "tie_rate": 0.595,
+    "says_A_rate": 0.1925,
+    "seconds": 64.8,
+    "per_task": {
+     "basketball-v3": 0.68,
+     "button-press-topdown-v3": 0.76,
+     "door-open-v3": 0.56,
+     "peg-insert-side-v3": 0.64,
+     "pick-place-v3": 0.62,
+     "push-v3": 0.58,
+     "sweep-v3": 0.48,
+     "window-open-v3": 0.38
+    }
+   },
+   "progress/wam/rlvlmf": {
+    "accuracy": 0.5,
+    "tie_rate": 0.58,
+    "says_A_rate": 0.1875,
+    "seconds": 59.4,
+    "per_task": {
+     "basketball-v3": 0.62,
+     "button-press-topdown-v3": 0.54,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.42,
+     "pick-place-v3": 0.56,
+     "push-v3": 0.48,
+     "sweep-v3": 0.52,
+     "window-open-v3": 0.36
+    }
+   },
+   "success/real/rlvlmf1": {
+    "accuracy": 0.55,
+    "tie_rate": 0.72,
+    "says_A_rate": 0.775,
+    "seconds": 20.8,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.725,
+     "door-open-v3": 0.875,
+     "drawer-close-v3": 0.525,
+     "peg-insert-side-v3": 0.475,
+     "pick-place-v3": 0.45,
+     "push-v3": 0.5,
+     "reach-v3": 0.475,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.475
+    }
+   },
+   "success/wam/rlvlmf1": {
+    "accuracy": 0.53,
+    "tie_rate": 0.83,
+    "says_A_rate": 0.91,
+    "seconds": 13.4,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.75,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.475,
+     "peg-insert-side-v3": 0.575,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.55,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.45
+    }
+   },
+   "progress/real/rlvlmf1": {
+    "accuracy": 0.5075,
+    "tie_rate": 0.835,
+    "says_A_rate": 0.8325,
+    "seconds": 14.8,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.68,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.54,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.34
+    }
+   },
+   "progress/wam/rlvlmf1": {
+    "accuracy": 0.515,
+    "tie_rate": 0.94,
+    "says_A_rate": 0.96,
+    "seconds": 11.5,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.56,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.54,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/real/decompose": {
+    "accuracy": 0.5125,
+    "tie_rate": 0.885,
+    "says_A_rate": 0.0575,
+    "seconds": 178.5,
+    "per_task": {
+     "basketball-v3": 0.55,
+     "button-press-topdown-v3": 0.6,
+     "door-open-v3": 0.575,
+     "drawer-close-v3": 0.425,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.475,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/wam/decompose": {
+    "accuracy": 0.505,
+    "tie_rate": 0.95,
+    "says_A_rate": 0.025,
+    "seconds": 174.9,
+    "per_task": {
+     "basketball-v3": 0.525,
+     "button-press-topdown-v3": 0.525,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "progress/real/decompose": {
+    "accuracy": 0.5,
+    "tie_rate": 0.97,
+    "says_A_rate": 0.015,
+    "seconds": 204.3,
+    "per_task": {
+     "basketball-v3": 0.46,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.56,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.48
+    }
+   },
+   "progress/wam/decompose": {
+    "accuracy": 0.52,
+    "tie_rate": 0.93,
+    "says_A_rate": 0.035,
+    "seconds": 201.9,
+    "per_task": {
+     "basketball-v3": 0.44,
+     "button-press-topdown-v3": 0.72,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/real/dna": {
+    "accuracy": 0.525,
+    "tie_rate": 0.91,
+    "says_A_rate": 0.045,
+    "seconds": 206.8,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.625,
+     "door-open-v3": 0.575,
+     "drawer-close-v3": 0.55,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.475,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.525
+    }
+   },
+   "success/wam/dna": {
+    "accuracy": 0.51,
+    "tie_rate": 0.92,
+    "says_A_rate": 0.04,
+    "seconds": 206.1,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.575,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.525,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.525,
+     "push-v3": 0.5,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.475
+    }
+   },
+   "progress/real/dna": {
+    "accuracy": 0.515,
+    "tie_rate": 0.97,
+    "says_A_rate": 0.015,
+    "seconds": 232.2,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.58,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.54,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "progress/wam/dna": {
+    "accuracy": 0.525,
+    "tie_rate": 0.9,
+    "says_A_rate": 0.05,
+    "seconds": 225.2,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.76,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.44
+    }
+   },
+   "success/real/naive": {
+    "accuracy": 0.5325,
+    "tie_rate": 0.875,
+    "says_A_rate": 0.0625,
+    "seconds": 71.6,
+    "per_task": {
+     "basketball-v3": 0.55,
+     "button-press-topdown-v3": 0.525,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.65,
+     "window-open-v3": 0.6
+    }
+   },
+   "success/wam/naive": {
+    "accuracy": 0.5325,
+    "tie_rate": 0.585,
+    "says_A_rate": 0.2075,
+    "seconds": 89.1,
+    "per_task": {
+     "basketball-v3": 0.625,
+     "button-press-topdown-v3": 0.65,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.35,
+     "peg-insert-side-v3": 0.525,
+     "pick-place-v3": 0.4,
+     "push-v3": 0.525,
+     "reach-v3": 0.575,
+     "sweep-v3": 0.65,
+     "window-open-v3": 0.525
+    }
+   },
+   "progress/real/naive": {
+    "accuracy": 0.4975,
+    "tie_rate": 0.885,
+    "says_A_rate": 0.0575,
+    "seconds": 86.2,
+    "per_task": {
+     "basketball-v3": 0.44,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.68,
+     "window-open-v3": 0.36
+    }
+   },
+   "progress/wam/naive": {
+    "accuracy": 0.485,
+    "tie_rate": 0.65,
+    "says_A_rate": 0.175,
+    "seconds": 105.3,
+    "per_task": {
+     "basketball-v3": 0.48,
+     "button-press-topdown-v3": 0.46,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.44,
+     "pick-place-v3": 0.4,
+     "push-v3": 0.4,
+     "sweep-v3": 0.68,
+     "window-open-v3": 0.52
+    }
+   }
+  }
+ },
+ "Qwen3.5-9B": {
+  "model": "Qwen/Qwen3.5-9B",
+  "thinking": false,
+  "pairs": {
+   "success": 200,
+   "progress": 200
+  },
+  "tasks": "ML10",
+  "data": "WAM training-pool shards (ML10 training tasks, 1 shard per task)",
+  "wam_checkpoint": "ML10 WAM (ml10_v2)",
+  "results": {
+   "success/real/object_to_goal": {
+    "accuracy": 0.925,
+    "tie_rate": 0.02,
+    "says_A_rate": 0.49,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 1.0,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 1.0,
+     "pick-place-v3": 1.0,
+     "push-v3": 1.0,
+     "reach-v3": 0.275,
+     "sweep-v3": 0.975,
+     "window-open-v3": 1.0
+    }
+   },
+   "success/wam/pref_wam_obj": {
+    "accuracy": 0.86,
+    "tie_rate": 0.02,
+    "says_A_rate": 0.49,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.75,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.95,
+     "push-v3": 0.95,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.925,
+     "window-open-v3": 0.95
+    }
+   },
+   "success/wam/success_head": {
+    "accuracy": 0.7975,
+    "tie_rate": 0.385,
+    "says_A_rate": 0.3075,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.825,
+     "button-press-topdown-v3": 0.875,
+     "door-open-v3": 0.55,
+     "drawer-close-v3": 0.825,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.875,
+     "push-v3": 0.85,
+     "reach-v3": 0.7,
+     "sweep-v3": 0.75,
+     "window-open-v3": 0.8
+    }
+   },
+   "success/wam/object_to_goal": {
+    "accuracy": 0.8525,
+    "tie_rate": 0.035,
+    "says_A_rate": 0.4825,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.75,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.95,
+     "push-v3": 0.95,
+     "reach-v3": 0.425,
+     "sweep-v3": 0.925,
+     "window-open-v3": 0.975
+    }
+   },
+   "progress/real/object_to_goal": {
+    "accuracy": 1.0,
+    "tie_rate": 0.0,
+    "says_A_rate": 0.5,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 1.0,
+     "peg-insert-side-v3": 1.0,
+     "pick-place-v3": 1.0,
+     "push-v3": 1.0,
+     "sweep-v3": 1.0,
+     "window-open-v3": 1.0
+    }
+   },
+   "progress/wam/pref_wam_obj": {
+    "accuracy": 0.84,
+    "tie_rate": 0.03,
+    "says_A_rate": 0.485,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.74,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.74,
+     "peg-insert-side-v3": 0.98,
+     "pick-place-v3": 0.74,
+     "push-v3": 0.62,
+     "sweep-v3": 0.9,
+     "window-open-v3": 1.0
+    }
+   },
+   "progress/wam/success_head": {
+    "accuracy": 0.595,
+    "tie_rate": 0.8,
+    "says_A_rate": 0.1,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.54,
+     "button-press-topdown-v3": 0.9,
+     "door-open-v3": 0.52,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.52,
+     "push-v3": 0.5,
+     "sweep-v3": 0.62,
+     "window-open-v3": 0.64
+    }
+   },
+   "progress/wam/object_to_goal": {
+    "accuracy": 0.835,
+    "tie_rate": 0.03,
+    "says_A_rate": 0.485,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.7,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.74,
+     "peg-insert-side-v3": 0.98,
+     "pick-place-v3": 0.74,
+     "push-v3": 0.62,
+     "sweep-v3": 0.9,
+     "window-open-v3": 1.0
+    }
+   },
+   "success/real/ab": {
+    "accuracy": 0.56,
+    "tie_rate": 0.85,
+    "says_A_rate": 0.075,
+    "seconds": 9.5,
+    "per_task": {
+     "basketball-v3": 0.675,
+     "button-press-topdown-v3": 0.6,
+     "door-open-v3": 0.575,
+     "drawer-close-v3": 0.525,
+     "peg-insert-side-v3": 0.575,
+     "pick-place-v3": 0.625,
+     "push-v3": 0.6,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.425,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/wam/ab": {
+    "accuracy": 0.54,
+    "tie_rate": 0.68,
+    "says_A_rate": 0.16,
+    "seconds": 8.2,
+    "per_task": {
+     "basketball-v3": 0.6,
+     "button-press-topdown-v3": 0.7,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.525,
+     "peg-insert-side-v3": 0.475,
+     "pick-place-v3": 0.6,
+     "push-v3": 0.575,
+     "reach-v3": 0.6,
+     "sweep-v3": 0.375,
+     "window-open-v3": 0.45
+    }
+   },
+   "progress/real/ab": {
+    "accuracy": 0.6075,
+    "tie_rate": 0.705,
+    "says_A_rate": 0.1475,
+    "seconds": 7.4,
+    "per_task": {
+     "basketball-v3": 0.72,
+     "button-press-topdown-v3": 0.92,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.62,
+     "pick-place-v3": 0.62,
+     "push-v3": 0.56,
+     "sweep-v3": 0.48,
+     "window-open-v3": 0.44
+    }
+   },
+   "progress/wam/ab": {
+    "accuracy": 0.5125,
+    "tie_rate": 0.625,
+    "says_A_rate": 0.1875,
+    "seconds": 7.8,
+    "per_task": {
+     "basketball-v3": 0.62,
+     "button-press-topdown-v3": 0.32,
+     "door-open-v3": 0.44,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.66,
+     "push-v3": 0.58,
+     "sweep-v3": 0.38,
+     "window-open-v3": 0.58
+    }
+   },
+   "success/real/rlvlmf": {
+    "accuracy": 0.635,
+    "tie_rate": 0.45,
+    "says_A_rate": 0.255,
+    "seconds": 93.1,
+    "per_task": {
+     "basketball-v3": 0.975,
+     "button-press-topdown-v3": 0.625,
+     "door-open-v3": 0.7,
+     "drawer-close-v3": 0.85,
+     "peg-insert-side-v3": 0.625,
+     "pick-place-v3": 0.725,
+     "push-v3": 0.675,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.275,
+     "window-open-v3": 0.375
+    }
+   },
+   "success/wam/rlvlmf": {
+    "accuracy": 0.5725,
+    "tie_rate": 0.415,
+    "says_A_rate": 0.2775,
+    "seconds": 93.0,
+    "per_task": {
+     "basketball-v3": 0.725,
+     "button-press-topdown-v3": 0.75,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.65,
+     "peg-insert-side-v3": 0.525,
+     "pick-place-v3": 0.625,
+     "push-v3": 0.675,
+     "reach-v3": 0.625,
+     "sweep-v3": 0.175,
+     "window-open-v3": 0.475
+    }
+   },
+   "progress/real/rlvlmf": {
+    "accuracy": 0.6075,
+    "tie_rate": 0.465,
+    "says_A_rate": 0.2175,
+    "seconds": 92.8,
+    "per_task": {
+     "basketball-v3": 0.64,
+     "button-press-topdown-v3": 0.92,
+     "door-open-v3": 0.6,
+     "peg-insert-side-v3": 0.56,
+     "pick-place-v3": 0.62,
+     "push-v3": 0.58,
+     "sweep-v3": 0.48,
+     "window-open-v3": 0.46
+    }
+   },
+   "progress/wam/rlvlmf": {
+    "accuracy": 0.5225,
+    "tie_rate": 0.455,
+    "says_A_rate": 0.2375,
+    "seconds": 93.7,
+    "per_task": {
+     "basketball-v3": 0.54,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.62,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.56,
+     "push-v3": 0.56,
+     "sweep-v3": 0.52,
+     "window-open-v3": 0.38
+    }
+   },
+   "success/real/rlvlmf1": {
+    "accuracy": 0.6825,
+    "tie_rate": 0.255,
+    "says_A_rate": 0.3975,
+    "seconds": 35.4,
+    "per_task": {
+     "basketball-v3": 0.9,
+     "button-press-topdown-v3": 0.7,
+     "door-open-v3": 0.925,
+     "drawer-close-v3": 0.95,
+     "peg-insert-side-v3": 0.65,
+     "pick-place-v3": 0.625,
+     "push-v3": 0.925,
+     "reach-v3": 0.575,
+     "sweep-v3": 0.125,
+     "window-open-v3": 0.45
+    }
+   },
+   "success/wam/rlvlmf1": {
+    "accuracy": 0.5425,
+    "tie_rate": 0.225,
+    "says_A_rate": 0.285,
+    "seconds": 34.6,
+    "per_task": {
+     "basketball-v3": 0.45,
+     "button-press-topdown-v3": 0.925,
+     "door-open-v3": 0.525,
+     "drawer-close-v3": 0.475,
+     "peg-insert-side-v3": 0.575,
+     "pick-place-v3": 0.6,
+     "push-v3": 0.675,
+     "reach-v3": 0.8,
+     "sweep-v3": 0.1,
+     "window-open-v3": 0.3
+    }
+   },
+   "progress/real/rlvlmf1": {
+    "accuracy": 0.6175,
+    "tie_rate": 0.245,
+    "says_A_rate": 0.31,
+    "seconds": 37.1,
+    "per_task": {
+     "basketball-v3": 0.78,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.6,
+     "peg-insert-side-v3": 0.66,
+     "pick-place-v3": 0.8,
+     "push-v3": 0.68,
+     "sweep-v3": 0.24,
+     "window-open-v3": 0.18
+    }
+   },
+   "progress/wam/rlvlmf1": {
+    "accuracy": 0.5475,
+    "tie_rate": 0.265,
+    "says_A_rate": 0.2975,
+    "seconds": 24.1,
+    "per_task": {
+     "basketball-v3": 0.66,
+     "button-press-topdown-v3": 0.6,
+     "door-open-v3": 0.4,
+     "peg-insert-side-v3": 0.4,
+     "pick-place-v3": 0.86,
+     "push-v3": 0.72,
+     "sweep-v3": 0.38,
+     "window-open-v3": 0.36
+    }
+   },
+   "success/real/decompose": {
+    "accuracy": 0.48,
+    "tie_rate": 0.93,
+    "says_A_rate": 0.035,
+    "seconds": 275.2,
+    "per_task": {
+     "basketball-v3": 0.525,
+     "button-press-topdown-v3": 0.425,
+     "door-open-v3": 0.475,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.4,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.475
+    }
+   },
+   "success/wam/decompose": {
+    "accuracy": 0.495,
+    "tie_rate": 0.97,
+    "says_A_rate": 0.015,
+    "seconds": 258.3,
+    "per_task": {
+     "basketball-v3": 0.525,
+     "button-press-topdown-v3": 0.475,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.45,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "progress/real/decompose": {
+    "accuracy": 0.4925,
+    "tie_rate": 0.945,
+    "says_A_rate": 0.0275,
+    "seconds": 341.1,
+    "per_task": {
+     "basketball-v3": 0.48,
+     "button-press-topdown-v3": 0.46,
+     "door-open-v3": 0.52,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.48,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "progress/wam/decompose": {
+    "accuracy": 0.505,
+    "tie_rate": 0.99,
+    "says_A_rate": 0.005,
+    "seconds": 326.6,
+    "per_task": {
+     "basketball-v3": 0.54,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/real/dna": {
+    "accuracy": 0.48,
+    "tie_rate": 0.95,
+    "says_A_rate": 0.025,
+    "seconds": 323.5,
+    "per_task": {
+     "basketball-v3": 0.45,
+     "button-press-topdown-v3": 0.45,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.45,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.45
+    }
+   },
+   "success/wam/dna": {
+    "accuracy": 0.4875,
+    "tie_rate": 0.915,
+    "says_A_rate": 0.0425,
+    "seconds": 315.9,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.425,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.525,
+     "peg-insert-side-v3": 0.475,
+     "pick-place-v3": 0.475,
+     "push-v3": 0.5,
+     "reach-v3": 0.45,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.525
+    }
+   },
+   "progress/real/dna": {
+    "accuracy": 0.4975,
+    "tie_rate": 0.935,
+    "says_A_rate": 0.0325,
+    "seconds": 389.3,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.44,
+     "door-open-v3": 0.48,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.54
+    }
+   },
+   "progress/wam/dna": {
+    "accuracy": 0.5275,
+    "tie_rate": 0.935,
+    "says_A_rate": 0.0325,
+    "seconds": 363.7,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.68,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.54
+    }
+   },
+   "success/real/naive": {
+    "accuracy": 0.73,
+    "tie_rate": 0.28,
+    "says_A_rate": 0.36,
+    "seconds": 64.9,
+    "per_task": {
+     "basketball-v3": 0.7,
+     "button-press-topdown-v3": 0.925,
+     "door-open-v3": 0.9,
+     "drawer-close-v3": 0.6,
+     "peg-insert-side-v3": 0.55,
+     "pick-place-v3": 0.725,
+     "push-v3": 0.7,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.7,
+     "window-open-v3": 0.975
+    }
+   },
+   "success/wam/naive": {
+    "accuracy": 0.545,
+    "tie_rate": 0.44,
+    "says_A_rate": 0.28,
+    "seconds": 66.7,
+    "per_task": {
+     "basketball-v3": 0.55,
+     "button-press-topdown-v3": 0.85,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 0.15,
+     "peg-insert-side-v3": 0.525,
+     "pick-place-v3": 0.55,
+     "push-v3": 0.575,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.7,
+     "window-open-v3": 0.4
+    }
+   },
+   "progress/real/naive": {
+    "accuracy": 0.5075,
+    "tie_rate": 0.625,
+    "says_A_rate": 0.1875,
+    "seconds": 80.5,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.54,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.4,
+     "push-v3": 0.48,
+     "sweep-v3": 0.6,
+     "window-open-v3": 0.52
+    }
+   },
+   "progress/wam/naive": {
+    "accuracy": 0.47,
+    "tie_rate": 0.75,
+    "says_A_rate": 0.125,
+    "seconds": 73.8,
+    "per_task": {
+     "basketball-v3": 0.48,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.34,
+     "peg-insert-side-v3": 0.42,
+     "pick-place-v3": 0.38,
+     "push-v3": 0.48,
+     "sweep-v3": 0.6,
+     "window-open-v3": 0.56
+    }
+   }
+  }
+ },
+ "Qwen3.5-27B": {
+  "model": "Qwen/Qwen3.5-27B",
+  "thinking": false,
+  "pairs": {
+   "success": 200,
+   "progress": 200
+  },
+  "tasks": "ML10",
+  "data": "WAM training-pool shards (ML10 training tasks, 1 shard per task)",
+  "wam_checkpoint": "ML10 WAM (ml10_v2)",
+  "results": {
+   "success/real/object_to_goal": {
+    "accuracy": 0.925,
+    "tie_rate": 0.02,
+    "says_A_rate": 0.49,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 1.0,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 1.0,
+     "pick-place-v3": 1.0,
+     "push-v3": 1.0,
+     "reach-v3": 0.275,
+     "sweep-v3": 0.975,
+     "window-open-v3": 1.0
+    }
+   },
+   "success/wam/pref_wam_obj": {
+    "accuracy": 0.86,
+    "tie_rate": 0.02,
+    "says_A_rate": 0.49,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.75,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.95,
+     "push-v3": 0.95,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.925,
+     "window-open-v3": 0.95
+    }
+   },
+   "success/wam/success_head": {
+    "accuracy": 0.7975,
+    "tie_rate": 0.385,
+    "says_A_rate": 0.3075,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.825,
+     "button-press-topdown-v3": 0.875,
+     "door-open-v3": 0.55,
+     "drawer-close-v3": 0.825,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.875,
+     "push-v3": 0.85,
+     "reach-v3": 0.7,
+     "sweep-v3": 0.75,
+     "window-open-v3": 0.8
+    }
+   },
+   "success/wam/object_to_goal": {
+    "accuracy": 0.8525,
+    "tie_rate": 0.035,
+    "says_A_rate": 0.4825,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.75,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.625,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.925,
+     "pick-place-v3": 0.95,
+     "push-v3": 0.95,
+     "reach-v3": 0.425,
+     "sweep-v3": 0.925,
+     "window-open-v3": 0.975
+    }
+   },
+   "progress/real/object_to_goal": {
+    "accuracy": 1.0,
+    "tie_rate": 0.0,
+    "says_A_rate": 0.5,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 1.0,
+     "peg-insert-side-v3": 1.0,
+     "pick-place-v3": 1.0,
+     "push-v3": 1.0,
+     "sweep-v3": 1.0,
+     "window-open-v3": 1.0
+    }
+   },
+   "progress/wam/pref_wam_obj": {
+    "accuracy": 0.84,
+    "tie_rate": 0.03,
+    "says_A_rate": 0.485,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.74,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.74,
+     "peg-insert-side-v3": 0.98,
+     "pick-place-v3": 0.74,
+     "push-v3": 0.62,
+     "sweep-v3": 0.9,
+     "window-open-v3": 1.0
+    }
+   },
+   "progress/wam/success_head": {
+    "accuracy": 0.595,
+    "tie_rate": 0.8,
+    "says_A_rate": 0.1,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.54,
+     "button-press-topdown-v3": 0.9,
+     "door-open-v3": 0.52,
+     "peg-insert-side-v3": 0.52,
+     "pick-place-v3": 0.52,
+     "push-v3": 0.5,
+     "sweep-v3": 0.62,
+     "window-open-v3": 0.64
+    }
+   },
+   "progress/wam/object_to_goal": {
+    "accuracy": 0.835,
+    "tie_rate": 0.03,
+    "says_A_rate": 0.485,
+    "seconds": 0.0,
+    "per_task": {
+     "basketball-v3": 0.7,
+     "button-press-topdown-v3": 1.0,
+     "door-open-v3": 0.74,
+     "peg-insert-side-v3": 0.98,
+     "pick-place-v3": 0.74,
+     "push-v3": 0.62,
+     "sweep-v3": 0.9,
+     "window-open-v3": 1.0
+    }
+   },
+   "success/real/ab": {
+    "accuracy": 0.6325,
+    "tie_rate": 0.575,
+    "says_A_rate": 0.2125,
+    "seconds": 39.7,
+    "per_task": {
+     "basketball-v3": 0.95,
+     "button-press-topdown-v3": 0.525,
+     "door-open-v3": 0.6,
+     "drawer-close-v3": 1.0,
+     "peg-insert-side-v3": 0.6,
+     "pick-place-v3": 0.75,
+     "push-v3": 0.575,
+     "reach-v3": 0.55,
+     "sweep-v3": 0.275,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/wam/ab": {
+    "accuracy": 0.495,
+    "tie_rate": 0.57,
+    "says_A_rate": 0.22,
+    "seconds": 40.8,
+    "per_task": {
+     "basketball-v3": 0.575,
+     "button-press-topdown-v3": 0.725,
+     "door-open-v3": 0.55,
+     "drawer-close-v3": 0.3,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.575,
+     "push-v3": 0.55,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.3,
+     "window-open-v3": 0.35
+    }
+   },
+   "progress/real/ab": {
+    "accuracy": 0.6075,
+    "tie_rate": 0.575,
+    "says_A_rate": 0.2125,
+    "seconds": 37.6,
+    "per_task": {
+     "basketball-v3": 0.7,
+     "button-press-topdown-v3": 0.78,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.68,
+     "pick-place-v3": 0.7,
+     "push-v3": 0.64,
+     "sweep-v3": 0.46,
+     "window-open-v3": 0.4
+    }
+   },
+   "progress/wam/ab": {
+    "accuracy": 0.5275,
+    "tie_rate": 0.495,
+    "says_A_rate": 0.2525,
+    "seconds": 37.8,
+    "per_task": {
+     "basketball-v3": 0.64,
+     "button-press-topdown-v3": 0.36,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.46,
+     "pick-place-v3": 0.76,
+     "push-v3": 0.68,
+     "sweep-v3": 0.4,
+     "window-open-v3": 0.42
+    }
+   },
+   "success/real/rlvlmf": {
+    "accuracy": 0.6475,
+    "tie_rate": 0.405,
+    "says_A_rate": 0.2875,
+    "seconds": 361.7,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 0.725,
+     "door-open-v3": 0.55,
+     "drawer-close-v3": 0.825,
+     "peg-insert-side-v3": 0.675,
+     "pick-place-v3": 0.625,
+     "push-v3": 0.7,
+     "reach-v3": 0.475,
+     "sweep-v3": 0.375,
+     "window-open-v3": 0.525
+    }
+   },
+   "success/wam/rlvlmf": {
+    "accuracy": 0.555,
+    "tie_rate": 0.52,
+    "says_A_rate": 0.2025,
+    "seconds": 346.0,
+    "per_task": {
+     "basketball-v3": 0.8,
+     "button-press-topdown-v3": 0.75,
+     "door-open-v3": 0.575,
+     "drawer-close-v3": 0.525,
+     "peg-insert-side-v3": 0.625,
+     "pick-place-v3": 0.55,
+     "push-v3": 0.55,
+     "reach-v3": 0.45,
+     "sweep-v3": 0.3,
+     "window-open-v3": 0.425
+    }
+   },
+   "progress/real/rlvlmf": {
+    "accuracy": 0.605,
+    "tie_rate": 0.37,
+    "says_A_rate": 0.2875,
+    "seconds": 366.1,
+    "per_task": {
+     "basketball-v3": 0.58,
+     "button-press-topdown-v3": 0.94,
+     "door-open-v3": 0.6,
+     "peg-insert-side-v3": 0.58,
+     "pick-place-v3": 0.62,
+     "push-v3": 0.72,
+     "sweep-v3": 0.42,
+     "window-open-v3": 0.38
+    }
+   },
+   "progress/wam/rlvlmf": {
+    "accuracy": 0.4825,
+    "tie_rate": 0.515,
+    "says_A_rate": 0.2,
+    "seconds": 347.5,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.54,
+     "door-open-v3": 0.36,
+     "peg-insert-side-v3": 0.42,
+     "pick-place-v3": 0.6,
+     "push-v3": 0.6,
+     "sweep-v3": 0.52,
+     "window-open-v3": 0.32
+    }
+   },
+   "success/real/rlvlmf1": {
+    "accuracy": 0.64,
+    "tie_rate": 0.43,
+    "says_A_rate": 0.2575,
+    "seconds": 152.0,
+    "per_task": {
+     "basketball-v3": 1.0,
+     "button-press-topdown-v3": 0.75,
+     "door-open-v3": 0.525,
+     "drawer-close-v3": 0.925,
+     "peg-insert-side-v3": 0.7,
+     "pick-place-v3": 0.65,
+     "push-v3": 0.65,
+     "reach-v3": 0.525,
+     "sweep-v3": 0.15,
+     "window-open-v3": 0.525
+    }
+   },
+   "success/wam/rlvlmf1": {
+    "accuracy": 0.5625,
+    "tie_rate": 0.485,
+    "says_A_rate": 0.2275,
+    "seconds": 152.2,
+    "per_task": {
+     "basketball-v3": 0.725,
+     "button-press-topdown-v3": 0.8,
+     "door-open-v3": 0.6,
+     "drawer-close-v3": 0.45,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.675,
+     "push-v3": 0.65,
+     "reach-v3": 0.625,
+     "sweep-v3": 0.175,
+     "window-open-v3": 0.425
+    }
+   },
+   "progress/real/rlvlmf1": {
+    "accuracy": 0.6125,
+    "tie_rate": 0.445,
+    "says_A_rate": 0.2575,
+    "seconds": 154.3,
+    "per_task": {
+     "basketball-v3": 0.66,
+     "button-press-topdown-v3": 0.96,
+     "door-open-v3": 0.46,
+     "peg-insert-side-v3": 0.62,
+     "pick-place-v3": 0.68,
+     "push-v3": 0.7,
+     "sweep-v3": 0.4,
+     "window-open-v3": 0.42
+    }
+   },
+   "progress/wam/rlvlmf1": {
+    "accuracy": 0.52,
+    "tie_rate": 0.42,
+    "says_A_rate": 0.25,
+    "seconds": 154.6,
+    "per_task": {
+     "basketball-v3": 0.66,
+     "button-press-topdown-v3": 0.54,
+     "door-open-v3": 0.42,
+     "peg-insert-side-v3": 0.58,
+     "pick-place-v3": 0.66,
+     "push-v3": 0.62,
+     "sweep-v3": 0.36,
+     "window-open-v3": 0.32
+    }
+   },
+   "success/real/decompose": {
+    "accuracy": 0.5225,
+    "tie_rate": 0.955,
+    "says_A_rate": 0.0225,
+    "seconds": 1236.3,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.525,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.55,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.65
+    }
+   },
+   "success/wam/decompose": {
+    "accuracy": 0.505,
+    "tie_rate": 0.99,
+    "says_A_rate": 0.005,
+    "seconds": 1222.8,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.55,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "progress/real/decompose": {
+    "accuracy": 0.505,
+    "tie_rate": 0.99,
+    "says_A_rate": 0.005,
+    "seconds": 1396.5,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.52,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.52
+    }
+   },
+   "progress/wam/decompose": {
+    "accuracy": 0.5,
+    "tie_rate": 1.0,
+    "says_A_rate": 0.0,
+    "seconds": 1440.8,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/real/dna": {
+    "accuracy": 0.525,
+    "tie_rate": 0.95,
+    "says_A_rate": 0.025,
+    "seconds": 1468.1,
+    "per_task": {
+     "basketball-v3": 0.525,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.65,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.575
+    }
+   },
+   "success/wam/dna": {
+    "accuracy": 0.5,
+    "tie_rate": 0.99,
+    "says_A_rate": 0.005,
+    "seconds": 1516.3,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.475,
+     "door-open-v3": 0.5,
+     "drawer-close-v3": 0.5,
+     "peg-insert-side-v3": 0.525,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "reach-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "progress/real/dna": {
+    "accuracy": 0.5075,
+    "tie_rate": 0.985,
+    "says_A_rate": 0.0075,
+    "seconds": 1678.0,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.54,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.52
+    }
+   },
+   "progress/wam/dna": {
+    "accuracy": 0.5,
+    "tie_rate": 1.0,
+    "says_A_rate": 0.0,
+    "seconds": 1725.5,
+    "per_task": {
+     "basketball-v3": 0.5,
+     "button-press-topdown-v3": 0.5,
+     "door-open-v3": 0.5,
+     "peg-insert-side-v3": 0.5,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.5,
+     "sweep-v3": 0.5,
+     "window-open-v3": 0.5
+    }
+   },
+   "success/real/naive": {
+    "accuracy": 0.645,
+    "tie_rate": 0.31,
+    "says_A_rate": 0.345,
+    "seconds": 272.4,
+    "per_task": {
+     "basketball-v3": 0.85,
+     "button-press-topdown-v3": 0.575,
+     "door-open-v3": 0.9,
+     "drawer-close-v3": 0.575,
+     "peg-insert-side-v3": 0.625,
+     "pick-place-v3": 0.65,
+     "push-v3": 0.575,
+     "reach-v3": 0.6,
+     "sweep-v3": 0.65,
+     "window-open-v3": 0.45
+    }
+   },
+   "success/wam/naive": {
+    "accuracy": 0.58,
+    "tie_rate": 0.27,
+    "says_A_rate": 0.365,
+    "seconds": 271.9,
+    "per_task": {
+     "basketball-v3": 0.7,
+     "button-press-topdown-v3": 0.45,
+     "door-open-v3": 0.55,
+     "drawer-close-v3": 0.25,
+     "peg-insert-side-v3": 0.6,
+     "pick-place-v3": 0.525,
+     "push-v3": 0.85,
+     "reach-v3": 0.75,
+     "sweep-v3": 0.6,
+     "window-open-v3": 0.525
+    }
+   },
+   "progress/real/naive": {
+    "accuracy": 0.585,
+    "tie_rate": 0.35,
+    "says_A_rate": 0.325,
+    "seconds": 336.3,
+    "per_task": {
+     "basketball-v3": 0.44,
+     "button-press-topdown-v3": 0.78,
+     "door-open-v3": 0.66,
+     "peg-insert-side-v3": 0.44,
+     "pick-place-v3": 0.54,
+     "push-v3": 0.36,
+     "sweep-v3": 0.7,
+     "window-open-v3": 0.76
+    }
+   },
+   "progress/wam/naive": {
+    "accuracy": 0.495,
+    "tie_rate": 0.47,
+    "says_A_rate": 0.265,
+    "seconds": 334.3,
+    "per_task": {
+     "basketball-v3": 0.48,
+     "button-press-topdown-v3": 0.7,
+     "door-open-v3": 0.52,
+     "peg-insert-side-v3": 0.32,
+     "pick-place-v3": 0.5,
+     "push-v3": 0.54,
+     "sweep-v3": 0.4,
+     "window-open-v3": 0.5
+    }
+   }
+  }
+ }
+}
