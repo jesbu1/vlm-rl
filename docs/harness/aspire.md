@@ -136,3 +136,28 @@ the goal) scores 0.99 / 0.38 on ML10's training / held-out tasks, and PEAR's 27B
 **Cost:** about 15 minutes of agent time from the first scene snapshot to the verified library (9 batches, 780 training
 episodes of which 420 were the Stage-2 measurement), plus 15 minutes for the held-out programs; the simulator was one
 1-GPU Batch job.
+
+## Open models writing the program (zero-shot baselines)
+
+`scripts/probe_code_writer.sh <model> <out> <library> "greedy sample think"`: vLLM plus `scripts/probe_zero_shot.py` on
+`env=metaworld_code`, 100 training-task and 100 held-out episodes per row (greedy T 0 and sampled T 1.0 at 2048 tokens;
+thinking at T 0.6, 8192 tokens). Numbers in `reports/data/aspire_probes.json` once collected.
+
+| Model | Library | greedy (train / held-out) | sample | think |
+|---|---|---|---|---|
+| Qwen3.5-27B | yes | **0.90 / 0.79** | 0.87 / 0.72 | 0.93 / 0.78 |
+| Qwen3.5-27B | no | 0.60 / 0.55 | 0.35 / 0.34 | running |
+| Qwen3.5-9B | yes / no | rerun after the fix below | | |
+
+27B with the library: every training task but basketball (0.40) and peg-insert-side (0.73) at 0.9-1.0; held-out
+door-close, drawer-open, sweep-into 1.0, shelf-place 0.85, lever-pull 0.0. Without the library it fails peg-insert-side
+and sweep (0.0) and pushes poorly (0.20). Before the harness fix, Qwen3.5-9B's programs were 99-100% invalid: they end with
+`if __name__ == "__main__": main()`, which the underscore rule rejected (reading `__name__` is now allowed), and a
+top-level `return` raised at compile time and ended the probe (now a rejected program).
+
+## RL on the code writer
+
+`configs/sweeps/aspire_code_rl_27b.yaml` (Qwen3.5-27B, LoRA on the MLPs split over two GPUs, vLLM TP2; 4-GPU lanes) and
+`configs/sweeps/aspire_code_rl.yaml` (Qwen3.5-9B, 2-GPU lanes): GRPO on `pref_mw_obj` over ML10's training tasks, held-out
+tasks zero-shot in the evals (100 episodes per set, greedy, every 10 steps), lr 1e-5, temperature 1.0, up to 300 steps
+with the plateau rule after step 120. The 27B run with the library started on 2026-12-12; results pending.
