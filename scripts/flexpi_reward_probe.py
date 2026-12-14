@@ -129,7 +129,7 @@ def pairs(a):
             # the simulator: the same first chunk from the restored state, then the grip change re-steered from there
             real = []
             for j, kind in enumerate(moves):
-                obs = restore(env, d["sim_state"][i][:len(env.get_sim_state())])
+                obs = restore(env, d["sim_state"][i][:len(env.get_sim_state())], grip=float(d["grip_cmd"][i]))
                 for act in ch[j][:4 * k[j]]:
                     obs, *_ = env.step(act.tolist())
                 if grip[j] != old[j]:

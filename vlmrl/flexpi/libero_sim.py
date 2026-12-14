@@ -200,11 +200,30 @@ def drive(movers: dict, gens: dict) -> dict:
     return out
 
 
-def restore(env, state) -> dict:
-    """Set the simulator to a saved state (``env.get_sim_state()``) for another branch from it; robosuite's step
-    counter is reset too (it refuses to step past its horizon)."""
+def snapshot(env) -> dict:
+    """The simulator state plus what robosuite keeps outside it: each gripper's accumulated command (the fingers'
+    target moves 0.01 per substep toward the commanded side), without which a branch restored after another one
+    starts with the other's fingers (a held object is dropped)."""
+    return {"sim": env.get_sim_state(), "grip": [np.array(r.gripper.current_action) for r in env.env.robots]}
+
+
+def restore(env, state, grip: float | None = None) -> dict:
+    """Set the simulator to a saved state (``snapshot``, or a bare simulator state such as a demonstration's) for
+    another branch from it; robosuite's step counter is reset too (it refuses to step past its horizon). A bare state
+    leaves the grippers' accumulated commands as they were, unless ``grip`` (the last commanded grip, LIBERO's sign:
+    +1 close) sets them as after holding that command."""
     env.env.timestep, env.env.done = 0, False
-    return env.set_init_state(state)
+    if isinstance(state, dict):
+        obs = env.set_init_state(state["sim"])
+        for r, g in zip(env.env.robots, state["grip"]):
+            r.gripper.current_action = np.array(g)
+        return obs
+    obs = env.set_init_state(state)
+    if grip is not None:
+        for r in env.env.robots:
+            for _ in range(int(2.0 / r.gripper.speed) + 1):
+                r.gripper.format_action(np.array([1.0 if grip > 0 else -1.0]))
+    return obs
 
 
 def settle(env, obs, steps: int = 10):

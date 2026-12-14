@@ -86,6 +86,7 @@ def build_task(args) -> dict:
                 add(rec, "t", t)
                 add(rec, "ref_t", i)
                 add(rec, "to_end", len(states) - 1 - t)
+                add(rec, "grip_cmd", was)                                    # the last commanded grip (+1 close)
                 add(rec, "ref_to_end", len(states) - 1 - i)
                 ref_action = np.r_[VLM_TO_WORLD.T @ d * 100.0, -g]          # VLM: cm in its frame, grip < 0 close
                 index.append({"task": f"{suite}:{tid}", "index": len(rec["t"]) - 1, "demo": k, "t": t, "ref_t": i,

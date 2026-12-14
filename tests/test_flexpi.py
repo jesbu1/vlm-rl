@@ -228,3 +228,41 @@ def test_instructions_of_perturbed_suites():
     assert instruction("libero_spatial", base, "x") == base
     assert instruction("libero_spatial_lan", base, "lift the bowl and set it on the plate") == \
         "lift the bowl and set it on the plate"
+
+
+def test_snapshot_restores_the_grippers_accumulated_command():
+    from types import SimpleNamespace as NS
+
+    from vlmrl.flexpi.libero_sim import restore, snapshot
+
+    class Gripper:                          # robosuite's Panda gripper: the command accumulates 0.01 per call
+        speed = 0.01
+
+        def __init__(self):
+            self.current_action = np.zeros(2)
+
+        def format_action(self, a):
+            self.current_action = np.clip(self.current_action + np.array([-1.0, 1.0]) * self.speed * np.sign(a), -1, 1)
+            return self.current_action
+
+    class Env:
+        def __init__(self):
+            self.env = NS(robots=[NS(gripper=Gripper())], timestep=5, done=True)
+            self.sim = np.zeros(3)
+
+        def get_sim_state(self):
+            return self.sim.copy()
+
+        def set_init_state(self, st):
+            self.sim = np.array(st)
+            return {"sim": self.sim}
+
+    env = Env()
+    g = env.env.robots[0].gripper
+    g.current_action = np.array([-1.0, 1.0])                 # holding: closed
+    held = snapshot(env)
+    g.current_action = np.array([1.0, -1.0])                 # another branch opened the fingers
+    restore(env, held)
+    assert np.allclose(g.current_action, [-1.0, 1.0]) and env.env.timestep == 0 and not env.env.done
+    restore(env, np.ones(3), grip=-1.0)                      # a bare demonstration state, last commanded open
+    assert np.allclose(g.current_action, [1.0, -1.0]) and np.allclose(env.sim, 1.0)

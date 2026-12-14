@@ -156,7 +156,8 @@ class _Worker:
 
     # -- commands
     def reset(self, items):
-        from vlmrl.flexpi.libero_sim import Mover, goal_positions, pick_place_goals, retarget, settle, waypoints
+        from vlmrl.flexpi.libero_sim import (Mover, goal_positions, pick_place_goals, retarget, settle, snapshot,
+                                             waypoints)
         out = []
         for sid, st in items:
             key = (st["suite"], int(st["task_id"]))
@@ -182,7 +183,7 @@ class _Worker:
                     s.waypoints = retarget(waypoints(ee, g), there, here)
             s.goals = pick_place_goals(env)
             s.d0 = np.array([np.linalg.norm(o - t) for o, t in self._goal_state(env, s)])
-            s.state = env.get_sim_state()
+            s.state = snapshot(env)
             if st.get("record"):
                 self._start_trace(s, st)
             self.slots[sid] = s
@@ -234,19 +235,19 @@ class _Worker:
         return out
 
     def _advance(self, sid, value):
-        from vlmrl.flexpi.libero_sim import eef
+        from vlmrl.flexpi.libero_sim import eef, snapshot
         s = self.slots[sid]
         env = self.activate(s)
         try:
             req = self.gens[sid].send(value)
-            s.state = env.get_sim_state()
+            s.state = snapshot(env)
             return [("req", sid, (*req, s.mover.method))]
         except StopIteration as e:
             r = e.value
             del self.gens[sid]
             s.moved = VLM_TO_WORLD.T @ (eef(r.obs) - s.start) * 100.0
             s.obs, s.steps, s.success = r.obs, s.steps + r.steps, s.mover.success
-            s.state = env.get_sim_state()
+            s.state = snapshot(env)
             done = s.success or s.steps >= budget(s.key[0])
             info = {"success": bool(s.success), "steps": s.steps, "goal_progress": self.progress(s, env)}
             return [("done", sid, {"obs": self.obs(sid), "reward": float(s.success), "terminated": bool(done),
