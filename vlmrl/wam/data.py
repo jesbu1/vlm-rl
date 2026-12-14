@@ -299,6 +299,7 @@ class NoiseMix:
     dart_max: float = 3.0
     explore_noise: float = 2.0
     random_p: tuple = (0.2, 0.6)
+    p_play: float = 0.0           # episodes of task-agnostic play instead (``PlayPolicy``): carry / push / poke the object
 
     def draw(self, rng) -> tuple[float, float]:
         u = rng.random()
@@ -307,6 +308,65 @@ class NoiseMix:
         if u < self.p_clean + self.p_dart:
             return float(rng.uniform(self.clean_max, self.dart_max)), 0.0
         return float(rng.uniform(0, self.explore_noise)), float(rng.uniform(*self.random_p))
+
+
+class PlayPolicy:
+    """Task-agnostic play with the task's object (no per-task code): one plan per episode, drawn at random,
+    * ``carry``: open, go above the object, descend, close, lift, carry it to a random point, open;
+    * ``push``: go to the object's far side for a random horizontal direction, then push through it;
+    * ``poke``: go to the object, then small random moves around it with random grip.
+    Moves are offsets from the hand in the action frame (cm), from the observation's ``object_offset``; noise is added
+    so the data covers near misses. Interaction data for the world model: what objects do when handled, whatever the
+    task wants."""
+
+    def __init__(self, rng, max_delta: float = 10.0):
+        self.rng, self.max_delta = rng, max_delta
+        self.plan = str(rng.choice(["carry", "push", "poke"], p=[0.5, 0.3, 0.2]))
+        self.phase, self.t = 0, 0
+        d = rng.normal(size=2)
+        self.dir = np.r_[d / max(np.linalg.norm(d), 1e-8), 0.0]
+        self.goal = np.r_[rng.uniform(-15, 15, 2), rng.uniform(-3, 8)]   # carry: target offset from the grasp point
+        self.anchor = None
+
+    def _to(self, rel, grip=0.0, tol=1.5):
+        rel = np.asarray(rel, float) + self.rng.normal(0, 0.7, 3)
+        return np.r_[rel, grip].astype(np.float32), float(np.linalg.norm(rel)) < tol
+
+    def act(self, obs) -> np.ndarray:
+        self.t += 1
+        obj = np.asarray((obs.extras or {}).get("object_offset", [0, 0, 0]), float)
+        if self.plan == "carry":
+            if self.phase == 0:                                            # above the object, open
+                a, done = self._to(obj + [0, 0, 6], 1.0, 2.5)
+            elif self.phase == 1:                                          # down to it
+                a, done = self._to(obj + [0, 0, 0.5], 1.0, 1.5)
+            elif self.phase == 2:                                          # close
+                a, done = np.r_[0, 0, 0, -1.0].astype(np.float32), True
+            elif self.phase == 3:                                          # lift
+                a, done = np.r_[0, 0, 8, 0].astype(np.float32), True
+                self.anchor = np.zeros(3)
+            elif self.phase == 4:                                          # carry to a random point
+                a, done = self._to(self.goal - self.anchor, 0.0, 2.0)
+                self.anchor = self.anchor + clip_move(a, self.max_delta)[:3]
+            elif self.phase == 5:                                          # release
+                a, done = np.r_[0, 0, 0, 1.0].astype(np.float32), True
+            else:                                                          # then wander
+                a, done = random_move(self.rng, np.zeros(4), self.max_delta), False
+        elif self.plan == "push":
+            if self.phase == 0:                                            # behind the object, low
+                a, done = self._to(obj - 6 * self.dir + [0, 0, 0.5], -1.0, 2.0)
+            else:                                                          # through it
+                a, done = self._to(obj + 12 * self.dir, -1.0, 2.0)
+        else:                                                              # poke
+            if self.phase == 0:
+                a, done = self._to(obj + [0, 0, 2], 1.0, 2.5)
+            else:
+                d = self.rng.normal(size=3)
+                a = np.r_[d / max(np.linalg.norm(d), 1e-8) * self.rng.uniform(0, 4), self.rng.choice([-1.0, 0.0, 1.0])]
+                a, done = a.astype(np.float32), False
+        if done:
+            self.phase += 1
+        return clip_move(a, self.max_delta)
 
 
 def random_move(rng, expert: np.ndarray, max_delta: float = 10.0) -> np.ndarray:
@@ -365,9 +425,14 @@ def collect_episodes(bench_name: str, starts: Sequence[tuple[dict, np.ndarray]],
             chunk = list(starts[b0:b0 + batch])
             obs = env.reset([s for s, _ in chunk])
             frame = env.frame(0)
-            eps, noise, rand_p = [], [], []
+            eps, noise, rand_p, play = [], [], [], []
             for k, ((s, v), o) in enumerate(zip(chunk, obs)):
                 sig, rp = mix.draw(rng)
+                pl = PlayPolicy(rng) if rng.random() < mix.p_play else None
+                if pl is not None:                 # play: no expert labels for the policy head
+                    # (random_p = 1, noise = -1 mark play episodes in the shard)
+                    sig, rp = -1.0, 1.0
+                play.append(pl)
                 ep = Episode(env_name=s["env_name"], meta={**{x: s.get(x) for x in ("benchmark", "split", "task", "seed")},
                                                          "bench_seed": s.get("bench_seed", 0), "noise": sig,
                                                          "random_p": rp, "rand_vec": v})
@@ -382,6 +447,11 @@ def collect_episodes(bench_name: str, starts: Sequence[tuple[dict, np.ndarray]],
                 acts = []
                 for k in active:
                     lab = eps[k].steps["expert_action"][-1]
+                    if play[k] is not None:
+                        a = play[k].act(obs[k])
+                        eps[k].add_action(a, True)
+                        acts.append(a)
+                        continue
                     if rng.random() < rand_p[k]:
                         a, rnd = random_move(rng, lab), True
                     else:
@@ -391,6 +461,7 @@ def collect_episodes(bench_name: str, starts: Sequence[tuple[dict, np.ndarray]],
                 results = env.step(active, acts)
                 still = []
                 for k, r in zip(active, results):
+                    obs[k] = r.obs
                     eps[k].add_obs(r.obs, oracle_action(env, k), bool(r.info.get("success")))
                     if r.terminated or r.truncated:
                         eps[k].meta["end"] = "success" if r.info.get("success") else "truncated"

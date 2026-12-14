@@ -383,3 +383,23 @@ def test_value_head_trains_and_reaches_the_step_extras(shards, tmp_path):
     assert all(v[i] == 0 for i in range(len(v)) if ep[i] not in succ_ep)
     assert all(0 < v[i] <= 1 for i in range(len(v)) if ep[i] in succ_ep)
     assert torch.is_tensor(tr.value)
+
+
+def test_play_policy_plans_make_valid_moves_toward_the_object():
+    from types import SimpleNamespace as NS
+    rng = np.random.default_rng(0)
+    seen = set()
+    for i in range(30):
+        pol = D.PlayPolicy(np.random.default_rng(i))
+        seen.add(pol.plan)
+        obj = np.array([20.0, 5.0, -10.0])
+        grips = []
+        for t in range(12):
+            a = pol.act(NS(extras={"object_offset": obj.tolist()}))
+            assert a.shape == (4,) and np.isfinite(a).all() and np.linalg.norm(a[:3]) <= 10.0 + 1e-4
+            obj = obj - a[:3] if pol.plan != "carry" or pol.phase < 4 else obj      # the hand moves toward it
+            grips.append(a[3])
+        if pol.plan == "carry":
+            assert -1.0 in grips                                               # it closes on the object
+    assert seen == {"carry", "push", "poke"}
+    assert D.NoiseMix().p_play == 0.0

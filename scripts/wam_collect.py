@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--per_shard", type=int, default=100)
     ap.add_argument("--seed_base", type=int, default=1000, help="train: first ML1 benchmark seed")
     ap.add_argument("--exclude_cm", type=float, default=0.05, help="train: skip variations this close to an eval one")
+    ap.add_argument("--play", type=float, default=0.0, help="train: share of task-agnostic play episodes (PlayPolicy)")
     ap.add_argument("--workers", type=int, default=32)
     ap.add_argument("--gpus", default="0,1", help="EGL devices, round-robin over workers")
     ap.add_argument("--seed", type=int, default=0)
@@ -86,6 +87,7 @@ def main():
                 n = min(args.per_shard, args.episodes - j * args.per_shard)
                 seed = args.seed_base + j
                 jobs.append({"kind": "train", "env_name": name, "bench_seed": seed, "episodes": n,
+                             "mix": {"p_play": args.play},
                              "exclude": excl.get(name), "exclude_cm": args.exclude_cm, "rng": [args.seed, ti, j],
                              "path": os.path.join(args.out, f"{name}_s{seed}.npz")})
     else:
