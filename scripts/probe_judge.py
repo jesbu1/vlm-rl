@@ -183,6 +183,7 @@ def state_rules() -> dict:
     from vlmrl.rewards import LexPreference, _obj_to_goal, wam_object_first, wam_value_first
     obj = lambda t: float("nan") if _obj_to_goal(t) is None else -_obj_to_goal(t)
     return {"pref_wam_obj": wam_object_first(), "pref_wam_value": wam_value_first(),
+            "value_margin_0": wam_value_first(0.0, False), "value_margin_0.02": wam_value_first(0.02, False),
             "success_head": LexPreference([(lambda t: float(t.success), 0.5)]),
             "object_to_goal": LexPreference([(obj, 1.0)])}
 

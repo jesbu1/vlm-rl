@@ -243,19 +243,22 @@ def wam_object_first() -> LexPreference:
     ])
 
 
-def wam_value_first(margin: float = 0.02) -> LexPreference:
+def wam_value_first(margin: float = 0.005, object_tiebreak: bool = True) -> LexPreference:
     """For rollouts imagined by a WAM with a value head (``model.value_head``): a beats b if, in order, a ended on a
     valid reply and b did not; a succeeded (the success head) and b did not; the predicted value of a's final imagined
-    state (discounted moves to success, in [0, 1]) is at least ``margin`` higher. Unlike the object-to-goal distance,
-    the value credits steps that only prepare progress (approaching, grasping), so it fits one-move episodes."""
+    state (discounted moves to success, in [0, 1]) is at least ``margin`` higher; (``object_tiebreak``) a's object
+    ended at least 1 cm closer to the goal. Unlike the object-to-goal distance, the value credits moves that only
+    prepare progress (approaching, grasping), so it fits one-move episodes (probe: the expert's move beats a random one
+    0.71 at margin 0.02, 94% of the untied pairs; the object distance alone 0.55)."""
     def value(t):
         info = (t.turns[-1].result.info or {}) if t.turns and t.turns[-1].result is not None else {}
         return float(info["value"]) if "value" in info else float("nan")
-    return LexPreference([
-        (lambda t: float(t.end_reason != "invalid"), 0.5),
-        (lambda t: float(t.success), 0.5),
-        (value, margin),
-    ])
+
+    def obj(t):
+        d = _obj_to_goal(t)
+        return float("nan") if d is None else -d
+    keys = [(lambda t: float(t.end_reason != "invalid"), 0.5), (lambda t: float(t.success), 0.5), (value, margin)]
+    return LexPreference(keys + ([(obj, 1.0)] if object_tiebreak else []))
 
 
 # ----------------------------------------------------------------------------- action alignment and VLM judges

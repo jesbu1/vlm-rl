@@ -246,9 +246,10 @@ def test_wam_value_first_ranks_success_then_value():
     def t(success, value=None, end="max_turns"):
         info = {} if value is None else {"value": value}
         return NS(turns=[NS(result=NS(info=info))], success=success, end_reason=end)
-    pref = wam_value_first()
+    pref = wam_value_first(margin=0.02, object_tiebreak=False)
     assert pref.compare([(t(True, 0.1), t(False, 0.9))])[0] == 1.0          # success first
     assert pref.compare([(t(False, 0.6), t(False, 0.3))])[0] == 1.0          # then the higher value
     assert pref.compare([(t(False, 0.30), t(False, 0.31))])[0] == 0.5        # within the margin: a tie
+    assert wam_value_first().compare([(t(False, 0.300), t(False, 0.310))])[0] == 0.0   # default margin 0.005
     assert pref.compare([(t(False, 0.5), t(False))])[0] == 0.5               # no value: a tie
     assert callable(build_reward("pref_wam_value"))
