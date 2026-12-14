@@ -196,19 +196,38 @@ def test_retarget_follows_object_then_target():
 def test_action_conditioning_mask():
     from vlmrl.flexpi.runtime import enable_action_conditioning
 
+    from types import SimpleNamespace as NS
+
+    class Video(torch.nn.Module):
+        hidden_dim = 8
+
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Linear(2, 2)
+
     class M:
+        video_expert, action_expert = Video(), NS(action_dim=4)
+
         def _build_mot_attention_mask_unified(self, Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, device):
             return torch.zeros(Sv + Sd + Sp + Sa, Sv + Sd + Sp + Sa, dtype=torch.bool)
+
+        def _predict_joint_noise_unified_impl(self, gt_action=None):
+            return self.video_expert.action_conditioned, gt_action
 
     m = enable_action_conditioning(M())
     Sv, Sa, Sd, Sp, tpf, dtpf, ptpf = 6, 2, 4, 6, 2, 2, 2
     assert not m._build_mot_attention_mask_unified(Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, "cpu").any()
+    a = torch.ones(1, 4, 4)
+    assert m._predict_joint_noise_unified_impl(gt_action=a) == (False, None)      # off: the actions are dropped
     m.act_cond = True
     mask = m._build_mot_attention_mask_unified(Sv, Sa, Sd, Sp, tpf, dtpf, ptpf, "cpu")
     a0 = Sv + Sd + Sp
     rows = mask[:, a0:].any(1)
     assert rows[tpf:Sv].all() and rows[Sv + dtpf:Sv + Sd].all() and rows[Sv + Sd + ptpf:a0].all()
     assert not rows[:tpf].any() and not rows[Sv:Sv + dtpf].any() and not rows[a0:].any()   # first frames, actions
+    on, given = m._predict_joint_noise_unified_impl(gt_action=a)                    # Wan's action cross-attention
+    assert on and given is a and not m.video_expert.action_conditioned
+    assert m.video_expert.action_embedding(a).shape == (1, 4, 8)
 
 
 def test_server_helpers():

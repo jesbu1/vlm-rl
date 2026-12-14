@@ -2,9 +2,10 @@
 
 Runs in Flex-π's environment. Each sample is a 32-step window of an episode: the first frame (agentview + wrist RGB,
 depth), the 8-D state, the instruction, the 32 executed actions, and the 8 later frames at stride 4 (what Flex-π
-predicts). The joint attention mask is changed so the future video, DINO and pointmap tokens attend to the action
-block (``vlmrl.flexpi.runtime.enable_action_conditioning``), the action stream is given clean (timestep 0) and only the
-visual streams' flow-matching losses train, on ``--p-cond`` of the samples; the others keep Flex-π's own joint
+predicts). On ``--p-cond`` of the samples the visual streams read the action stream, given clean (timestep 0), two
+ways (``vlmrl.flexpi.runtime.enable_action_conditioning``: the joint attention mask, and Wan's own action
+cross-attention through a new action embedding, trained with the adapters at ``--embed-lr-mult`` times the learning
+rate), and only the visual streams' flow-matching losses train; the others keep Flex-π's own joint
 objective (one-way attention, all four losses), so the policy it was is not overwritten. LoRA (rank ``--rank``) on the
 attention and FFN Linears of both MoT experts, as Flex-π's own LoRA recipe; the frozen encoders (Wan VAE, DINOv3,
 pointmap) and umT5 are not trained. Saves the adapters (``flexpi.models.lora.adapter_payload``) to ``--out``; load them
@@ -111,7 +112,7 @@ def loss_fn(fp, sample, cond: bool, action=None):
             latents_video=xt["v"], latents_dino=xt["d"], latents_pointmap=xt["p"], latents_action=xt["a"],
             timestep_video=t["v"], timestep_dino=t["d"], timestep_pointmap=t["p"], timestep_action=t["a"],
             context=inp["context"], context_mask=inp["context_mask"],
-            fuse_vae_embedding_in_latents=inp["fuse_vae_embedding_in_latents"])
+            fuse_vae_embedding_in_latents=inp["fuse_vae_embedding_in_latents"], gt_action=a if cond else None)
     finally:
         m.act_cond = False
     tgt = {k: noise[k] - x0[k] for k in x0}
@@ -142,6 +143,8 @@ def main():
     p.add_argument("--holdout", type=float, default=0.05, help="share of episodes held out for the loss check")
     p.add_argument("--save-every", type=int, default=500)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--init", default=None, help="continue from this adapter file")
+    p.add_argument("--embed-lr-mult", type=float, default=5.0, help="learning rate multiplier of the action embedding")
     a = p.parse_args()
     from flexpi.models.lora import LoRASpec, adapter_payload, apply_lora_trainability, inject_lora
 
@@ -161,11 +164,15 @@ def main():
     spec = LoRASpec(rank=a.rank, alpha=a.rank, target_modules={
         "video": r"blocks\.\d+\.((self_attn|cross_attn)\.[qkvo]|ffn\.[02])",
         "action": r"blocks\.\d+\.((self_attn|cross_attn)\.[qkvo]|ffn\.[02])"})
-    inject_lora(m, spec, seed=a.seed)
+    if a.init:                                              # continue from an adapter file
+        from flexpi.models.lora import load_adapter
+        load_adapter(m, a.init)
+    else:
+        inject_lora(m, spec, seed=a.seed)
     m.requires_grad_(False)
     apply_lora_trainability(m)
-    for n, prm in m.named_parameters():                     # adapters only (the heads stay as released)
-        prm.requires_grad_(n.endswith(("lora_A", "lora_B")))
+    for n, prm in m.named_parameters():                     # adapters and the action embedding (heads as released)
+        prm.requires_grad_(n.endswith(("lora_A", "lora_B")) or "action_embedding" in n)
     m.to(fp.device)
     m.mot.train()
     params = [q for q in m.parameters() if q.requires_grad]
@@ -178,7 +185,9 @@ def main():
     hold, train = paths[:n_hold], paths[n_hold:]
     data, val = Windows(fp, train), Windows(fp, hold)
     log(f"{len(train)} episodes, {len(data)} windows; held out {len(hold)} episodes, {len(val)} windows", flush=True)
-    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
+    emb = [q for n, q in m.named_parameters() if q.requires_grad and "action_embedding" in n]
+    rest = [q for n, q in m.named_parameters() if q.requires_grad and "action_embedding" not in n]
+    opt = torch.optim.AdamW([{"params": rest}, {"params": emb, "lr": a.lr * a.embed_lr_mult}], lr=a.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 100))
     val_idx = np.random.default_rng(a.seed).choice(len(val), size=min(48, len(val)), replace=False)
 

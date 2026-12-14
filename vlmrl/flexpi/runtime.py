@@ -42,11 +42,23 @@ def add_paths(repo: str, libero_root: str | None = None):
     return repo
 
 
+class _CastLinear(torch.nn.Linear):
+    """A Linear in its own dtype, returning its input's."""
+
+    def forward(self, x):
+        return super().forward(x.to(self.weight.dtype)).to(x.dtype)
+
+
 def enable_action_conditioning(model):
-    """Let the future (non-first-frame) video, DINO and pointmap tokens attend to the action block of the joint
-    attention mask whenever ``model.act_cond`` is true (Flex-π's own mask never lets a visual token see an action).
-    The released checkpoint was not trained this way: a LoRA fine-tune (``scripts/flexpi_wm_train.py``) teaches it to
-    use the actions it is given (clean, at timestep 0)."""
+    """Two ways for the visual streams to read the actions, both on whenever ``model.act_cond`` is true (the released
+    checkpoint has neither; a LoRA fine-tune, ``scripts/flexpi_wm_train.py``, teaches it to use the actions it is
+    given, clean, at timestep 0):
+
+    * the future (non-first-frame) video, DINO and pointmap tokens attend to the action block of the joint attention
+      mask (Flex-π's own mask never lets a visual token see an action);
+    * Wan's own action-conditioned video path: each future latent frame's video tokens cross-attend to its group of
+      the given normalized actions (``gt_action=`` of ``_predict_joint_noise_unified_impl``), embedded by a new
+      ``video_expert.action_embedding`` (trained with the adapters)."""
     if getattr(model, "_act_cond_patched", False):
         return model
     build = model._build_mot_attention_mask_unified
@@ -62,7 +74,28 @@ def enable_action_conditioning(model):
                 mask[..., lo:hi, a0:a0 + Sa] = True
         return mask
 
+    ve = model.video_expert
+    if not hasattr(ve, "action_embedding"):
+        dim = int(model.action_expert.action_dim)
+        lin = _CastLinear(dim, int(ve.hidden_dim))
+        with torch.no_grad():
+            lin.weight.mul_(0.1)
+            lin.bias.zero_()
+        ve.action_embedding = lin.to(next(ve.parameters()).device)
+        ve.action_dim, ve.action_group_causal_mask_mode = dim, "causal"
+    ve.action_conditioned = False
+    impl = model._predict_joint_noise_unified_impl
+
+    def conditioned(*args, gt_action=None, **kw):
+        on = bool(getattr(model, "act_cond", False)) and gt_action is not None
+        ve.action_conditioned = on
+        try:
+            return impl(*args, gt_action=gt_action if on else None, **kw)
+        finally:
+            ve.action_conditioned = False
+
     model._build_mot_attention_mask_unified = patched
+    model._predict_joint_noise_unified_impl = conditioned
     model.act_cond, model._act_cond_patched = False, True
     return model
 
@@ -290,13 +323,13 @@ class FlexPi:
         ps = [self._anchors_one(i, p) for i, p in zip(inputs, prompts)]
         return {k: torch.cat([p[k] for p in ps], 0).repeat_interleave(samples, 0) for k in ps[0]}
 
-    def _joint_velocity(self, x: dict, t: dict, anc: dict):
+    def _joint_velocity(self, x: dict, t: dict, anc: dict, gt_action=None):
         m = self.model
         fuse = bool(getattr(m.video_expert, "fuse_vae_embedding_in_latents", False))
         return m._predict_joint_noise_unified_impl(
             latents_video=x["v"], latents_dino=x["d"], latents_pointmap=x["p"], latents_action=x["a"],
             timestep_video=t["v"], timestep_dino=t["d"], timestep_pointmap=t["p"], timestep_action=t["a"],
-            context=anc["context"], context_mask=anc["cmask"], fuse_vae_embedding_in_latents=fuse)
+            context=anc["context"], context_mask=anc["cmask"], fuse_vae_embedding_in_latents=fuse, gt_action=gt_action)
 
     def imagine(self, inputs: Sequence[dict] | dict, prompts: Sequence[str] | None = None, samples: int = 1,
                 steps: int | None = None, given_action: np.ndarray | None = None, steer: Steer | None = None,
@@ -347,7 +380,7 @@ class FlexPi:
             if guide_visual and steer is not None:
                 x = self._guide_visual(x, t, sig["a"][i], anc, steer, clamp)
             with torch.no_grad():
-                pv, pd, pp, pa = self._joint_velocity(x, t, anc)
+                pv, pd, pp, pa = self._joint_velocity(x, t, anc, gt_action=z_given if m.act_cond else None)
             for k, v in (("v", pv), ("d", pd), ("p", pp)):
                 x[k] = (x[k].float() + (sig[k][i + 1] - sig[k][i]) * v.float()).to(torch.bfloat16)
             if z_given is None:
