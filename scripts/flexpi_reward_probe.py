@@ -12,7 +12,8 @@ Flex-π chunk the world model's server would make, and is
 * imagined by the world model (``ImaginedLibero.advance``, the training code).
 
 A pair is two moves from the same state whose true outcomes differ by at least ``--min-gap`` cm; a reward ranks it
-right when the truly better move scores higher (a tie counts half). The rewards (``vlmrl.flexpi.wam.SCORES``) are
+right when the truly better move scores higher (a tie counts half). ``expert_wins``: per perturbation, how often the
+expert's move scores higher than it (and, for ``truth_neg``, ends closer to the reference). The rewards (``vlmrl.flexpi.wam.SCORES``) are
 computed on the imagined outcome (``wam``) and on the real one (``real``, the ceiling), and ``action_align`` from the
 move alone. Also the world model's fidelity: the PSNR of the imagined agentview to the real outcome of its own move
 against another move's. ``judge`` (this repo's environment, a vLLM server): VLM judges on the pairs' outcome frames.
@@ -72,6 +73,19 @@ def truth_cm(hand, goal_pos, fingers, ref_state, ref_goal_pos) -> float:
 def psnr(x, y) -> float:
     m = np.mean((x.astype(np.float32) - y.astype(np.float32)) ** 2)
     return float(10 * np.log10(255.0 ** 2 / max(m, 1e-6)))
+
+
+def expert_wins(rows: list[dict], key: str) -> dict:
+    """Per perturbation, how often the expert's move scores higher than it from the same state (a tie counts half)."""
+    by = defaultdict(dict)
+    for r in rows:
+        by[r["state"]][r["move"]] = r[key]
+    out = {}
+    for m in MOVES[1:]:
+        h = [1.0 if v["expert"] > v[m] else 0.5 if v["expert"] == v[m] else 0.0 for v in by.values() if m in v]
+        out[m] = round(float(np.mean(h)), 3) if h else float("nan")
+    out["all"] = round(float(np.mean([out[m] for m in MOVES[1:]])), 3)
+    return out
 
 
 def pair_accuracy(rows: list[dict], key: str, min_gap: float) -> dict:
@@ -148,7 +162,7 @@ def pairs(a):
             sc_r = w.scores([x[0] for x in real], [task] * len(ids), [i] * len(ids))
             state = f"{task}#{i}"
             for j, kind in enumerate(moves):
-                row = {"state": state, "task": task, "move": kind, "truth": real[j][1],
+                row = {"state": state, "task": task, "move": kind, "truth": real[j][1], "truth_neg": -real[j][1],
                        "action_align": action_align(moves[kind], ref),
                        "psnr_own": psnr(imag[j]["agent"], real[j][0]["agent"]),
                        "psnr_other": float(np.mean([psnr(imag[j]["agent"], real[q][0]["agent"])
@@ -164,6 +178,7 @@ def pairs(a):
     keys = ["action_align"] + [f"{c}/{s}" for c in ("wam", "real") for s in SCORES]
     res = {"adapter": a.adapter or None, "states": len({r["state"] for r in rows}), "moves": len(rows),
            "min_gap_cm": a.min_gap, "rewards": {k: pair_accuracy(rows, k, a.min_gap) for k in keys},
+           "expert_wins": {k: expert_wins(rows, k) for k in keys + ["truth_neg"]},
            "fidelity": {"psnr_own": float(np.mean([r["psnr_own"] for r in rows])),
                         "psnr_other": float(np.mean([r["psnr_other"] for r in rows])),
                         "own_closer": float(np.mean([r["psnr_own"] > r["psnr_other"] for r in rows]))},
@@ -172,7 +187,8 @@ def pairs(a):
     json.dump(rows, open(os.path.join(a.out, "rows.json"), "w"))
     np.savez_compressed(os.path.join(a.out, "shots.npz"), **{k: np.array([s[k] for s in shots]) for k in shots[0]})
     for k, v in res["rewards"].items():
-        print(f"{k:24s} accuracy {v['accuracy']:.3f} over {v['pairs']} pairs")
+        print(f"{k:24s} accuracy {v['accuracy']:.3f} over {v['pairs']} pairs; expert wins {res['expert_wins'][k]}")
+    print("truth: expert closer than", res["expert_wins"]["truth_neg"])
     print("fidelity", res["fidelity"], "\ntruth by move", res["truth_cm_by_move"])
 
 

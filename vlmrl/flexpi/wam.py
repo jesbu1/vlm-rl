@@ -33,6 +33,7 @@ from vlmrl.flexpi.steer import GAIN, Steer, steps_for
 
 OPEN, CLOSED = 0.039, 0.010            # finger joint position (m) of an open / closed Panda gripper
 GRIP_STEPS = 12                        # steps to close or open the fingers in place (the simulator's 10, stride 4)
+OPEN_LOOP = 1.85                       # one open-loop chunk overshoots a move (median 1.52x; 1.16x at 1.5)
 SCORES = ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err", "value")
 
 
@@ -162,13 +163,17 @@ class ImaginedLibero:
         return self.fp.chunks([self._inputs(s) for s in ss], [self.fp.prompt(s["instruction"]) for s in ss], steer)
 
     def plan(self, ids, actions):
-        """VLM moves -> (displacement m, steps, grip before, grip after) per slot."""
+        """VLM moves -> (steered displacement m, steps, grip before, grip after) per slot. The displacement and its
+        steps are divided by ``OPEN_LOOP``: one steered chunk executed open loop overshoots its displacement (a
+        median 1.5x in the simulator: the linear gain model holds for the server's closed loop, which re-steers every
+        8 steps), so the imagined chunk ends about where the simulator's execution of the move would."""
         ss = [self.slots[int(i)] for i in ids]
         acts = np.asarray(actions, np.float64).reshape(len(ids), -1)
         disp = np.stack([VLM_TO_WORLD @ np.clip(a[:3], -self.max_delta, self.max_delta) / 100.0 for a in acts])
         grip = np.array([s["grip"] if abs(a[3]) < 1e-6 else (1.0 if a[3] < 0 else -1.0) for s, a in zip(ss, acts)])
         n = np.minimum(steps_for(np.linalg.norm(disp, axis=1), horizon=self.fp.horizon), self.fp.horizon)
-        return disp, n, np.array([s["grip"] for s in ss]), grip
+        n = np.minimum(np.maximum(np.round(n / OPEN_LOOP).astype(int), 4), n)
+        return disp / OPEN_LOOP, n, np.array([s["grip"] for s in ss]), grip
 
     def move(self, ids, actions: np.ndarray) -> None:
         """Imagine each slot's VLM move: the move with the gripper as it was, then a grip change in place."""
