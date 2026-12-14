@@ -14,8 +14,10 @@ as in the simulator: a second, stationary chunk with the new grip (``GRIP_STEPS`
 The outcome's scores (``extras``), against the same demonstration: ``demo_sim`` / ``demo_patch``, the DINOv3 cosine
 similarity of the outcome's agentview and wrist features to the demonstration's state where the waypoint expert's move
 from the start ends (mean-pooled / per patch, averaged); ``goal_sim``, the same to the demonstration's final frame (a
-success); ``neg_depth_err``, minus the mean agentview depth difference (m) to that reference state. The expert's move
-itself is the start state's ``ref_action`` (``action_align``, no imagination needed).
+success); ``neg_depth_err``, minus the mean agentview depth difference (m) to that reference state; ``value``, a learned
+estimate of how close the outcome is to finishing the task (``scripts/flexpi_value.py``: the long-horizon term, since a
+move's immediate progress does not pay for closing the gripper). The expert's move itself is the start state's
+``ref_action`` (``action_align``, no imagination needed).
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from vlmrl.flexpi.steer import GAIN, Steer, steps_for
 
 OPEN, CLOSED = 0.039, 0.010            # finger joint position (m) of an open / closed Panda gripper
 GRIP_STEPS = 12                        # steps to close or open the fingers in place (the simulator's 10, stride 4)
-SCORES = ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err")
+SCORES = ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err", "value")
 
 
 def _resize(img: np.ndarray, size: int, nearest: bool = False) -> np.ndarray:
@@ -48,10 +50,19 @@ def obs_of(d: dict, i: int, prefix: str = "") -> dict:
 
 class ImaginedLibero:
     def __init__(self, fp, starts_dir: str, max_delta: float = 15.0, image_size: int = 256, radius: float = 0.03,
-                 batch: int = 16):
-        """``batch``: moves imagined together (a ``wam_step`` of any size is split)."""
+                 batch: int = 16, value: str | None = None):
+        """``batch``: moves imagined together (a ``wam_step`` of any size is split). ``value``: a value head
+        (``scripts/flexpi_value.py``) for the ``value`` score (0 without)."""
         self.fp, self.dir, self.max_delta, self.size, self.radius = fp, starts_dir, max_delta, image_size, radius
         self.batch = batch
+        self.value = None
+        if value:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("flexpi_value", os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts", "flexpi_value.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.value = mod.load(value, fp.device)
         self.slots: dict[int, dict] = {}
         self._ids = itertools.count()
         self._epoch = 0                    # wam_init calls so far: slots of older ones are dropped
@@ -95,6 +106,8 @@ class ImaginedLibero:
         refs = [self._ref(t, i) for t, i in zip(tasks, idx)]
         pooled = lambda x: torch.nn.functional.normalize(x.mean(-2), dim=-1)
         out = {k: [] for k in SCORES}
+        with torch.no_grad():
+            out["value"] = (self.value(f).float().cpu().tolist() if self.value is not None else [0.0] * len(outcomes))
         for j, r in enumerate(refs):
             out["demo_sim"].append(float(pooled(f[j]) @ pooled(r["ref"])))
             out["demo_patch"].append(float((f[j] * r["ref"]).sum(-1).mean()))
@@ -220,12 +233,13 @@ def main():
     p.add_argument("--adapter", required=True)
     p.add_argument("--starts", required=True, help="scripts/flexpi_starts.py's output")
     p.add_argument("--batch", type=int, default=16, help="moves imagined together")
+    p.add_argument("--value", default=None, help="scripts/flexpi_value.py's head (the value score)")
     p.add_argument("--port", type=int, default=8780)
     a = p.parse_args()
     from vlmrl.envs.remote import serve
     from vlmrl.flexpi.runtime import FlexPi
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, adapter=a.adapter)
-    w = ImaginedLibero(fp, a.starts, batch=a.batch)
+    w = ImaginedLibero(fp, a.starts, batch=a.batch, value=a.value)
     serve({"/wam/init": w.wam_init, "/wam/step": w.wam_step}, a.port)
 
 

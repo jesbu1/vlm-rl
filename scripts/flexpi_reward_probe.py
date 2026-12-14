@@ -102,7 +102,7 @@ def pairs(a):
     from flexpi_starts import frames
     rng = np.random.default_rng(a.seed)
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, libero_root=a.libero_root, adapter=a.adapter or None)
-    w = ImaginedLibero(fp, a.starts)
+    w = ImaginedLibero(fp, a.starts, value=a.value or None)
     index = json.load(open(os.path.join(a.starts, "index.json")))["tasks"]
     lo, _, hi = a.demos.partition("-")
     keep = range(int(lo), int(hi or lo) + 1)
@@ -225,6 +225,7 @@ def main():
     q.add_argument("--libero-root", default=None)
     q.add_argument("--adapter", default="", help="the world-model LoRA (scripts/flexpi_wm_train.py)")
     q.add_argument("--starts", required=True, help="scripts/flexpi_starts.py's output")
+    q.add_argument("--value", default="", help="scripts/flexpi_value.py's head (the value score)")
     q.add_argument("--demos", default="45-49", help="demonstrations to start from (not the training starts)")
     q.add_argument("--states", type=int, default=6, help="start states per task")
     q.add_argument("--min-gap", type=float, default=2.0, help="cm between a pair's true outcomes")

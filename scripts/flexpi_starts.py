@@ -6,7 +6,9 @@ Per state (every ``--every`` steps of every demonstration): the agentview and wr
 orientation, as Flex-π reads them), the 8-D state, the simulator state, what the VLM is told (gripper, the goal objects
 relative to the hand), and the waypoint expert's move from there (``vlmrl.flexpi.libero_sim.expert_step``: the
 ``bc_steps`` expert, as ``ref_action`` in the VLM's frame). Its reference future: the same demonstration where that
-move ends (frames, depth, state, goal objects), and the demonstration's final frame (a success). One ``<suite>_<id>.npz``
+move ends (after the fingers moved, for a grip change: ``GRIP_HOLD``; frames, depth, state, goal objects), the steps
+from both to the demonstration's end (``to_end``, ``ref_to_end``: the value targets of ``scripts/flexpi_value.py``),
+and the demonstration's final frame (a success). One ``<suite>_<id>.npz``
 per task, and ``index.json`` (the text fields, for the trainer's sampler).
 
     python scripts/flexpi_starts.py --repo <flex-pi> --libero-root <LIBERO> --hdf5-dir <hdf5> \\
@@ -19,6 +21,9 @@ import json
 import os
 
 import numpy as np
+
+
+GRIP_HOLD = 12          # steps for the fingers to close or open (the simulator's grip change, 10 steps)
 
 
 def frames(obs, env) -> dict:
@@ -59,6 +64,9 @@ def build_task(args) -> dict:
                 add(finals, key, v)
             for t in range(0, len(states) - 8, every):
                 d, g, i = expert_step(ee, grip, t)
+                was = 1.0 if grip[max(t - 1, 0)] > 0 else -1.0
+                if g != was:                          # a grip change: the reference is after the fingers moved
+                    i = min(i + GRIP_HOLD, len(states) - 1)
                 obs = restore(env, states[t])
                 now = frames(obs, env)
                 hand = eef(obs)
@@ -77,6 +85,8 @@ def build_task(args) -> dict:
                 add(rec, "demo", k)
                 add(rec, "t", t)
                 add(rec, "ref_t", i)
+                add(rec, "to_end", len(states) - 1 - t)
+                add(rec, "ref_to_end", len(states) - 1 - i)
                 ref_action = np.r_[VLM_TO_WORLD.T @ d * 100.0, -g]          # VLM: cm in its frame, grip < 0 close
                 index.append({"task": f"{suite}:{tid}", "index": len(rec["t"]) - 1, "demo": k, "t": t, "ref_t": i,
                               "instruction": text, "ref_action": [round(float(x), 3) for x in ref_action],

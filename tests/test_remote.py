@@ -187,3 +187,14 @@ def test_libero_plus_selection():
     s = _script("libero_eval_summary")
     rows = [{"step": 0, "eval/task/libero_spatial:1/success": 1.0, "eval/task/libero_spatial:2/success": 0.0}]
     assert s.summarize(rows, categories=r["categories"]) == [{"step": 0, "plus_light": 0.5}]
+
+
+def test_value_head_roundtrip(tmp_path):
+    import torch
+    m = _script("flexpi_value")
+    h = m.ValueHead(dim=24, proj=8, hidden=16)
+    f = torch.nn.functional.normalize(torch.randn(3, 5, 24), dim=-1)
+    v = h(f)
+    assert v.shape == (3,) and bool(((v > 0) & (v < 1)).all())
+    torch.save({"config": {"dim": 24, "proj": 8, "hidden": 16}, "state": h.state_dict()}, tmp_path / "v.pt")
+    assert torch.allclose(m.load(str(tmp_path / "v.pt"), "cpu")(f), v.detach())
