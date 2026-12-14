@@ -150,6 +150,7 @@ class FlexPi:
     def inputs_from_libero(self, obs: dict, env) -> dict:
         """Model inputs from a LIBERO observation (``OffScreenRenderEnv(camera_depths=True)``)."""
         E = self.E
+        obs = clip_depth(obs)
         x, proprio, imgs, per_cam = E._obs_to_model_input(obs, cfg=self.cfg, processor=self.processor, width=self.W,
                                                           height=self.H, device=self.device, dtype=torch.bfloat16)
         depth = E._extract_per_cam_depth_for_model(obs=obs, env=env, target_hw=self.depth_hw, device=self.device)
@@ -390,6 +391,12 @@ class FlexPi:
             v = self.model.vae.decode(latents_video[b:b + 1], device=self.device, tiled=False)
             out.append(((v[0].float().clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).permute(1, 2, 3, 0).cpu().numpy())
         return np.stack(out)
+
+
+def clip_depth(obs: dict) -> dict:
+    """The observation with its normalized depth buffers clipped to [0, 1]: the far plane can read a hair above 1,
+    which robosuite's metric conversion rejects."""
+    return {k: (np.clip(v, 0.0, 1.0) if k.endswith("_depth") else v) for k, v in obs.items()}
 
 
 def split_views(composite: np.ndarray) -> dict[str, np.ndarray]:

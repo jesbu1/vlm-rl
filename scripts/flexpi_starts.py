@@ -28,7 +28,9 @@ GRIP_HOLD = 12          # steps for the fingers to close or open (the simulator'
 
 def frames(obs, env) -> dict:
     from experiments.libero.libero_utils import get_libero_image, get_libero_per_cam_depth_uint16_mm, quat2axisangle
-    img, dep = get_libero_image(obs), get_libero_per_cam_depth_uint16_mm(obs, env)
+
+    from vlmrl.flexpi.runtime import clip_depth
+    img, dep = get_libero_image(obs), get_libero_per_cam_depth_uint16_mm(clip_depth(obs), env)
     state = np.concatenate([obs["robot0_eef_pos"], quat2axisangle(obs["robot0_eef_quat"]),
                             obs["robot0_gripper_qpos"]]).astype(np.float32)
     return {"agent": img["image"], "wrist": img["wrist_image"], "depth_a": dep["image"], "depth_w": dep["wrist_image"],

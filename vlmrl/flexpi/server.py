@@ -214,7 +214,9 @@ class _Worker:
 
     def _record_frame(self, s: _Slot, obs, env):
         from experiments.libero.libero_utils import get_libero_image, get_libero_per_cam_depth_uint16_mm, quat2axisangle
-        img, dep = get_libero_image(obs), get_libero_per_cam_depth_uint16_mm(obs, env)
+
+        from vlmrl.flexpi.runtime import clip_depth
+        img, dep = get_libero_image(obs), get_libero_per_cam_depth_uint16_mm(clip_depth(obs), env)
         tr = s.trace
         tr["frame_t"].append(len(tr["action"]))
         tr["agentview"].append(img["image"])
