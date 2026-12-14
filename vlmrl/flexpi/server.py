@@ -301,8 +301,17 @@ class _Worker:
         return []
 
 
+def _more_files():
+    """Raise the open-file limit to the hard limit: torch passes the tensors in chunk requests between processes as
+    file descriptors, and hundreds of slots in flight exceed the usual 1024."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, min(hard, 65536)), hard))
+
+
 def _worker_main(conn, cfg):
     import traceback
+    _more_files()
     for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):    # many workers share the cores
         os.environ[k] = str(cfg.get("threads", 2))
     if cfg.get("render_gpu") is not None:            # the GPU this worker's MuJoCo renderers live on (EGL)
@@ -521,6 +530,7 @@ class LiberoServer:
 
 
 def main():
+    _more_files()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", required=True)
     p.add_argument("--ckpt", required=True)
