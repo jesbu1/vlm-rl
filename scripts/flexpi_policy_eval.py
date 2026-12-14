@@ -25,13 +25,14 @@ def main():
     p.add_argument("--tasks", nargs="+", required=True, help="the eval tasks (as env_kwargs.eval_tasks)")
     p.add_argument("--episodes", type=int, default=96)
     p.add_argument("--seed", type=int, default=0, help="the trainer's seed (its eval starts: rng 10000 + seed)")
+    p.add_argument("--group", default="default", help="the server's client group (the default ends a trainer's slots)")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     from vlmrl.envs.libero import make_libero
     from vlmrl.envs.remote import RemoteVecEnv
     b = make_libero(url=a.url, train_tasks=a.tasks[:1], eval_tasks=a.tasks, eval_split="test")
     starts = [{**s, "controller": "policy"} for s in b.eval_sampler.sample(a.episodes, np.random.default_rng(10_000 + a.seed))]
-    env = RemoteVecEnv(a.url, group="policy_eval")
+    env = RemoteVecEnv(a.url, group=a.group)
     t0 = time.time()
     env.reset(starts)
     live, success, turns = list(range(len(starts))), np.zeros(len(starts), bool), 0
