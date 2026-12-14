@@ -292,28 +292,66 @@ steps (`scripts/flexpi_collect.py`, `scripts/flexpi_wm_train.py`, then the probe
 
 1. **Data with varied actions.** An expert's action is a predictable function of the scene, so a model trained on
    expert data alone can predict the future without reading its actions. `flexpi_collect.py` drives the server with
-   a mix of commands on the training tasks' demonstrations' initial scenes: 30% the demonstration's waypoints, 30%
-   the same with Gaussian noise (3 cm) on every move, 30% exploratory (per move: a random 5–15 cm move, the expert's
-   move turned 90–180° about the vertical, or the expert's), 10% Flex-π's own policy; every move executed by `trust`
-   steering. The server records every executed action and every 4th step's frames (agentview, wrist), depth and state
-   (`"record": true` start states, `/env/trace`).
+   a mix of commands on the training tasks' demonstrations' initial scenes (demonstrations 0–44; 45–49 stay held out
+   for the probes): 30% the demonstration's waypoints, 30% the same with Gaussian noise (3 cm) on every move, 30%
+   exploratory (per move: a random 5–15 cm move, the expert's move turned 90–180° about the vertical, or the
+   expert's), 10% Flex-π's own policy; every move executed by `trust` steering. The server records every executed
+   action and every 4th step's frames (agentview, wrist), depth and state (`"record": true` start states,
+   `/env/trace`).
 2. **LoRA fine-tune with visual tokens reading the actions.** `vlmrl.flexpi.runtime.enable_action_conditioning` lets
    the future (non-first-frame) video, DINO and pointmap tokens attend to the action block of the joint mask. Training
    samples are 32-step windows (the first frame, the 32 executed actions, the 8 later frames at stride 4). On
-   `--p-cond` of the samples the action stream is given clean (timestep 0) and visible, and only the visual
+   `--p-cond` (75%) of the samples the action stream is given clean (timestep 0) and visible, and only the visual
    flow-matching losses train; on the rest Flex-π's own joint objective (one-way mask, all four losses) keeps its
-   policy. LoRA rank 16 on both MoT experts' attention and FFN Linears (Flex-π's own LoRA recipe); the encoders stay
-   frozen. Validation: the video loss of the action-conditioned mode with each window's own actions against another
-   window's, with the same noise.
+   policy, which the steering still uses. The losses are Flex-π's own (`_base_training_loss`: `noise - x0` targets,
+   padded action channels masked, the config's loss weights). LoRA rank 16 on both MoT experts' attention and FFN
+   Linears (Flex-π's own LoRA recipe); the encoders stay frozen; both GPUs (`torchrun`). Validation: the video loss of
+   the action-conditioned mode with each held-out window's own actions against another window's, with the same noise.
 3. **Rerun the probe.** Go criterion: imagined futures clearly closer to their own move's ground truth than to the
    other move's, and the end-effector readout well above 50%.
 
-**Data collected:** 600 episodes on the 14 training tasks (182 clean, 193 DART, 163 exploratory, 62 Flex-π's own),
-228,790 executed steps (median 412 per episode: most episodes run to the 400-step budget; success 0.13 clean, 0.23
-Flex-π's own, about 0 otherwise), 9.5 GB; about 55,000 32-step windows. Collected through 6 reserved server workers
-alongside the clone's behaviour cloning, at about 150 episodes per hour.
+**Data collected:** 600 episodes on the 14 training tasks (179 clean, 184 DART, 180 exploratory, 57 Flex-π's own;
+success 0.81 clean, 0.84 Flex-π's own, 0.04 DART, 0.01 exploratory), 201,380 executed steps (median 405 per episode:
+the failures run to the 400-step budget), 7.7 GB; 43,702 32-step windows for training and 2,239 from 30 held-out
+episodes. About 12 minutes per 60 episodes on a dedicated server (30 workers). (A first collection alongside the
+behaviour cloning was discarded: its frames were garbled by the rendering bug above.)
 
-PHASE_B_RESULTS
+WM_RESULTS
+
+## One-step offline VLM-RL through the world model
+
+Long imagined horizons compound the world model's errors, so an offline episode is **one move**
+(`configs/experiment/libero_flexpi_wam.yaml`, `env=libero_wam`, the world model served by `vlmrl.flexpi.wam`):
+
+* **Start states** (`scripts/flexpi_starts.py`): every 20th step of the training tasks' recorded demonstrations
+  (LIBERO's hdf5 files; 4,803 states, demonstrations 0–44 for training, 45–49 for the probes), rendered once (the
+  simulator renders the recorded states; its physics never steps). Each carries what the VLM is told in the simulator
+  at that state (the image, the gripper, the goal objects relative to the hand; exact, from the recorded state), the
+  waypoint expert's move from there (the behaviour-cloning expert: `ref_action`), and its reference future: the same
+  demonstration where that move ends (after the fingers move, for a grip change) and the demonstration's final frame.
+* **The episode:** the VLM gives one move; Flex-π steers it into a chunk (`trust`) and the fine-tuned model imagines
+  its 32 steps once (a grip change: a second, stationary chunk, as in the simulator); the outcome is scored and the
+  episode ends. GRPO ranks the moves of each group (8 moves from the same state); 48 groups per step.
+* **Rewards, task-agnostic per episode** (each start state carries its own target): `demo_sim` / `demo_patch`, the
+  DINOv3 cosine similarity of the imagined outcome's agentview and wrist features to the demonstration's reference
+  state (pooled / per patch); `goal_sim`, the same to the demonstration's final frame; `neg_depth_err`, the agentview
+  depth difference to the reference state (from the imagined pointmap); `action_align`, the move against the expert's
+  (no imagination). A learned **value head** (`scripts/flexpi_value.py`: γ^(moves to success) from frozen DINOv3
+  features of demonstration states and collected episodes) is the long-horizon alternative, run as a separate arm:
+  on Metaworld, a value head trained on the training tasks pulled held-out success down.
+* **Evaluation:** full episodes, turn by turn, in the real simulator (the same sets as online RL: training tasks, held
+  out, LIBERO-PRO, LIBERO-PLUS), against the clone, online RL and Flex-π's own policy.
+
+**Which reward ranks single moves right** (`scripts/flexpi_reward_probe.py pairs`): from 6 held-out start states per
+training task, 7 moves each (the expert's; turned 90° and 180° about the vertical; half and one and a half its length;
+a random 5–15 cm move; the other grip), each steered into the chunk the world model's server would make and both
+executed in the simulator from the restored state (the ground truth: how far the outcome is from the demonstration's
+reference state, hand + goal objects + finger opening, in cm) and imagined. A pair is two moves of the same state
+whose true outcomes differ by at least 2 cm; a reward ranks it right when the truly better move scores higher.
+
+PROBE_RESULTS
+
+RL_RESULTS
 
 ## The server and the LIBERO env
 
