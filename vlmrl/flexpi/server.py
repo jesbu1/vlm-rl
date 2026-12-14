@@ -256,6 +256,13 @@ class _Worker:
             info = {"success": bool(s.success), "steps": s.steps, "goal_progress": self.progress(s, env)}
             return [("done", sid, {"obs": self.obs(sid), "reward": float(s.success), "terminated": bool(done),
                                    "info": info})]
+        except Exception as e:                    # one slot's failure ends its episode, not the whole step
+            import traceback
+            traceback.print_exc()
+            self.gens.pop(sid, None)
+            return [("done", sid, {"obs": self.obs(sid), "reward": 0.0, "terminated": True,
+                                   "info": {"success": False, "steps": s.steps, "goal_progress": 0.0,
+                                            "error": repr(e)}})]
 
     def move(self, items):
         from vlmrl.flexpi.libero_sim import eef

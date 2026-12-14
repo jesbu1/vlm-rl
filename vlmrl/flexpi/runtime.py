@@ -394,9 +394,9 @@ class FlexPi:
 
 
 def clip_depth(obs: dict) -> dict:
-    """The observation with its normalized depth buffers clipped to [0, 1]: the far plane can read a hair above 1,
-    which robosuite's metric conversion rejects."""
-    return {k: (np.clip(v, 0.0, 1.0) if k.endswith("_depth") else v) for k, v in obs.items()}
+    """The observation with its normalized depth buffers in [0, 1] (NaN read as the far plane): the far plane can read
+    a hair above 1, and a rare frame has NaNs, which robosuite's metric conversion rejects."""
+    return {k: (np.clip(np.nan_to_num(v, nan=1.0), 0.0, 1.0) if k.endswith("_depth") else v) for k, v in obs.items()}
 
 
 def split_views(composite: np.ndarray) -> dict[str, np.ndarray]:
