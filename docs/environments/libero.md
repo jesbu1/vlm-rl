@@ -3,16 +3,20 @@
 [Flex-π](https://github.com/geyan21/flex-pi) is a 6B world-action model (WAM): a Mixture-of-Transformers that jointly
 denoises future RGB (Wan-2.2 VAE latents), 3D pointmaps, DINOv3 features and a 32-step action chunk.
 Its LIBERO checkpoint ([`flex-pi/flexpi-libero`](https://huggingface.co/flex-pi/flexpi-libero)) works as a policy on
-all four LIBERO suites. Here it is used in two ways:
+all four LIBERO suites. Here it is used in three ways:
 
 1. **As a steerable low-level controller.** The VLM sends turn-level hand moves (xyz and the gripper). Flex-π fills
    in the rest of each action chunk (orientation, the exact path) while the chunk is steered onto the move
    (`vlmrl/flexpi/steer.py`, `vlmrl/flexpi/libero_sim.py`). **This works**, best with a trust region: moves end within
    3 cm of the command and keep Flex-π's skill, so the same commands succeed more often than with a straight-line
    controller, and far more often than Flex-π alone when LIBERO-PRO moves the objects.
-2. **As a world model for offline VLM-RL**, imagining the future of the VLM's moves from dataset start states. **This
-   does not work with the released checkpoint.** Its visual streams never attend to the action stream, so what it
-   imagines does not depend on the actions it is given (see *Imagination* below).
+2. **Online VLM-RL in the simulator with Flex-π as the controller** (Qwen3.5-4B, GRPO from a behaviour-cloned clone).
+   **RL improves on the clone** (0.64 → 0.73 on the main set, 0.69 → 0.87 on LIBERO-PLUS), and the VLM-plus-Flex-π
+   policy beats Flex-π alone out of distribution (0.50 vs 0.05 under LIBERO-PRO's position swaps, 0.87 vs 0.68 on
+   LIBERO-PLUS), though not in distribution.
+3. **As a world model for offline VLM-RL.** The released checkpoint cannot be one: its visual streams never attend to
+   the action stream, so what it imagines does not depend on the actions it is given (see *Imagination* below). A
+   LoRA fine-tune makes it action-conditioned, for one-step offline RL from demonstration states (below).
 
 Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2):
 
@@ -22,6 +26,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | Reaching commanded targets (4 suites) | hard-steered chunks (`project`): median hand error 0.7 cm, 94% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 93%; trust-region steering (`trust`): within its 3 cm ball (median 2.8 cm); Flex-π alone: 25 cm |
 | Task success from the same commands | `trust` ≈ Flex-π's own policy in distribution (demonstration waypoints 0.95 vs 1.00; straight line 0.80) and the best under LIBERO-PRO's position swaps (0.70 / 0.80 vs straight 0.50 / 0.40 and Flex-π alone 0.10 / 0.00); hard projection (`project`) is no better than the straight line |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
+| Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.73 (Flex-π alone 0.69); LIBERO-PLUS: 0.69 → 0.87 (Flex-π alone 0.68) |
 
 The aggregated numbers are in `reports/data/flexpi_libero.json`. Success rates are over 10–20 episodes per cell
 (about ±0.1–0.15 standard error).
@@ -43,6 +48,12 @@ hf download flex-pi/flexpi-libero --local-dir <ckpt dir>                        
 hf download flex-pi/libero_mujoco3.3.2_depth --repo-type dataset --local-dir <data dir>   # 12 GB
 hf download yifengzhu-hf/LIBERO-datasets --repo-type dataset --include "libero_spatial/*" --local-dir <hdf5 dir>  # demos' simulator states
 ```
+
+Out-of-distribution suites: [LIBERO-PRO](https://github.com/Zxy-MLlab/LIBERO-PRO) (clone it and copy its Hugging Face
+`bddl_files` / `init_files` into `libero/libero/`) and [LIBERO-PLUS](https://github.com/sylvestf/LIBERO-plus) (clone it
+and unzip its `assets.zip` from `Sylvest/LIBERO-plus` into `libero/libero/`, ~10 GB). Each is a whole LIBERO tree:
+pass it as `--libero-root`; one server serves one tree. LIBERO-PLUS's env wrapper imports ImageMagick's `wand` and
+scikit-image for its Sensor Noise tasks only; without them, guard those imports and leave that category out.
 
 `vlmrl.flexpi.runtime.FlexPi` builds the model exactly as Flex-π's LIBERO eval does (the run's saved config, its
 dataset statistics, the 448x512 T-shape composite of the wrist and agentview cameras plus their depth). It builds the
@@ -187,16 +198,9 @@ future (its own plan) every time.*
 
 **Conclusion: no-go for offline VLM-RL through this checkpoint.** The frames are sharp (about 22 dB PSNR on the
 agentview against the real future), but they show what Flex-π itself would do, whatever the moves. A reward computed
-on them would only reward agreeing with Flex-π's own plan. The closest workable alternatives:
-
-1. **Fine-tune Flex-π into an action-conditioned world model.** Let the remaining (future) video, DINO and pointmap
-   tokens attend to the action block in the joint mask, and train with the action stream given clean (timestep 0) on
-   a share of the samples, with the visual losses only, LoRA on both experts. Flex-π's own LoRA recipe reports about
-   0.9 s per sample on an A100 at 17–19 GiB (batch 1, checkpointing), so roughly 2 s per sample on an A6000: a
-   10k-sample adaptation is about 3 hours on two A6000s. Then rerun the probe: the go criterion is own-move PSNR and
-   end-effector readout clearly better than the other move's.
-2. **Online VLM-RL in the real simulator**, with Flex-π as the steered controller: `env=libero` below runs today
-   (training and evaluation through `vlmrl.flexpi.server`), but it is online, not offline.
+on them would only reward agreeing with Flex-π's own plan. Two ways on, both below: online VLM-RL in the real
+simulator with Flex-π as the steered controller, and a LoRA fine-tune that makes Flex-π an action-conditioned world
+model for offline VLM-RL.
 
 ## Online VLM-RL in the simulator, Flex-π as the controller
 
@@ -213,15 +217,73 @@ executed by Flex-π's `trust` steering in the real simulator (`vlmrl.flexpi.serv
 | reward | `success + 0.25 * goal_progress`: success, plus a quarter of how much of the goal objects' initial distance to their targets was closed (mean over the BDDL goal's pick-and-place predicates; generic) |
 | evaluation | greedy, every 10 steps, 2 benchmark start states per task over all 48 tasks above (one eval set: `scripts/libero_eval_summary.py` splits it by category and applies the plateau rule) |
 
-The server runs 24 simulator processes (MuJoCo's physics, ~23 ms per control step, is the CPU cost; rendering a
+The server runs 30 simulator processes (MuJoCo's physics, ~23 ms per control step, is the CPU cost; rendering a
 frame costs ~2 ms) and Flex-π in its own process. A slot is a saved simulator state, swapped into one of a worker's at
 most two LIBERO envs before each advance, so any number of episodes fits in a fixed number of envs (each costs ~0.5
 GB of GPU memory for its renderer; the workers render on both GPUs). Workers send Flex-π's chunk requests as they
 arise; the main loop batches them (up to 16, waiting up to 0.3 s for a fuller batch: one chunk costs 0.35 s alone and
-0.13 s in a batch of 16) while the other workers keep stepping. A reset ends every other session, so the trainer
-gets one eval set (the default; a balanced sampler covers all its tasks).
+0.13 s in a batch of 16) while the other workers keep stepping. A reset ends the other sessions of its client group, so
+the trainer gets one eval set (the default; a balanced sampler covers all its tasks). A worker holds at most two tasks'
+envs, so one rollout should span at most twice as many tasks as there are workers (LIBERO-PLUS's 96 tasks are
+evaluated in two halves).
 
-PHASE_A_RESULTS
+**Results** (`runs` of puget, not in the repo; greedy, the same start states for every policy: 192 episodes over the 48
+tasks of the main set, 4 per task, and 96 LIBERO-PLUS tasks, one episode each):
+
+| policy | training tasks | held out | PRO positions | PRO objects | PRO language | main set | LIBERO-PLUS |
+|---|---|---|---|---|---|---|---|
+| clone (behaviour cloning) | 0.70 | **0.75** | 0.41 | 0.82 | 0.71 | 0.64 | 0.69 |
+| online RL, step 90 | 0.79 | 0.67 | **0.50** | **0.96** | 0.89 | **0.73** | **0.87** |
+| Flex-π's own policy (no VLM) | **0.96** | 1.00 | 0.05 | 0.89 | **0.93** | 0.69 | 0.68 |
+
+| LIBERO-PLUS (16 each) | background | camera | language | layout | light | robot initial state |
+|---|---|---|---|---|---|---|
+| clone | 0.94 | 0.50 | 0.50 | 0.81 | 0.69 | 0.69 |
+| online RL, step 90 | 0.94 | **0.88** | **0.81** | 0.94 | **0.75** | **0.88** |
+| Flex-π's own policy | 0.50 | 0.50 | 0.62 | **1.00** | 0.62 | 0.81 |
+
+Episodes per cell: 56 training tasks, 24 held out, 56 positions, 28 objects, 28 language (standard error about ±0.06 on
+56, ±0.09 on 24–28, ±0.12 on 16). "Held out" is held out for the VLM only: Flex-π was trained on every LIBERO task.
+LIBERO-PLUS: perturbations of the 14 training tasks (`scripts/libero_plus_tasks.py`: 8 per suite and category, spread
+over the base tasks and difficulty levels); its Sensor Noise category needs ImageMagick and was left out.
+
+* **RL improves on the clone everywhere but the 24 held-out episodes** (0.67 vs 0.75, within noise): +0.09 on the
+  training tasks, +0.09 / +0.14 / +0.18 on LIBERO-PRO's positions / objects / paraphrases, +0.18 on LIBERO-PLUS
+  (camera +0.38, language +0.31, robot initial state +0.19). The VLM's moves come from the goal objects' positions and
+  the image, so a camera or a robot start it never saw changes less for it than for an image-to-action policy.
+* **The VLM with Flex-π as its controller beats Flex-π alone out of distribution**: 0.50 vs 0.05 when LIBERO-PRO swaps
+  the objects' positions, 0.87 vs 0.68 on LIBERO-PLUS. In distribution Flex-π alone is better (0.96 vs 0.79).
+* **Run length:** 90 steps in 21.8 hours, stopped by the 24-hour cap; the plateau rule (training and held-out 3-eval
+  means no higher than 60 steps earlier + 0.02, from step 120) had not fired. The training rollouts' success rose
+  from 0.61 to 0.84 (10-step means, temperature 1).
+
+![Online RL curves](../assets/flexpi/online_rl_curves.png)
+
+*Left: the evaluations during training (2 start states per task). Right: the training rollouts' success.*
+
+**The training ran on a faulty server; only the final evaluations above are clean.** Three server bugs were found
+after the run (all fixed; `tests/test_flexpi.py` covers the first two):
+
+1. **Garbled frames.** robosuite renders into whichever GL context is current, so in a worker holding two task envs
+   the first one drew into the second one's context: another scene's meshes from a misplaced camera, for every slot on
+   that env. The VLM and Flex-π saw such frames in part of the training rollouts and evaluations, and so did the
+   world-model data collection. Fix: `libero_sim.make_current` before every use of an env.
+2. **Dropped objects.** robosuite's Panda gripper accumulates its command outside the MuJoCo state (0.01 per
+   substep), so slots sharing an env restored each other's finger targets: a held object was let go when another slot
+   had opened its gripper. Fix: `libero_sim.snapshot` / `restore` keep it with the state.
+3. LIBERO-PRO's paraphrase suite (`libero_spatial_lan`) keeps the original instruction in its file names; the
+   paraphrase is in its BDDL. During training the "PRO language" curve therefore measured the original instruction
+   (marked * in the figure); the final evaluations use the paraphrase (`libero_sim.instruction`).
+
+With the bugs, the same clone measured 0.40 on the main set instead of 0.64, and Flex-π's own policy 0.45 instead of
+0.69 (its libero_object episodes dropped every object). The comparison during training was between equally handicapped
+policies, but a clean rerun of the online RL (about 24 hours) was deferred in favour of the offline phase.
+
+**Cost per RL step** (one A6000 for the server's Flex-π and renderers, the other for vLLM and the trainer): about 14
+minutes: rollouts 410–510 s (48 episodes of about 13 moves; each move 4–8 steered chunks, batched by the server at
+about 0.23 s per chunk), the update 290–500 s (one sequence per turn, about 620 sequences); an evaluation of 96
+episodes about 14 minutes every 10 steps. The clone: 60 behaviour-cloning steps in about 5 hours (64 straight-line
+expert episodes per step, no Flex-π calls; the update dominates).
 
 ## Flex-π as an action-conditioned world model
 
@@ -245,6 +307,11 @@ steps (`scripts/flexpi_collect.py`, `scripts/flexpi_wm_train.py`, then the probe
    window's, with the same noise.
 3. **Rerun the probe.** Go criterion: imagined futures clearly closer to their own move's ground truth than to the
    other move's, and the end-effector readout well above 50%.
+
+**Data collected:** 600 episodes on the 14 training tasks (182 clean, 193 DART, 163 exploratory, 62 Flex-π's own),
+228,790 executed steps (median 412 per episode: most episodes run to the 400-step budget; success 0.13 clean, 0.23
+Flex-π's own, about 0 otherwise), 9.5 GB; about 55,000 32-step windows. Collected through 6 reserved server workers
+alongside the clone's behaviour cloning, at about 150 episodes per hour.
 
 PHASE_B_RESULTS
 
