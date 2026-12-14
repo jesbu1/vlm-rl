@@ -100,7 +100,8 @@ class _Worker:
 
     # -- envs
     def env(self, key):
-        from vlmrl.flexpi.libero_sim import libero_task
+        """The task's env (built, or the least recently used one evicted, as needed), its GL context made current."""
+        from vlmrl.flexpi.libero_sim import libero_task, make_current
         if key in self.envs:
             self.envs.move_to_end(key)
         else:
@@ -108,6 +109,7 @@ class _Worker:
                 _, (old, _, _) = self.envs.popitem(last=False)
                 old.close()
             self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False)
+        make_current(self.envs[key][0])
         return self.envs[key]
 
     def activate(self, s: _Slot):

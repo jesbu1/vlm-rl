@@ -200,6 +200,16 @@ def drive(movers: dict, gens: dict) -> dict:
     return out
 
 
+def make_current(env):
+    """Make ``env``'s offscreen GL context current. robosuite renders into whichever context is current, so with
+    several envs in one process every env but the last one created draws into the wrong one (garbled frames: another
+    scene's meshes from a misplaced camera)."""
+    ctx = getattr(env.env.sim, "_render_context_offscreen", None)
+    if ctx is not None:
+        ctx.gl_ctx.make_current()
+    return env
+
+
 def snapshot(env) -> dict:
     """The simulator state plus what robosuite keeps outside it: each gripper's accumulated command (the fingers'
     target moves 0.01 per substep toward the commanded side), without which a branch restored after another one
