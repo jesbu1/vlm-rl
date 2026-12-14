@@ -270,6 +270,10 @@ def test_probe_judge_pairs_episodes_and_rules(ckpt, tmp_path):
     assert len(t.turns) == len(real[eps[0]]["frames"]) - 1 and t.turns[-1].result.obs.extras["object_offset"] is not None
     r = pj.rank(pj.state_rules()["success_head"], pairs, real)
     assert r["accuracy"] == 1.0 and r["tie_rate"] == 0.0
+    op, oe = pj.onestep_episodes(data, 4, ckpt, 2, np.random.default_rng(0))      # one imagined move each
+    assert len(op) == 4 and all(a[0] == "expert" and b[0] == "random" and a[1] == b[1] for a, b, _ in op)
+    assert all(len(oe[k]["frames"]) == 2 for k in oe)
+    assert 0 <= pj.rank(pj.state_rules()["pref_wam_obj"], op, oe)["accuracy"] <= 1
 
 
 def test_wam_control_inverse_dynamics_and_projection(ckpt, shards):
@@ -348,3 +352,34 @@ def test_wam_update_finetunes_on_real_trajectories_and_restores(ckpt, shards, tm
     assert fresh.restore(str(tmp_path / "refresh")) and len(fresh._real) == 1
     assert all(torch.equal(fresh.model.state_dict()[k], after[k]) for k in after)
     assert not MetaWorldWAM(ckpt, device="cpu").restore(str(tmp_path / "nothing"))
+
+
+def test_value_head_trains_and_reaches_the_step_extras(shards, tmp_path):
+    import dataclasses
+    d, paths = shards
+    vae = train_vae(VAETrainConfig(data=paths, out=str(tmp_path / "vae.pt"), vae=TINY_VAE, steps=2, batch=4,
+                                   max_frames=40, val_frames=8, log_every=2, device="cpu"))
+    out = train_wam(WAMTrainConfig(data=paths, vae=vae, out=str(tmp_path / "wam"), steps=3, batch=8, eval_every=3,
+                                   sample_steps=2, text_model=None, val_frac=0.2, device="cpu",
+                                   model=dataclasses.replace(TINY_WAM, value_head=True)))
+    from vlmrl.wam.adapter import MetaWorldWAM
+    from vlmrl.wam.train import Transitions
+    wam = MetaWorldWAM(out, device="cpu", sample_steps=2, policy_steps=2)
+    data = D.load_episodes(paths)
+    states = wam.init(data.start_states(data.ep_first[:3]))
+    _, _, ex = wam.step(states, np.zeros((3, 4), np.float32))
+    assert ex["value"].shape == (3,) and ((ex["value"] >= 0) & (ex["value"] <= 1)).all()
+    assert 0 <= ex["success_prob"].min() and ex["success_prob"].max() <= 1
+    # value targets: discounted moves to the first success, 0 in failed episodes
+    import torch
+    from vlmrl.wam.train import WAMTrainConfig as C, compute_stats
+    data.steps["latent"] = np.zeros((len(data), 4, 7, 7), np.float32)
+    cfg = C(value_gamma=0.5)
+    tr = Transitions(data, dataclasses.replace(TINY_WAM, value_head=True, latent_channels=4, latent_size=7), cfg,
+                     compute_stats(data, cfg), {k: np.zeros(8, np.float32) for k in __import__("vlmrl.envs.metaworld", fromlist=["TASK_TEXT"]).TASK_TEXT.values()}, "cpu")
+    ep = data.steps["episode"][tr.rows]
+    succ_ep = {e for e in set(ep.tolist()) if data.steps["success"][data.steps["episode"] == e].any()}
+    v = tr.value.numpy()
+    assert all(v[i] == 0 for i in range(len(v)) if ep[i] not in succ_ep)
+    assert all(0 < v[i] <= 1 for i in range(len(v)) if ep[i] in succ_ep)
+    assert torch.is_tensor(tr.value)

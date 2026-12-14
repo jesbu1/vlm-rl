@@ -169,6 +169,8 @@ class WAMTrainConfig:
                                                   # hindsight target = where the hand got 1..goal_horizon moves later
     goal_horizon: int = 3
     goal_text_dropout: float = 0.5                # goal samples: instruction zeroed with this prob. (motor prior)
+    value_gamma: float = 0.9                      # model.value_head: target = gamma ** (moves from the next observation
+                                                  # to the episode's first success); 0 in episodes that never succeed
     hist_noise: float = 0.3                       # history latents get noise of std U(0, hist_noise), told to the model
     hist_dropout: float = 0.1                     # older history frames (not the current one) zeroed with this prob.
     text_dropout: float = 0.1                     # instruction zeroed with this prob. (an unconditional model too)
@@ -231,6 +233,12 @@ class Transitions:
         self.past = na(np.stack(past, 1))                                                # [M, P, 4]
         self.act, self.label, self.label_ok = na(acts[self.rows]), na(label), T(label_ok)
         self.success = T(s["success"][self.rows + 1])
+        if mcfg.value_head:                    # discounted moves to the first success, from each transition's next row
+            first_succ = np.full(data.n_episodes, -1)
+            for r in np.nonzero(s["success"])[0][::-1]:
+                first_succ[ep[r]] = r
+            nxt, fs = self.rows + 1, first_succ[ep[self.rows]]
+            self.value = T(np.where(fs < 0, 0.0, np.where(nxt <= fs, cfg.value_gamma ** np.maximum(fs - nxt, 0), 1.0)))
         self.text = T(text)
         self.cur = T(self.rows, torch.long)
         if mcfg.target_dim:                     # hindsight targets, one per horizon k = 1 .. goal_horizon
@@ -258,6 +266,8 @@ class Transitions:
         if hasattr(self, "goal"):
             k = torch.randint(self.goal.shape[1], (len(idx),), device=self.goal.device, generator=generator)
             b["target"] = self.goal[idx, k]
+        if hasattr(self, "value"):
+            b["value"] = self.value[idx]
         return b
 
 
@@ -322,9 +332,18 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
     ls = ((ps.float() - vs) ** 2).mean()
     la = (((pa.float() - va) ** 2).mean(1) * a_mask).sum() / a_mask.sum().clamp_min(1.0)
     wf = world.float()
-    lsucc = (F.binary_cross_entropy_with_logits(logit.float(), b["success"], reduction="none") * wf).sum() / wf.sum().clamp_min(1.0)
+    logit = logit.float()
+    vlogit = None
+    if logit.dim() == 2:                       # value_head: [success, value] logits
+        logit, vlogit = logit[:, 0], logit[:, 1]
+    lsucc = (F.binary_cross_entropy_with_logits(logit, b["success"], reduction="none") * wf).sum() / wf.sum().clamp_min(1.0)
     total = lf + ls + la + cfg.success_weight * lsucc
-    return total, {"frame": lf.item(), "state": ls.item(), "action": la.item(), "success": lsucc.item()}
+    parts = {"frame": lf.item(), "state": ls.item(), "action": la.item(), "success": lsucc.item()}
+    if vlogit is not None and "value" in b:
+        lv = (F.binary_cross_entropy_with_logits(vlogit, b["value"], reduction="none") * wf).sum() / wf.sum().clamp_min(1.0)
+        total = total + lv
+        parts["value"] = lv.item()
+    return total, parts
 
 
 def _split_episodes(data: EpisodeData, frac: float, seed: int):
@@ -350,6 +369,11 @@ def validate(model: WAMDiT, tr: Transitions, idx: torch.Tensor, ab, cfg: WAMTrai
     err = ((a - b["label"]) * a_std)[ok]
     z, s, logit, _ = sample(model, ab, cfg.sample_steps, "world", b["text"], b["history"], b["past"], b["state"],
                             action=b["act"], generator=g)
+    if logit.dim() == 2:                       # value_head: [success, value] logits
+        vpred = torch.sigmoid(logit[:, 1].float())
+        logit = logit[:, 0]
+    else:
+        vpred = None
     succ = b["success"] > 0.5
     pred = logit > 0
     out = {"val/policy_move_err_cm": err[:, :3].norm(dim=1).mean().item() if ok.any() else float("nan"),
@@ -362,6 +386,8 @@ def validate(model: WAMDiT, tr: Transitions, idx: torch.Tensor, ab, cfg: WAMTrai
            "val/success_acc": (pred == succ).float().mean().item(),
            "val/success_recall": (pred & succ).float().sum().item() / max(1, succ.sum().item()),
            "val/success_precision": (pred & succ).float().sum().item() / max(1, pred.sum().item())}
+    if vpred is not None and "value" in b:
+        out["val/value_mae"] = (vpred - b["value"]).abs().mean().item()
     model.train()
     return out
 

@@ -62,6 +62,8 @@ class WAMConfig:
     beta_start: float = 1e-4
     beta_end: float = 0.02
     target_dim: int = 0        # > 0: the move can be conditioned on a target (offset xyz / 10 cm, grip, present flag)
+    value_head: bool = False   # also predict the next observation's value (discounted moves to success), as a second
+                               # channel of the success head's output
 
     @property
     def n_past(self) -> int:
@@ -200,14 +202,16 @@ class WAMDiT(nn.Module):
         self.blocks = nn.ModuleList([Block(d, cfg.heads, cfg.dropout) for _ in range(cfg.depth)])
         self.norm = nn.LayerNorm(d)
         self.frame_out = nn.Linear(d, p * p * C)
-        self.action_out, self.state_out, self.success_out = nn.Linear(d, cfg.action_dim), nn.Linear(d, cfg.state_dim), nn.Linear(d, 1)
+        self.action_out, self.state_out = nn.Linear(d, cfg.action_dim), nn.Linear(d, cfg.state_dim)
+        self.success_out = nn.Linear(d, 2 if cfg.value_head else 1)
 
     def forward(self, z, a, s, t_obs, t_act, text, history, past, state, hist_level=None, target=None):
         """One denoising step. z: noisy next latent [B,C,H,W]; a: noisy move [B,A]; s: noisy next state [B,S];
         t_obs / t_act: [B] timesteps; text [B,T]; history [B,K,C,H,W] (last = current frame); past [B,P,A];
         state [B,S]; hist_level [B] noise std added to the history (training augmentation; None = 0); target
         [B, target_dim] (models with ``target_dim``; None = no target, all zeros).
-        Returns v-predictions (frame, move, state) and the success logit [B]."""
+        Returns v-predictions (frame, move, state) and the success logit [B] ([B, 2]: success, value logits, for models
+        with ``value_head``)."""
         B, C, H, W = z.shape
         p = self.cfg.patch
         x = self.patch_in(torch.cat([z, self.hist(history.flatten(1, 2)), history[:, -1]], 1))
@@ -224,7 +228,8 @@ class WAMDiT(nn.Module):
         n = self.grid * self.grid
         g = self.grid
         fz = self.frame_out(x[:, :n]).view(B, g, g, p, p, C).permute(0, 5, 1, 3, 2, 4).reshape(B, C, H, W)
-        return fz, self.action_out(x[:, n]), self.state_out(x[:, n + 1]), self.success_out(x[:, n + 1]).squeeze(-1)
+        head = self.success_out(x[:, n + 1])
+        return fz, self.action_out(x[:, n]), self.state_out(x[:, n + 1]), head if self.cfg.value_head else head.squeeze(-1)
 
 
 # ----------------------------------------------------------------------------- diffusion (v-prediction, DDIM)

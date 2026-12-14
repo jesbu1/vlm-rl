@@ -207,7 +207,7 @@ class MetaWorldWAM:
     @torch.no_grad()
     def step(self, states: list[dict], actions) -> tuple[list[dict], list[np.ndarray], dict[str, np.ndarray]]:
         acts = np.stack([self.env_action(a) for a in np.asarray(actions, np.float32).reshape(len(states), -1)])
-        nxt, frames, succ = [], [], []
+        nxt, frames, succ, vals = [], [], [], []
         for i in range(0, len(states), self.bs):
             ss, aa = states[i:i + self.bs], acts[i:i + self.bs]
             hist, past, st, text = self._batch(ss)
@@ -216,7 +216,11 @@ class MetaWorldWAM:
                                     generator=self.gen)
             s_raw = (s * self.s_std + self.s_mean).cpu().numpy()
             s_raw[:, 3] = np.clip(s_raw[:, 3], 0.0, 1.0)
-            p = torch.sigmoid(logit.float()).cpu().numpy()
+            logit = logit.float()
+            if logit.dim() == 2:                 # value_head: [success, value] logits
+                vals.append(torch.sigmoid(logit[:, 1]).cpu().numpy())
+                logit = logit[:, 0]
+            p = torch.sigmoid(logit).cpu().numpy()
             fr = self.decode(z)
             for j, x in enumerate(ss):
                 nxt.append(self._advance(x, z[j], aa[j], s_raw[j], fr[j], float(p[j])))
@@ -226,6 +230,8 @@ class MetaWorldWAM:
         extras = {"success": p >= 0.5, "success_prob": p, "done": p, "state": np.stack([n["state"][:4] for n in nxt]),
                   "object_offset": np.stack([n["state"][4:7] for n in nxt]), "moved": np.stack([n["moved"] for n in nxt]),
                   "goal_offset": [n["goal_offset"] for n in nxt]}      # None where the start state had no goal
+        if vals:                                   # value_head: predicted value of the next observation, in [0, 1]
+            extras["value"] = np.concatenate(vals)
         return nxt, frames, extras
 
     @torch.no_grad()

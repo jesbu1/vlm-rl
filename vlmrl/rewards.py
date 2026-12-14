@@ -243,6 +243,21 @@ def wam_object_first() -> LexPreference:
     ])
 
 
+def wam_value_first(margin: float = 0.02) -> LexPreference:
+    """For rollouts imagined by a WAM with a value head (``model.value_head``): a beats b if, in order, a ended on a
+    valid reply and b did not; a succeeded (the success head) and b did not; the predicted value of a's final imagined
+    state (discounted moves to success, in [0, 1]) is at least ``margin`` higher. Unlike the object-to-goal distance,
+    the value credits steps that only prepare progress (approaching, grasping), so it fits one-move episodes."""
+    def value(t):
+        info = (t.turns[-1].result.info or {}) if t.turns and t.turns[-1].result is not None else {}
+        return float(info["value"]) if "value" in info else float("nan")
+    return LexPreference([
+        (lambda t: float(t.end_reason != "invalid"), 0.5),
+        (lambda t: float(t.success), 0.5),
+        (value, margin),
+    ])
+
+
 # ----------------------------------------------------------------------------- action alignment and VLM judges
 
 def action_alignment(sigma_cm: float = 2.0, grip_weight: float = 0.25, max_delta: float = 10.0,
@@ -395,6 +410,8 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         "action_align": lambda: action_alignment(),
         # Metaworld through a WAM: mw_object_first from the WAM's own predictions (success head, object vs goal)
         "pref_wam_obj": lambda: preference_reward(wam_object_first()),
+        # ... or by the WAM's value head (discounted moves to success): credits preparatory moves; for one-move episodes
+        "pref_wam_value": lambda: preference_reward(wam_value_first()),
         # a VLM judges the final frames pairwise (world-model rollouts have no ground-truth progress); the trainer binds
         # it to its rollout server: the base model (adapters off), or the policy itself
         "pref_vlm_judge": lambda: preference_reward(VLMJudgePreference(use="base")),

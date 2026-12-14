@@ -13,7 +13,9 @@ distance), the success head alone, the object-to-goal distance alone.
 Pairs of recorded episodes of the same task (WAM episode shards, ``vlmrl.wam.data``), the better one first:
 * ``success`` (``--pair_kinds``): one episode succeeded, the other did not;
 * ``progress``: both failed, and one ended with the task object at least ``--min_gap`` cm closer to its goal (true
-  state; reach excluded: its object is not what moves), the comparisons GRPO groups mostly contain.
+  state; reach excluded: its object is not what moves), the comparisons GRPO groups mostly contain;
+* ``onestep`` (needs ``--wam``): one imagined move from a recorded state, the scripted expert's against a random move
+  (the expert's taken as better): the comparisons of one-move episodes (``env_kwargs.max_turns=1``).
 Each preference sees a pair in both orders, like ``preference_reward``; a pair counts as right when the averaged
 preference favours the better episode (a tie counts half). ``real``: the recorded episodes. ``--wam``: what the WAM
 imagines for the same episodes (open loop from the first frame, driven by the recorded moves), which is what the rewards
@@ -114,6 +116,37 @@ def wam_episodes(data, eps, checkpoint: str, sample_steps: int) -> dict[int, dic
     return dict(zip(eps, out))
 
 
+def onestep_episodes(data, n_pairs: int, checkpoint: str, sample_steps: int, rng) -> tuple[list, dict]:
+    """One-move pairs: from recorded states (any step but the last, expert-labelled), the scripted expert's move
+    against a random move (uniform direction, 2-10 cm, random grip), each imagined one step by the WAM. The expert's
+    move is taken as the better one. Returns (pairs, episodes) like ``episode_pairs`` / ``wam_episodes``."""
+    from vlmrl.wam.adapter import MetaWorldWAM
+    from vlmrl.wam.data import clip_move
+    ep = data.steps["episode"]
+    ok = np.r_[ep[1:] == ep[:-1], False] & np.isfinite(data.steps["expert_action"]).all(1)
+    rows = rng.choice(np.nonzero(ok)[0], size=min(n_pairs, int(ok.sum())), replace=False)
+    expert = clip_move(data.steps["expert_action"][rows])
+    d = rng.normal(size=(len(rows), 3))
+    rand = np.c_[d / np.linalg.norm(d, axis=1, keepdims=True) * rng.uniform(2, 10, (len(rows), 1)),
+                 rng.choice([-1.0, 0.0, 1.0], len(rows))].astype(np.float32)
+    wam = MetaWorldWAM(checkpoint, sample_steps=sample_steps)
+    starts = data.start_states(rows)
+    episodes, pairs = {}, []
+    for tag, moves in (("expert", expert), ("random", rand)):
+        states = wam.init(starts)
+        _, fr, ex = wam.step(states, moves)
+        for i, r in enumerate(rows):
+            e = {"frames": [starts[i]["image"], fr[i]], "object_offset": ex["object_offset"][i],
+                 "goal_offset": ex["goal_offset"][i], "success": bool(ex["success"][i]),
+                 "success_prob": float(ex["success_prob"][i])}
+            if "value" in ex:
+                e["value"] = float(ex["value"][i])
+            episodes[(tag, int(r))] = e
+    for r in rows:
+        pairs.append((("expert", int(r)), ("random", int(r)), str(data.eps["env_name"][ep[r]])))
+    return pairs, episodes
+
+
 def traj(e: dict, task: str):
     """The fields the preferences read: the task, every frame (turn i: obs = frame i, result = frame i + 1), the final
     offsets, success and the success probability."""
@@ -124,8 +157,8 @@ def traj(e: dict, task: str):
     for i in range(max(1, len(fr) - 1)):
         last = i == len(fr) - 2 or len(fr) == 1
         extras = {"object_offset": e["object_offset"], "goal_offset": g} if last else {}
-        res = NS(obs=NS(image=fr[min(i + 1, len(fr) - 1)], extras=extras),
-                 info={"success_prob": e["success_prob"]} if last else {})
+        info = {"success_prob": e["success_prob"], **({"value": e["value"]} if "value" in e else {})} if last else {}
+        res = NS(obs=NS(image=fr[min(i + 1, len(fr) - 1)], extras=extras), info=info)
         turns.append(NS(obs=NS(image=fr[i], extras={}), result=res))
     return NS(start_state={"env_name": task}, turns=turns, success=e["success"], end_reason="max_turns")
 
@@ -147,9 +180,9 @@ def rank(pref, pairs, episodes) -> dict:
 
 def state_rules() -> dict:
     """Preferences from (predicted) state instead of a VLM: ``pref_wam_obj``'s rule and its parts."""
-    from vlmrl.rewards import LexPreference, _obj_to_goal, wam_object_first
+    from vlmrl.rewards import LexPreference, _obj_to_goal, wam_object_first, wam_value_first
     obj = lambda t: float("nan") if _obj_to_goal(t) is None else -_obj_to_goal(t)
-    return {"pref_wam_obj": wam_object_first(),
+    return {"pref_wam_obj": wam_object_first(), "pref_wam_value": wam_value_first(),
             "success_head": LexPreference([(lambda t: float(t.success), 0.5)]),
             "object_to_goal": LexPreference([(obj, 1.0)])}
 
@@ -188,11 +221,15 @@ def main():
     paths = [p for g in a.data.split(",") for p in sorted(glob.glob(local_copy(g.strip())))]
     data = load_episodes(paths).select(resolve_tasks(a.tasks))
     kinds = [k for k in a.pair_kinds.split(",") if k]
-    pairs = {k: episode_pairs(data, a.pairs, k, np.random.default_rng(a.seed), a.min_gap) for k in kinds}
+    pairs = {k: episode_pairs(data, a.pairs, k, np.random.default_rng(a.seed), a.min_gap) for k in kinds if k != "onestep"}
     pairs = {k: v for k, v in pairs.items() if v}
+    onestep = None
+    if "onestep" in kinds:
+        assert a.wam, "pair_kinds=onestep needs --wam (both moves are imagined)"
+        onestep = onestep_episodes(data, a.pairs, local_copy(a.wam), a.sample_steps, np.random.default_rng(a.seed))
     eps = [e for ps in pairs.values() for s, f, _ in ps for e in (s, f)]
     episodes = {"real": real_episodes(data, eps)}
-    if a.wam:
+    if a.wam and eps:
         episodes["wam"] = wam_episodes(data, eps, local_copy(a.wam), a.sample_steps)
     names = [j for j in a.judges.split(",") if j]
     res = {"model": a.model if names else None, "thinking": a.thinking, "pairs": {k: len(v) for k, v in pairs.items()},
@@ -207,9 +244,12 @@ def main():
             json.dump(res, f, indent=1)
 
     rules = state_rules()
+    if onestep is not None:                                  # one imagined move: the expert's vs a random one
+        for k, r in rules.items():
+            record(f"onestep/wam/{k}", rank(r, onestep[0], onestep[1]))
     for kind, ps in pairs.items():
         record(f"{kind}/real/object_to_goal", rank(rules["object_to_goal"], ps, episodes["real"]))   # true state
-        if a.wam:
+        if "wam" in episodes:
             for k, r in rules.items():
                 record(f"{kind}/wam/{k}", rank(r, ps, episodes["wam"]))
     if names:

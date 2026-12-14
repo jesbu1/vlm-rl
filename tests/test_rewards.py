@@ -236,3 +236,19 @@ def test_wam_object_first_ranks_success_then_object_to_goal():
     assert pref.compare([(t(False, [0, 0, 0], [1.5, 0, 0]), near)])[0] == 0.5       # within 1 cm: tie
     assert pref.compare([(near, t(True, [0, 0, 0], [0, 0, 0], end="invalid"))])[0] == 1.0
     assert np.isfinite(pref.compare([(unknown, unknown)])).all()
+
+
+def test_wam_value_first_ranks_success_then_value():
+    from types import SimpleNamespace as NS
+
+    from vlmrl.rewards import build_reward, wam_value_first
+
+    def t(success, value=None, end="max_turns"):
+        info = {} if value is None else {"value": value}
+        return NS(turns=[NS(result=NS(info=info))], success=success, end_reason=end)
+    pref = wam_value_first()
+    assert pref.compare([(t(True, 0.1), t(False, 0.9))])[0] == 1.0          # success first
+    assert pref.compare([(t(False, 0.6), t(False, 0.3))])[0] == 1.0          # then the higher value
+    assert pref.compare([(t(False, 0.30), t(False, 0.31))])[0] == 0.5        # within the margin: a tie
+    assert pref.compare([(t(False, 0.5), t(False))])[0] == 0.5               # no value: a tie
+    assert callable(build_reward("pref_wam_value"))
