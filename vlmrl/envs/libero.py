@@ -117,6 +117,8 @@ class TaskStarts:
 @dataclass
 class LiberoConfig:
     url: str = "http://localhost:8765"
+    server_group: str = "default"      # the server's client group: runs sharing a server need different ones (a
+                                       # reset ends the other sessions of its group)
     train_tasks: list = field(default_factory=lambda: ["libero_goal:0-6"])
     eval_tasks: list = field(default_factory=lambda: ["libero_goal:7-9"])
     eval_split: str = "test"           # test = eval_tasks (held out, zero-shot) | train = train_tasks
@@ -158,7 +160,8 @@ def make_libero(role: str = "train", **kwargs) -> EnvBundle:
             return self._moves[k]
 
     eval_tasks = held if cfg.eval_split == "test" else train
-    return EnvBundle(make_vec_env=lambda: Env(cfg.url), interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text),
+    return EnvBundle(make_vec_env=lambda: Env(cfg.url, group=cfg.server_group),
+                     interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text),
                      train_sampler=TaskStarts(train, instr, cfg.train_start),
                      eval_sampler=TaskStarts(eval_tasks, instr, "init", balanced=True), max_turns=cfg.max_turns,
                      expert=lambda env, k: env.expert_move(k),
