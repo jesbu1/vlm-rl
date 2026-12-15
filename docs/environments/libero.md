@@ -15,8 +15,12 @@ all four LIBERO suites. Here it is used in three ways:
    policy beats Flex-π alone out of distribution (0.50 vs 0.05 under LIBERO-PRO's position swaps, 0.87 vs 0.68 on
    LIBERO-PLUS), though not in distribution.
 3. **As a world model for offline VLM-RL.** The released checkpoint cannot be one: its visual streams never attend to
-   the action stream, so what it imagines does not depend on the actions it is given (see *Imagination* below). A
-   LoRA fine-tune makes it action-conditioned, for one-step offline RL from demonstration states (below).
+   the action stream, so what it imagines does not depend on the actions it is given (see *Imagination* below). **A
+   LoRA fine-tune did not make it action-conditioned at the budget tried** (about 11,700 samples, with counterfactual
+   branches: imagined frames for different chunks still differ by 1.1 mean absolute pixels where the real outcomes
+   differ by 12.3), so the one-step offline RL it was for (below; start states, rewards and server ready) was not run.
+   The reward probe on real outcomes shows what it would need: similarity to the same demonstration's reference state
+   ranks single moves right 92% of the time.
 
 Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2):
 
@@ -26,6 +30,8 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | Reaching commanded targets (4 suites) | hard-steered chunks (`project`): median hand error 0.7 cm, 94% within 2 cm, cosine 1.00 between commanded and achieved displacement; a straight-line controller: 0.6 cm, 93%; trust-region steering (`trust`): within its 3 cm ball (median 2.8 cm); Flex-π alone: 25 cm |
 | Task success from the same commands | `trust` ≈ Flex-π's own policy in distribution (demonstration waypoints 0.95 vs 1.00; straight line 0.80) and the best under LIBERO-PRO's position swaps (0.70 / 0.80 vs straight 0.50 / 0.40 and Flex-π alone 0.10 / 0.00); hard projection (`project`) is no better than the straight line |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
+| World model (LoRA fine-tune for action conditioning) | no-go: imagined frames for different chunks differ by 1.1 mean abs pixels (real outcomes: 12.3), no closer to their own outcome (PSNR 19.62 vs 19.68 dB) |
+| One-move rewards on real outcomes (1,320 move pairs) | similarity to the demonstration's reference state 0.92 (per patch), depth 0.84, `action_align` 0.67, the demonstration's final frame 0.58 |
 | Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.73 (Flex-π alone 0.69); LIBERO-PLUS: 0.69 → 0.87 (Flex-π alone 0.68) |
 
 The aggregated numbers are in `reports/data/flexpi_libero.json`. Success rates are over 10–20 episodes per cell
@@ -316,7 +322,42 @@ the failures run to the 400-step budget), 7.7 GB; 43,702 32-step windows for tra
 episodes. About 12 minutes per 60 episodes on a dedicated server (30 workers). (A first collection alongside the
 behaviour cloning was discarded: its frames were garbled by the rendering bug above.)
 
-WM_RESULTS
+**Result: no-go. The fine-tuned Flex-π still imagines the same future whatever actions it is given.** Three rounds
+of fine-tuning, 4 samples per step on two A6000s (about 3.3 s per step):
+
+| round | data | conditioning | steps | held-out video loss, own actions vs another window's | vs another branch's |
+|---|---|---|---|---|---|
+| released checkpoint | – | none | – | 0.1723 vs 0.1721 | – |
+| 1 | 600 episodes | visual tokens attend to the action block | 1000 | 0.1198 vs 0.1198 (own lower in 46%) | – |
+| 2 | 600 episodes | + Wan's action cross-attention (new action embedding) | +350 | 0.1193 vs 0.1193 (46%) | – |
+| 3 | + 4,800 counterfactual branches (70% of the conditioned samples) | both | +250, +1325 | 0.0856 vs 0.0856 (52%) | 0.1291 vs 0.1291 (48%) |
+
+The loss falls (0.172 → 0.086: the model adapts to the recorded scenes) but equally with the wrong actions. The
+direct test: from the shared first frame of held-out branch groups, imagine each branch's executed 32 actions and
+compare the imagined last frames. They differ by 1.1 mean absolute pixels from one branch to another (0.7 at the
+round's step 400), where the real outcomes differ by 12.3; the imagined frame is no closer to its own branch's real
+outcome than to another's (PSNR 19.62 vs 19.68 dB). The conditioning paths are live (gradients reach the action
+embedding and both experts' adapters, and the imagined frames are no longer bit-identical across chunks), but at
+this budget (about 11,700 samples, 3,000 steps in all) the model does not learn to use them: an observation and an
+instruction already predict the recorded future, so reading the actions buys little loss. Even overfitting 27 branch pairs
+(identical first frames, different futures) for 200 steps left the own-actions loss within 0.5% of another branch's
+(own lower in 63–70% of the pairs).
+
+Counterfactual branches (`flexpi_collect.py --branch 6`: from 800 recorded demonstration states, six different
+moves each, executed by the straight-line controller, which needs no Flex-π calls: 4,800 branches in 47 minutes) are
+the data such a model needs (the same observation followed by different futures); what is missing is compute:
+action-conditioned video models are usually trained for tens of thousands of steps at batch sizes of 32 or more.
+
+**Two findings from the attempt that matter for any imagined-move RL here:**
+
+* **One open-loop chunk overshoots its move.** A steered 32-step chunk executed open loop (as imagination executes
+  it) moves the hand a median 1.52× the commanded displacement (p10 1.03, p90 1.92; 33 expert moves): the linear gain
+  model holds for the server's closed loop, which re-steers every 8 steps. `vlmrl.flexpi.wam.OPEN_LOOP` divides the
+  steered displacement and steps by 1.85 (then 0.96× median), so an imagined move ends about where the simulator's
+  execution of it would.
+* **The simulator server recorded garbled frames** (rendering noise, about 1.5% of frames, 8–15% of files) until
+  `libero_sim.close_env`: an env evicted from a worker must be closed and collected with its own GL context current.
+  The training windows with garbled frames were left out (6,499 of 63,862).
 
 ## One-step offline VLM-RL through the world model
 
@@ -349,9 +390,43 @@ executed in the simulator from the restored state (the ground truth: how far the
 reference state, hand + goal objects + finger opening, in cm) and imagined. A pair is two moves of the same state
 whose true outcomes differ by at least 2 cm; a reward ranks it right when the truly better move scores higher.
 
-PROBE_RESULTS
+**Probe results** (84 held-out start states, 588 moves, 1,320 pairs; the world model here is the released checkpoint,
+since no fine-tune passed the go criterion; `real/` scores the simulator's outcome of the same chunk, the ceiling a
+faithful world model would reach):
 
-RL_RESULTS
+| reward | on the simulator's outcome (`real`) | on Flex-π's imagined outcome (`wam`) |
+|---|---|---|
+| `demo_patch` (DINOv3 per patch, the demonstration's reference state) | **0.92** | 0.75 |
+| `demo_sim` (DINOv3 pooled, the same) | 0.89 | 0.71 |
+| `neg_depth_err` (agentview depth vs the reference) | 0.84 | 0.76 |
+| `goal_sim` (DINOv3 pooled, the demonstration's final frame) | 0.58 | 0.51 |
+| `action_align` (the move vs the expert's, no outcome) | 0.67 | – |
+
+* **Similarity to the same demonstration's reference state is the right one-move reward:** on real outcomes it ranks
+  92% of the pairs right (per patch better than pooled), task-agnostic (each start state carries its own target). The
+  demonstration's final frame (`goal_sim`) barely ranks single moves (0.58): one move changes too little of the
+  scene.
+* **On the released checkpoint's imagination the same reward ranks 75%**, but for the wrong reason: Flex-π imagines
+  its own plan whatever the chunk, and a move's length only selects which of its frames is the outcome. Pairs that
+  differ in direction alone (the expert against the same move turned 90° or 180°) are at chance (0.55 and 0.50),
+  where the real outcomes rank them 0.94 and 1.00.
+* **The expert's move is not always the better one in one open-loop chunk:** against the same move at half length it
+  ends closer to the reference only 26% of the time (before the overshoot correction above), so the probe's ground
+  truth is the outcome, not the command.
+* `action_align` ranks 0.67: it rewards the expert's direction exactly but cannot see that a half-length move of the
+  right direction ends closer.
+
+The learned value head (`scripts/flexpi_value.py`, the separate arm: validation correlation 0.87 with its targets,
+success-vs-failure AUC 0.84 on held-out episodes) was not probed further: without an action-conditioned world model
+there is nothing for it to score.
+
+**Offline RL: not run.** Its go criterion (imagined futures closer to their own move's outcome than to another's)
+failed, so the one-step GRPO through the world model (`configs/experiment/libero_flexpi_wam.yaml`, ready: start
+states, the world model's server, the rewards) was not started. What would come next: (1) far more fine-tuning of
+the action conditioning on counterfactual data (the branches are cheap to collect; the fine-tune is the cost); (2)
+meanwhile, the same one-step recipe with the simulator as a perfect world model (one chunk from a recorded state,
+the outcome scored by `demo_patch`), which would separate the reward and the one-move design from the world model's
+fidelity.
 
 ## The server and the LIBERO env
 
@@ -367,7 +442,7 @@ arrays (frames travel as binary; nothing is pickled).
 | `/env/expert` | `ids` | the move toward each slot's next demonstration waypoint (for `bc_steps`) |
 | `/env/trace` | `ids` | the recorded steps of slots reset with `"record": true` (actions every step; frames, depth and state every 4th) |
 | `/tasks` | `tasks` [(suite, id)] | instructions |
-| `/wam/init`, `/wam/step`, `/wam/predict_action` | (RemoteWAM's protocol) | not served by the Flex-π server: no action-conditioned imagination (above) |
+| `/wam/init`, `/wam/step` | (RemoteWAM's protocol) | served by `vlmrl.flexpi.wam` (the fine-tuned world model, one-step episodes from recorded states), not by the simulator server |
 
 Every request carries a `session` and a `group`; a start state may also set `"controller"` (e.g. `straight`, for
 cheap expert episodes). With `--reserve collect:6`, the last 6 workers serve only the `collect` group and requests are
@@ -391,20 +466,44 @@ python scripts/flexpi_steer_eval.py scripted $FP --libero-root <LIBERO-PRO> --hd
 python scripts/flexpi_steer_eval.py summarize reach.jsonl wp.jsonl ood.jsonl
 python scripts/flexpi_imagine_probe.py probe $FP --suites libero_spatial libero_goal --tasks 0 1 --states 2 --out probe.jsonl
 
-# online RL: the server (GPU 0; 24 simulator workers rendering on both GPUs, 6 more reserved for a collection), vLLM
-# and the trainer (GPU 1, this repo's environment)
-python -m vlmrl.flexpi.server $FP --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --workers 30 --reserve collect:6 \
-    --render-gpus 0,0,1 --max-batch 12 --port 8765
+# online RL: the server (GPU 0; 30 simulator workers rendering on both GPUs), vLLM and the trainer (GPU 1, this repo's
+# environment)
+python -m vlmrl.flexpi.server $FP --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --workers 30 --render-gpus 0,0,1 \
+    --max-batch 12 --port 8765
 GPU_UTIL=0.42 MAX_LEN=16384 scripts/launch_vllm.sh Qwen/Qwen3.5-4B 8011 1 --mm-processor-cache-gb 0
 CUDA_VISIBLE_DEVICES=1 python scripts/train.py experiment=libero_flexpi out_dir=runs/libero_flexpi
 python scripts/libero_eval_summary.py runs/libero_flexpi/metrics.jsonl          # per category + the plateau rule
 
-# the world model: collect (alongside, through the reserved workers), fine-tune, probe
+# evaluation sets: LIBERO-PLUS (a server with --libero-root <LIBERO-plus>), and Flex-π's own policy as the reference
+python scripts/libero_plus_tasks.py --plus <LIBERO-plus> --libero <LIBERO-PRO> --tasks libero_spatial:0-6 \
+    libero_object:0-6 --per 8 --out plus_tasks.json             # eval in two halves: at most 2 tasks' envs per worker
+python scripts/train.py experiment=libero_flexpi init_adapter=<clone> bc_steps=0 steps=0 eval_every=1 \
+    eval_episodes=48 "env_kwargs.eval_tasks=[<48 of plus_tasks.json>]" out_dir=runs/eval_plus0
+python scripts/libero_eval_summary.py runs/eval_plus0/metrics.jsonl --categories plus_tasks.json
+python scripts/flexpi_policy_eval.py --url http://localhost:8765 --tasks libero_spatial:0-9 libero_object:0-9 \
+    --episodes 192 --out runs/flexpi_policy/metrics.jsonl
+
+# the world model: data (episodes, and counterfactual branches with a model-free server), fine-tune, probe
 python scripts/flexpi_collect.py --url http://localhost:8765 --tasks libero_spatial:0-6 libero_object:0-6 \
-    --episodes 600 --out <episodes>
-python scripts/flexpi_wm_train.py $FP --data <episodes> --out wm_lora.pt
+    --episodes 600 --demos 45 --out <episodes>
+python -m vlmrl.flexpi.server $FP --hdf5-dir <hdf5> --method straight --workers 30 --render-gpus 0,1 --port 8767 &
+python scripts/flexpi_collect.py --url http://localhost:8767 --tasks libero_spatial:0-6 libero_object:0-6 \
+    --episodes 4800 --branch 6 --demos 45 --out <branches>
+torchrun --standalone --nproc-per-node 2 scripts/flexpi_wm_train.py $FP --data <episodes> <branches> \
+    --out wm_lora.pt --accum 2 --p-branch 0.7
 python scripts/flexpi_imagine_probe.py probe $FP --adapter wm_lora.pt --suites libero_spatial libero_object \
     --tasks 0 1 --states 2 --out probe_wm.jsonl
+
+# one-step offline RL: start states, the value head (separate arm), the reward probe, the world model's server, RL
+python scripts/flexpi_starts.py --repo <flex-pi> --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> \
+    --tasks libero_spatial:0-6 libero_object:0-6 --every 20 --out <starts>
+python scripts/flexpi_value.py $FP --starts <starts> --episodes <episodes> --out value.pt
+python scripts/flexpi_reward_probe.py pairs $FP --adapter wm_lora.pt --value value.pt --libero-root <LIBERO-PRO> \
+    --starts <starts> --demos 45-49 --out runs/reward_probe
+python scripts/flexpi_reward_probe.py judge --out runs/reward_probe --vllm_url http://localhost:8000 --judges ab,rlvlmf
+python -m vlmrl.flexpi.wam $FP --adapter wm_lora.pt --starts <starts> --value value.pt --port 8780 &
+python scripts/train.py experiment=libero_flexpi_wam env_kwargs.starts_dir=<starts> init_adapter=<clone> \
+    reward=demo_patch eval_every=0 out_dir=runs/libero_flexpi_wam       # evaluate the checkpoints in the simulator after
 ```
 
 LIBERO-PRO: clone it and copy its Hugging Face `bddl_files` / `init_files` into `libero/libero/` (its README); pass the
@@ -425,11 +524,19 @@ RTX 5090 with them), batch 1 unless noted, other jobs sharing the GPU:
 | joint imagination of 32 steps (RGB, DINO, pointmap and actions, 4 steps, VAE decode) | 1.3 s; guided 11.4 s |
 | server, 4 slots batched: 4 expert episodes (54 moves, 135 chunk calls) | 151 s |
 | `bc_steps` smoke test (Qwen3.5-4B LoRA, HF rollouts): one BC step on 4 expert episodes | about 3 min of rollouts; 0.75 expert success, the clone's replies all valid |
+| online RL step (48 episodes, 30 simulator workers, the update on the other GPU) | about 14 min; an eval of 96 episodes about 14 min; 90 steps in 21.8 h |
+| evaluation, 192 episodes of the main set / 96 LIBERO-PLUS (in two halves) | about 38 / 16 min per policy |
+| world-model data: 60 episodes / 120 counterfactual branches (straight line, no Flex-π) | about 12 min / 70 s |
+| world-model fine-tune (LoRA rank 16, 61M parameters, 4 samples per step on two A6000s) | 3.3 s per step, 27 GB per GPU |
+| start states (4,803, 4 processes) / value head (16k samples, DINOv3 features + MLP) | about 10 / 15 min |
+| reward probe (84 states x 7 moves, simulator + imagination) | about 50 min |
 
 ## Open problems
 
-1. **Imagination needs an action-conditioned Flex-π** (fine-tuning above); with the released checkpoint, offline VLM-RL
-   through it is not possible.
+1. **Imagination needs an action-conditioned Flex-π, and the fine-tune did not get there.** After about 11,700
+   samples (including counterfactual branches) its imagined futures still barely depend on the given chunk (1.1 vs
+   12.3 mean absolute pixels between branches). Next: much longer fine-tuning on counterfactual data, and the
+   one-step recipe with the simulator as the world model, to separate the reward design from the model's fidelity.
 2. **How much room to give Flex-π.** The hard projection fixes the hand path, so Flex-π cannot express what it is
    good at (where exactly to grasp, how to approach); without a constraint (`sdedit`) it overrides the command (as on
    Metaworld). The 3 cm trust region is one point in between and was not tuned; the radius trades command fidelity
@@ -437,9 +544,9 @@ RTX 5090 with them), batch 1 unless noted, other jobs sharing the GPU:
    drawers and stove) still fail with every command-following method.
 3. **The displacement model is linear and rough** (median error 1.7 cm over 8 steps), so a move needs 4–5 re-steered
    chunks; a learned or per-state gain would cut the calls.
-4. **The VLM sees only the agentview image and the gripper's state.** The best Metaworld recipe also told it where the
-   task's object is relative to the hand; LIBERO's dataset has no object poses (the hdf5 demonstrations' simulator
-   states do).
+4. **The online RL ran on a faulty server** (garbled frames, dropped objects, the original instruction on the
+   paraphrase suite; above): only its final evaluations are clean. A rerun on the fixed server would show what RL gets
+   with correct observations throughout.
 5. **Behaviour cloning's expert** is a demonstration's waypoints, so it exists only from the demonstrations' initial
    scenes (75% success through the text protocol in the smoke test); a retargeted demonstration
    (`expert_demo` start states) serves the benchmark's start states.
