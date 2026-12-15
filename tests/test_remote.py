@@ -198,3 +198,26 @@ def test_value_head_roundtrip(tmp_path):
     assert v.shape == (3,) and bool(((v > 0) & (v < 1)).all())
     torch.save({"config": {"dim": 24, "proj": 8, "hidden": 16}, "state": h.state_dict()}, tmp_path / "v.pt")
     assert torch.allclose(m.load(str(tmp_path / "v.pt"), "cpu")(f), v.detach())
+
+
+def test_libero_wam_probe_ranks_against_both_truths():
+    m = _script("libero_wam_probe")
+    assert m.prefer_keys((1.0, -5.0), (0.0, -1.0), (0.5, 1.0)) == 1.0          # success decides first
+    assert m.prefer_keys((0.0, -5.0), (0.0, -3.5), (0.5, 1.0)) == 0.0          # then the distance, past its margin
+    assert m.prefer_keys((0.0, -5.0), (0.0, -4.5), (0.5, 1.0)) == 0.5
+    assert m.prefer_keys((0.0, float("nan")), (0.0, -1.0), (0.5, 1.0)) == 0.5
+
+    def row(move, succ, moves, ref, wam_obj, dp):
+        return {"state": "s", "task": "t", "move": move, "truth_success": succ, "truth_neg_moves": -moves,
+                "truth_neg_ref_dist": -ref, "psnr_own": 20.0, "psnr_other": 19.0, "hand_err_own": 1.0,
+                "hand_err_other": 3.0, "obj_err_own": 1.0, "obj_err_other": 2.0, "obj_moved_real": 0.0,
+                "wam/obj": wam_obj, "real/obj": wam_obj, "wam/demo_patch": dp, "real/demo_patch": dp,
+                "wam/success": 0.1, "wam/value": float("nan"), "action_align": 1.0 if move == "expert" else 0.2}
+    rows = [row("expert", 1.0, 4, 0.0, (0.0, -2.0), 0.9), row("turn180", 0.0, float("inf"), 20.0, (0.0, -9.0), 0.5),
+            row("half", 1.0, 5, 6.0, (0.0, -4.0), float("nan"))]
+    s = m.summarize(rows)
+    t = s["rank_vs_success_then_moves"]
+    assert t["wam/obj"] == {"accuracy": 1.0, "pairs": 3} and t["action_align"]["accuracy"] == 1.0
+    assert t["wam/demo_patch"]["pairs"] == 1 and t["wam/value"]["pairs"] == 0
+    assert s["truth"]["expert_better"]["success_then_moves"] == {"turn180": 1.0, "half": 1.0}
+    assert s["frame_closer_to_own"] == 1.0 and s["hand_closer_to_own"] == 1.0
