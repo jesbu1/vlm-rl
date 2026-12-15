@@ -13,8 +13,9 @@ position swaps, a demonstration retargeted to them. From each, several moves (th
 
 Measured:
 
-* **sensitivity**: the imagined frame closer (PSNR) to its own move's real frame than to the other moves'; the
-  predicted hand / object position closer to its own move's real one;
+* **sensitivity**: the imagined frame closer (PSNR) to its own move's real frame than to the other moves' (and the
+  start frame's PSNR to it, ``psnr_copy``: what repeating the frame gets); the predicted hand / object position
+  closer to its own move's real one;
 * **rewards**, ranking the moves of each state against both truths (pairs whose truth differs; a tie counts half),
   on the imagined outcome (``wam/``) and the real one (``real/``): ``obj`` (``pref_wam_obj``: success, then the goal
   object's distance to its target, 1 cm margin; no demonstration needed), ``obj_reach`` (then the hand's distance to
@@ -225,7 +226,7 @@ def run_task(job):
                 "truth_success": float(rr["success"]), "truth_neg_moves": -float(rr["moves"]),
                 "truth_neg_ref_dist": -100.0 * float(np.linalg.norm(rr["hand"] - hand_e)
                                                      + np.linalg.norm(rr["objs"] - objs_e, axis=-1).sum()),
-                "psnr_own": psnr(frames[j], ro.image),
+                "psnr_own": psnr(frames[j], ro.image), "psnr_copy": psnr(obs0.image, ro.image),
                 "psnr_other": float(np.mean([psnr(frames[j], real[kk]["obs"].image) for kk in others])),
                 "hand_err_own": float(np.linalg.norm(wx["state"][j][:3] - ro.state[:3])),
                 "hand_err_other": float(np.mean([np.linalg.norm(wx["state"][j][:3] - real[kk]["obs"].state[:3])
@@ -268,6 +269,7 @@ def summarize(rows: list[dict]) -> dict:
     """The probe's numbers from its rows (see the module docstring)."""
     m = lambda k, rs=rows: float(np.mean([r[k] for r in rs]))
     out = {"psnr_own": m("psnr_own"), "psnr_other": m("psnr_other"),
+           **({"psnr_copy": m("psnr_copy")} if "psnr_copy" in rows[0] else {}),
            "frame_closer_to_own": float(np.mean([r["psnr_own"] > r["psnr_other"] for r in rows])),
            "hand_err_own_cm": m("hand_err_own"), "hand_err_other_cm": m("hand_err_other"),
            "hand_closer_to_own": float(np.mean([r["hand_err_own"] < r["hand_err_other"] for r in rows])),
