@@ -7,7 +7,7 @@ with the straight-line controller, ``scripts/libero_wam_collect.py``) behind ``W
 ``vlmrl.wam.data:offline_records`` over the training tasks' shards); ``max_turns=1`` is one-step offline RL. The VLM
 sees what it sees in the simulator: the image, the gripper, and the BDDL goal's object and its target relative to the
 hand (named from ``task_meta``, ``libero_wam_collect.py --meta``), here the WAM's predicted object offset and the
-dead-reckoned target offset; ``reward=pref_wam_obj`` ranks moves by them (and the success head).
+dead-reckoned target offset; ``reward=pref_wam_value_reach`` ranks moves by the success and value heads, then by them.
 
 ``env=libero_flexpi_wam`` (``make_libero_flexpi_wam``): the earlier one-step attempt through Flex-π fine-tuned as a world
 model (``vlmrl.flexpi.wam``, over HTTP; no-go, ``docs/environments/libero.md``). A training episode is one turn from a

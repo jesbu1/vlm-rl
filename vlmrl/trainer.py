@@ -187,6 +187,17 @@ def end_reason_fracs(trajs, prefix):
     return {f"{prefix}/end_{r}": float(np.mean([t.end_reason == r for t in trajs])) for r in END_REASONS}
 
 
+def grip_change_frac(trajs, prefix: str) -> dict:
+    """``{prefix}/grip_change_frac``: the share of parsed moves whose grip command changes the gripper from what the
+    observation showed (close when open, open when closed; open = ``state[3] > 0.5``, the hand + gripper states of
+    Metaworld and LIBERO), so a policy that stops grasping shows early. ``{}`` without such states."""
+    ch = [float(np.sign(tn.action[3]) == (-1.0 if tn.obs.state[3] > 0.5 else 1.0))
+          for t in trajs for tn in t.turns
+          if tn.action is not None and len(tn.action) >= 4 and tn.action[3] != 0
+          and tn.obs is not None and tn.obs.state is not None and len(tn.obs.state) >= 4]
+    return {f"{prefix}/grip_change_frac": float(np.mean(ch))} if ch else {}
+
+
 def per_task_success(trajs, prefix: str) -> dict:
     """``{prefix}/task/<env_name>/success`` for eval sets that span several tasks (Metaworld ML10 / ML45), so a benchmark
     score can be read task by task (which tasks the policy solves, which it never does)."""
@@ -537,6 +548,7 @@ class Trainer:
             m.update(self.eval_metrics(trajs, name))
             m.update(per_task_success(trajs, name))
             m.update(goal_estimate_error(trajs, es["bundle"].interface, name))
+            m.update(grip_change_frac(trajs, name))
         if self.cfg.eval_sets:
             per = [self.eval_metrics(trajs, "eval") for trajs in by_set.values()]
             m.update({k: float(np.mean([p[k] for p in per])) for k in per[0]})
@@ -844,6 +856,7 @@ class Trainer:
                 "rollout/groups_kept": len(groups), "rollout/rounds": rounds,
                 **end_reason_fracs(all_trajs, "rollout"),
                 **goal_estimate_error(all_trajs, self.bundle.interface, "rollout", per_task=False),
+                **grip_change_frac(all_trajs, "rollout"),
                 "time/rollout": t1 - t0, "time/train": t2 - t1, **task_m,
             })
             if c.log_samples_every and step % c.log_samples_every == 0:

@@ -256,3 +256,11 @@ def test_wam_value_first_ranks_success_then_value():
     assert wam_value_first().compare([(t(False, 0.300), t(False, 0.310))])[0] == 0.0   # default margin 0.005
     assert pref.compare([(t(False, 0.5), t(False))])[0] == 0.5               # no value: a tie
     assert callable(build_reward("pref_wam_value"))
+
+    def u(value, obj, goal):
+        res = NS(info={"value": value}, obs=NS(extras={"object_offset": obj, "goal_offset": goal}))
+        return NS(turns=[NS(result=res)], success=False, end_reason="max_turns")
+    near, far = u(0.5, [1, 0, 0], [6, 0, 0]), u(0.502, [4, 0, 0], [9, 0, 0])   # value and object tie; the hand nearer
+    assert wam_value_first().compare([(near, far)])[0] == 0.5
+    assert wam_value_first(reach=True).compare([(near, far), (far, near)]).tolist() == [1.0, 0.0]
+    assert callable(build_reward("pref_wam_value_reach"))

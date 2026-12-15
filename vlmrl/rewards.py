@@ -253,11 +253,11 @@ def wam_object_first(reach: bool = False) -> LexPreference:
     ])
 
 
-def wam_value_first(margin: float = 0.005, object_tiebreak: bool = True) -> LexPreference:
+def wam_value_first(margin: float = 0.005, object_tiebreak: bool = True, reach: bool = False) -> LexPreference:
     """For rollouts imagined by a WAM with a value head (``model.value_head``): a beats b if, in order, a ended on a
     valid reply and b did not; a succeeded (the success head) and b did not; the predicted value of a's final imagined
     state (discounted moves to success, in [0, 1]) is at least ``margin`` higher; (``object_tiebreak``) a's object
-    ended at least 1 cm closer to the goal. Unlike the object-to-goal distance, the value credits moves that only
+    ended at least 1 cm closer to the goal; (``reach``) a's hand ended at least 1 cm closer to the object. Unlike the object-to-goal distance, the value credits moves that only
     prepare progress (approaching, grasping), so it fits one-move episodes (probe: the expert's move beats a random one
     0.71 at margin 0.02, 94% of the untied pairs; the object distance alone 0.55)."""
     def value(t):
@@ -268,7 +268,7 @@ def wam_value_first(margin: float = 0.005, object_tiebreak: bool = True) -> LexP
         d = _obj_to_goal(t)
         return float("nan") if d is None else -d
     keys = [(lambda t: float(t.end_reason != "invalid"), 0.5), (lambda t: float(t.success), 0.5), (value, margin)]
-    return LexPreference(keys + ([(obj, 1.0)] if object_tiebreak else []))
+    return LexPreference(keys + ([(obj, 1.0)] if object_tiebreak else []) + ([(_hand_to_obj, 1.0)] if reach else []))
 
 
 # ----------------------------------------------------------------------------- action alignment and VLM judges
@@ -434,6 +434,8 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         "pref_wam_obj_reach": lambda: preference_reward(wam_object_first(reach=True)),
         # ... or by the WAM's value head (discounted moves to success): credits preparatory moves; for one-move episodes
         "pref_wam_value": lambda: preference_reward(wam_value_first()),
+        # ... then the object, then the hand closer to it (LIBERO probe: 0.74 of one-move pairs, the value alone 0.73)
+        "pref_wam_value_reach": lambda: preference_reward(wam_value_first(reach=True)),
         # a VLM judges the final frames pairwise (world-model rollouts have no ground-truth progress); the trainer binds
         # it to its rollout server: the base model (adapters off), or the policy itself
         "pref_vlm_judge": lambda: preference_reward(VLMJudgePreference(use="base")),

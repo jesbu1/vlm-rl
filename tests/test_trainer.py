@@ -560,6 +560,19 @@ def test_per_task_success_only_for_multi_task_sets():
     assert per_task_success([b, c], "eval/x") == {}
 
 
+def test_grip_change_frac_counts_moves_that_toggle_the_gripper():
+    from conftest import make_traj
+    from vlmrl.trainer import grip_change_frac
+    from vlmrl.types import Obs
+
+    t = make_traj(n_turns=4)
+    for tn, (opening, grip) in zip(t.turns, [(1.0, -1.0), (1.0, 1.0), (0.2, 1.0), (0.2, -1.0)]):
+        tn.obs, tn.action = Obs(state=np.array([0.0, 0.0, 0.0, opening])), np.array([1.0, 0.0, 0.0, grip])
+    t.turns[3].action = None                                     # a parse failure: not a move
+    assert grip_change_frac([t], "rollout") == {"rollout/grip_change_frac": pytest.approx(2 / 3)}
+    assert grip_change_frac([make_traj(n_turns=1)], "rollout") == {}
+
+
 def test_goal_estimate_error_compares_stated_and_true_goal_offsets():
     """Median distance (cm) between the goal a reply states and the true offset, per task and overall; replies
     without an estimate count as missing; interfaces that never state a goal give nothing."""
