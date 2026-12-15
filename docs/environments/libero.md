@@ -31,7 +31,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | Task success from the same commands | `trust` ≈ Flex-π's own policy in distribution (demonstration waypoints 0.95 vs 1.00; straight line 0.80) and the best under LIBERO-PRO's position swaps (0.70 / 0.80 vs straight 0.50 / 0.40 and Flex-π alone 0.10 / 0.00); hard projection (`project`) is no better than the straight line |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
 | World model (LoRA fine-tune for action conditioning) | no-go: imagined frames for different chunks differ by 1.1 mean abs pixels (real outcomes: 12.3), no closer to their own outcome (PSNR 19.62 vs 19.68 dB) |
-| One-move rewards on real outcomes (1,320 move pairs) | similarity to the demonstration's reference state 0.92 (per patch), depth 0.84, `action_align` 0.67, the demonstration's final frame 0.58 |
+| One-move rewards on real outcomes (1,320 move pairs) | similarity to the demonstration's reference state 0.92 (per patch), depth 0.84, `action_align` 0.67, the demonstration's final frame 0.58, VLM judges 0.50 |
 | Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.78 (Flex-π alone 0.71); LIBERO-PRO position swaps 0.41 → 0.59 (Flex-π 0.07); LIBERO-PLUS: 0.75 → 0.95 (Flex-π 0.94) |
 
 The aggregated numbers are in `reports/data/flexpi_libero.json`. Success rates are over 10–20 episodes per cell
@@ -406,6 +406,8 @@ faithful world model would reach):
 | `neg_depth_err` (agentview depth vs the reference) | 0.84 | 0.76 |
 | `goal_sim` (DINOv3 pooled, the demonstration's final frame) | 0.58 | 0.51 |
 | `action_align` (the move vs the expert's, no outcome) | 0.67 | – |
+| VLM judge `ab` (Qwen3.5-4B, base: which outcome is closer to completing the task; both orders) | 0.51 (69% ties) | 0.50 (70% ties) |
+| VLM judge `rlvlmf1` (RL-VLM-F's one-stage label) | 0.50 (91% ties) | 0.50 (99% ties) |
 
 * **Similarity to the same demonstration's reference state is the right one-move reward:** on real outcomes it ranks
   92% of the pairs right (per patch better than pooled), task-agnostic (each start state carries its own target). The
@@ -420,6 +422,8 @@ faithful world model would reach):
   truth is the outcome, not the command.
 * `action_align` ranks 0.67: it rewards the expert's direction exactly but cannot see that a half-length move of the
   right direction ends closer.
+* **The VLM judges are at chance even on the simulator's sharp outcomes** (0.50–0.51, mostly ties): from a start
+  frame and an outcome frame, Qwen3.5-4B cannot tell which of two single moves made more progress.
 
 The learned value head (`scripts/flexpi_value.py`, the separate arm: validation correlation 0.87 with its targets,
 success-vs-failure AUC 0.84 on held-out episodes) was not probed further: without an action-conditioned world model

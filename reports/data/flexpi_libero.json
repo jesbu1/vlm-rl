@@ -413,6 +413,16 @@
    "neg_depth_err": 0.755,
    "goal_sim": 0.511
   },
-  "action_align": 0.668
+  "action_align": 0.668,
+  "vlm_judges_qwen35_4b": {
+   "real": {
+    "ab": 0.506,
+    "rlvlmf1": 0.497
+   },
+   "wam": {
+    "ab": 0.496,
+    "rlvlmf1": 0.503
+   }
+  }
  }
 }
