@@ -28,11 +28,15 @@ code.
   for Metaworld".
 - **LIBERO through Flex-π (6B WAM; `docs/environments/libero.md`).** Its LIBERO checkpoint runs here as a policy and as
   a *steerable controller*: the VLM's turn-level hand moves (xyz cm + grip) are inpainted into its action chunks
-  (`vlmrl/flexpi`). With a 3 cm trust region (`trust`) the same commands succeed as often as Flex-π itself in
-  distribution (0.95–1.00) and beat it and a straight-line controller under LIBERO-PRO's object swaps (0.70–0.80 vs
-  0.00–0.10 and 0.40–0.50). **It cannot imagine given moves:** its visual streams never attend to the action stream, so offline
-  VLM-RL through it is a no-go without fine-tuning it into an action-conditioned world model. `env=libero` (real
-  simulator via `vlmrl.flexpi.server`, run in Flex-π's own env) works end to end with `bc_steps`.
+  (`vlmrl/flexpi`), best with a 3 cm trust region (`trust`). **Online VLM-RL in the simulator** (`env=libero`,
+  Qwen3.5-4B, object positions in the text, GRPO from a demo-waypoint clone, 90 steps): main set 0.64 → 0.78, LIBERO-PLUS
+  0.75 → 0.95; against Flex-π alone (0.71 / 0.94) it wins only under LIBERO-PRO's position swaps (0.59 vs 0.07). The
+  training ran on a server with four bugs (garbled frames, dropped objects, render noise after evictions, the original
+  instruction on the paraphrase suite), all fixed; only the final evals are clean. **Flex-π as a world model: no-go so
+  far.** The released checkpoint ignores given actions; a LoRA fine-tune (two conditioning paths, ~11.7k samples incl.
+  counterfactual branches) still imagines nearly the same future for any chunk, so the one-step offline RL
+  (`env=libero_wam`, ready) was not run. One-move reward probe on real outcomes: similarity to the same demo's
+  reference state ranks 92% of move pairs right.
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
   stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
@@ -108,7 +112,7 @@ interface and fine-tunes on its replies before RL.
 | `vlmrl/envs/metaworld.py` | the Metaworld env (batched, controller, rendering, `train_seeds`), prompt styles (`compact_rel`, `compact_rel_reason`), `oracle_action` (the scripted expert as one of our actions) |
 | `vlmrl/rewards.py` | `pref_mw_obj`, `pref_mw` and the preference machinery; `action_align`, `pref_vlm_judge` (for imagined rollouts) |
 | `vlmrl/wam/`, `vlmrl/envs/metaworld_wam.py` | the Metaworld world-action model (data, training, adapter, evals) and the env that runs VLM-RL through it |
-| `vlmrl/flexpi/`, `vlmrl/envs/libero.py`, `vlmrl/envs/remote.py` | Flex-π (LIBERO): runtime, chunk steering, simulator moves, HTTP server; `env=libero`; generic remote `VecEnv` / WAM client |
+| `vlmrl/flexpi/`, `vlmrl/envs/libero.py`, `vlmrl/envs/libero_wam.py`, `vlmrl/envs/remote.py` | Flex-π (LIBERO): runtime, chunk steering, simulator moves, HTTP server, the one-step world-model server (`wam.py`); `env=libero`, `env=libero_wam`; generic remote `VecEnv` / WAM client |
 | `vlmrl/policy.py`, `vlmrl/vllm_client.py` | the HF trainer policy (LoRA / full) and the vLLM rollout client |
 | `configs/experiment/metaworld_ml{1,10,45}.yaml` | benchmark presets (eval sets and sizes) |
 | `configs/sweeps/metaworld_recipe.yaml` | **the recipe** (all current defaults, with the evidence for each in its header) |
