@@ -47,16 +47,34 @@ PEAR = {
              ("continued from step 100: adaptive task sampling", "metaworld-rlpear-adapt-low-ml45"),
              ("continued from step 100: medium reasoning effort", "metaworld-rlpear-medium-ml45")],
 }
-WAM = [("simulator: RL from the same clone (pref_mw_obj)", "metaworld-objgoalclone-q35-ml10"),
-       ("WAM, online: pref_wam_obj", "metaworld-wamrl-ml10"),
-       ("WAM, online: action_align", "metaworld-wamrl-live-action-align-ml10"),
-       ("WAM, online: pref_vlm_judge", "metaworld-wamrl-live-pref-vlm-judge-ml10"),
-       ("WAM, offline: pref_wam_obj", "metaworld-wamrl-offline-pref-wam-obj-ml10"),
-       ("WAM, offline: action_align", "metaworld-wamrl-offline-action-align-ml10"),
-       ("WAM, offline: pref_vlm_judge", "metaworld-wamrl-offline-pref-vlm-judge-ml10")]
-CODE = [("Qwen3.5-9B + skill library", "aspire-code-rl-q35-9b-lib"),
+WAM = {
+    "Up to 15 imagined moves per episode (ML10)": [
+        ("simulator: RL from the same clone (pref_mw_obj)", "metaworld-objgoalclone-q35-ml10"),
+        ("WAM, online: pref_wam_obj", "metaworld-wamrl-ml10"),
+        ("WAM, online: pref_wam_obj, WAM refreshed on real episodes", "metaworld-wamrl-live-pref-wam-obj-ml10-refresh"),
+        ("WAM, online: action_align", "metaworld-wamrl-live-action-align-ml10"),
+        ("WAM, online: pref_vlm_judge", "metaworld-wamrl-live-pref-vlm-judge-ml10"),
+        ("WAM, offline: pref_wam_obj", "metaworld-wamrl-offline-pref-wam-obj-ml10"),
+        ("WAM, offline: action_align", "metaworld-wamrl-offline-action-align-ml10"),
+        ("WAM, offline: pref_vlm_judge", "metaworld-wamrl-offline-pref-vlm-judge-ml10")],
+    "One imagined move per episode (ML10, offline starts)": [
+        ("one move: pref_wam_obj (collapses)", "metaworld-wamrl-offline-pref-wam-obj-ml10-1step"),
+        ("one move: action_align", "metaworld-wamrl-offline-action-align-ml10-1step"),
+        ("one move: pref_wam_value (10-task WAM with a value head)", "metaworld-wamrl-offline-pref-wam-value-ml10-1step-value")],
+    "The WAM trained on 45 classes (ML10)": [
+        ("10-task WAM, online: pref_wam_obj", "metaworld-wamrl-ml10"),
+        ("45-class WAM, online: pref_wam_obj", "metaworld-wamrl-live-pref-wam-obj-ml10-big"),
+        ("45-class WAM, one move: pref_wam_value", "metaworld-wamrl-offline-pref-wam-value-ml10-1step-value-big")],
+}
+WAM45 = [("simulator: RL from the same clone (pref_mw_obj)", "metaworld-objgoalclone-q35-ml45"),
+         ("45-task WAM, online: pref_wam_obj", "metaworld-wamrl-live-pref-wam-obj-ml45")]
+CODE = [("Qwen3.5-9B + skill library (lr 1e-5)", "aspire-code-rl-q35-9b-lib"),
+        ("Qwen3.5-9B + skill library, KL 0.05 to the base", "aspire-code-rl-q35-9b-lib-kl"),
+        ("Qwen3.5-9B + skill library, lr 2e-6", "aspire-code-rl-q35-9b-lib-lr2e-6"),
         ("Qwen3.5-9B, primitives only", "aspire-code-rl-q35-9b-none"),
         ("Qwen3.5-27B + skill library", "aspire-code-rl-q35-27b-lib")]
+XAP = [("X-as-Policies: Qwen3.5-9B", "xap-rl-q35-9b-ml10"),
+       ("X-as-Policies: Qwen3.5-27B", "xap-rl-q35-27b-ml10")]
 REASON = {
     "ML10": [("9B, short reasoning, object", "metaworld-rlobj-q35-9b-ml10"),
              ("9B, short reasoning, object + goal", "metaworld-rlobjgoal-q35-9b-ml10"),
@@ -195,13 +213,20 @@ def build(a) -> str:
                          "from step 100 of the low-effort run. Reasoning harder at test time (xhigh) adds 0.10–0.17 on "
                          "held-out tasks (see the summary)."),
         *per_bench(PEAR, extra=True),
-        wr.H1("RL through a learned world-action model (running)"),
+        wr.H1("RL through a learned world-action model"),
         wr.MarkdownBlock(note("wam")),
-        grid(MW, WAM, mw_panels("ML10", "Training rollouts (judged by the WAM; simulator for the first run)")
-             + [line("rollout/score", "Mean reward of training rollouts")]),
+        *[b for title, items in WAM.items() for b in
+          (wr.H3(title), grid(MW, items, mw_panels("ML10", "Training rollouts (judged by the WAM; simulator for the "
+                                                             "simulator run)")))],
+        wr.H3("ML45: a WAM trained on ML45's training tasks"),
+        grid(MW, WAM45, mw_panels("ML45", "Training rollouts (judged by the WAM; simulator for the simulator run)")),
+        wr.H1("World-action models on LIBERO"),
+        wr.MarkdownBlock(note("libero")),
         wr.H1("Code as policy: RL of the code writer"),
         wr.MarkdownBlock(note("code")),
         grid(MW, CODE, mw_panels("ML10", "Training episodes (sampled programs, T = 1)")),
+        wr.H3("X-as-Policies: the reply is a program class, no skill library"),
+        grid(MW, XAP, mw_panels("ML10", "Training episodes (sampled programs, T = 1)")),
         wr.H1("Reasoning without cloning: RL from the base Qwen3.5-9B"),
         wr.MarkdownBlock("A short reason before each move, camera axes, the scene's conventions, the text history and the "
                          "object's position; no cloning. The held-out gain on ML10 is mostly door-close. Native "

@@ -1,6 +1,6 @@
 # Handoff: VLM RL on Metaworld (ML10 / ML45)
 
-State as of 2026-12-12 (runs in progress: see "Running now"). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
+State as of 2026-12-15 (runs in progress: see "Running now"). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
 result with figures and the reasoning behind each decision. The [docs site](docs/index.md) (`mkdocs serve`) explains the
 code.
 
@@ -22,21 +22,34 @@ code.
 - **A world-action model (WAM) stands in for the simulator.** `vlmrl/wam` (`docs/wam.md`): a 40M-parameter latent
   diffusion WAM after Cosmo's small WAM, one move per call, trained on the scripted experts with noise. As a policy in
   the simulator: MT10 0.91 (expert 0.92), ML10 0.86 / 0.15, ML45 0.75 / **0.44** (training / held-out); as a world
-  model, frames 6 dB better than copying the last one. `env=metaworld_wam` runs VLM-RL through it (online from real
-  resets or offline from recorded episodes; rewards: its success head, `action_align`, `pref_vlm_judge`), evaluated in
-  the simulator: `configs/sweeps/metaworld_wam_rl.yaml`, `docs/training/wam_rl.md`. PDF section "A world-action model
-  for Metaworld".
+  model, frames 6 dB better than copying the last one. `env=metaworld_wam` runs VLM-RL through it, evaluated in the
+  simulator (`docs/training/wam_rl.md`). **Held-out tasks reach the simulator's level** with `pref_wam_obj` (the
+  ground-truth preference computed from the WAM's predicted state), online from real resets: ML10 0.33 → 0.40
+  (simulator 0.38), ML45 0.31 → 0.41 (simulator 0.41); training tasks do not improve. VLM judges cannot score imagined
+  frames (≤ 0.58 at any size or format). **One move per imagined episode** (`max_turns=1`) collapses `pref_wam_obj`
+  (0.89 → 0.24: grasps never move the object within one move); a value head (`model.value_head`, `pref_wam_value`)
+  avoids that but, learned from ten tasks, erodes held-out (0.15). **A WAM trained on as much as possible** (132M, 45
+  Metaworld classes without ML10's held-out five, half task-agnostic play): its value and geometry rank moves of unseen
+  tasks almost as well as training ones (one-move value 0.78 vs 0.59 for the 10-task WAM), and one-move
+  `pref_wam_value` through it keeps held-out (0.36), but no run raises held-out success (online `pref_wam_obj` 0.91 /
+  0.32). The policy still practises only the ten training tasks, and the simulator itself gets 0.38 from them: on
+  Metaworld the limit is training-task transfer, not the world model. PDF section "A world-action model for Metaworld".
 - **LIBERO through Flex-π (6B WAM; `docs/environments/libero.md`).** Its LIBERO checkpoint runs here as a policy and as
   a *steerable controller*: the VLM's turn-level hand moves (xyz cm + grip) are inpainted into its action chunks
   (`vlmrl/flexpi`), best with a 3 cm trust region (`trust`). **Online VLM-RL in the simulator** (`env=libero`,
   Qwen3.5-4B, object positions in the text, GRPO from a demo-waypoint clone, 90 steps): main set 0.64 → 0.78, LIBERO-PLUS
   0.75 → 0.95; against Flex-π alone (0.71 / 0.94) it wins only under LIBERO-PRO's position swaps (0.59 vs 0.07). The
   training ran on a server with four bugs (garbled frames, dropped objects, render noise after evictions, the original
-  instruction on the paraphrase suite), all fixed; only the final evals are clean. **Flex-π as a world model: no-go so
-  far.** The released checkpoint ignores given actions; a LoRA fine-tune (two conditioning paths, ~11.7k samples incl.
-  counterfactual branches) still imagines nearly the same future for any chunk, so the one-step offline RL
-  (`env=libero_wam`, ready) was not run. One-move reward probe on real outcomes: similarity to the same demo's
-  reference state ranks 92% of move pairs right.
+  instruction on the paraphrase suite), all fixed; only the final evals are clean. **Flex-π as a world model: no-go.**
+  The released checkpoint ignores given actions; a LoRA fine-tune (two conditioning paths, ~11.7k samples incl.
+  counterfactual branches) still imagines nearly the same future for any chunk.
+- **Our own WAM on LIBERO works as a world model** (`env=libero_wam`, `configs/experiment/libero_wam.yaml`, PDF section
+  "Our own WAM on LIBERO"). `vlmrl/wam` at 132M with a value head, trained on 31,000 simulator episodes over 124 tasks
+  (expert with noise, counterfactual moves, half play; held-out tasks, LIBERO-PRO and LIBERO-PLUS excluded), every move
+  executed by the straight-line controller (no Flex-π). It imagines the given move on training, held-out and LIBERO-PRO
+  states (predicted hand closer to its own move's real outcome 0.99, goal object 0.87–0.88), and its value-first reward
+  (`pref_wam_value_reach`) ranks moves 0.69–0.82, as well as imitating the true expert. Pixels are weak (level with
+  copying the frame). One-move offline VLM-RL through it is running (see "Running now").
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
   stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
@@ -88,7 +101,7 @@ code.
   (answer-only clones: 0.04). It did **not** hold: at step 40 door-close was back to 0.04 while the training tasks kept
   improving. The reasoning still read the instruction correctly, but the moves drifted toward the training tasks'.
   Making such transfer stick is open.
-- **Policy code (X-as-Policies) transfers too.** A code writer writes a `class Program` per task that drives the simulator through move / gripper primitives, reading the object's and goal's positions ([docs/harness/x_as_policies.md](docs/harness/x_as_policies.md), `env=xap_metaworld`). Zero-shot Qwen3.5-27B: ML10 0.52 / 0.50, ML45 0.41 / 0.46; one hand-written 10-line generic program (grab the object, carry it to the goal) 0.70 / 0.61. GRPO on the program writer (one program per rollout) takes Qwen3.5-9B from 0.12 / 0.19 to 0.62 / 0.62 by step 80 (runs continuing), by converging on that generic program.
+- **Policy code (X-as-Policies) transfers too.** A code writer writes a `class Program` per task that drives the simulator through move / gripper primitives, reading the object's and goal's positions ([docs/harness/x_as_policies.md](docs/harness/x_as_policies.md), `env=xap_metaworld`). Zero-shot Qwen3.5-27B: ML10 0.52 / 0.50, ML45 0.41 / 0.46; one hand-written 10-line generic program (grab the object, carry it to the goal) 0.70 / 0.61. GRPO on the program writer (one program per rollout): Qwen3.5-9B 0.12 / 0.19 → 0.67 / 0.57 (converged), Qwen3.5-27B 0.51 / 0.56 → 0.95 / 0.74 at step 240 (running), by converging on programs like that generic one. With ASPIRE's harness and a skill library (`env=metaworld_code`) RL takes a 9B writer to 0.97 / 0.79 once regularised (lr 2e-6 or KL 0.05; at lr 1e-5 held-out peaks at 0.82 and decays to 0.57). Code as policy is a baseline only, not the project's direction.
 - **Protocol: held-out tasks are zero-shot.** No adaptation phase on the held-out tasks (no RL or cloning on them),
   by the project owner's decision; every held-out number here and in the PDF is zero-shot.
 
@@ -262,18 +275,17 @@ and so are `secret_env` (e.g. `WANDB_API_KEY`), copied from your shell at submit
   `git pull --rebase` before pushing; never force-push. The repo is public: keep account IDs, bucket names and keys out of
   committed files (they belong in `configs/sagemaker/local*.yaml`).
 
-## Running now (2026-12-12)
+## Running now (2026-12-15)
 
 | Run | What it tests | Where it stood |
 |---|---|---|
-| `vlmrl-rlpear-low-ml10`, `-ml45` | RL from PEAR's 27B checkpoint, low reasoning effort | ML10 0.63 / 0.46 at step 160, still rising; ML45 plateaued at ~0.46 / 0.36–0.43 (kept running as a control) |
-| `vlmrl-rlpear-adapt-low-ml45`, `-medium-ml45` | the ML45 run continued from step 100 with adaptive task sampling / medium effort | 0.51 / 0.45 and 0.53 / 0.50 at step 20 |
-| `xap-rl-q35-9b-ml10`, `xap-rl-q35-27b-ml10` | RL on a code writer (X-as-Policies: the reply is a program, run as one episode; `env=xap_metaworld`, [docs](docs/harness/x_as_policies.md)) | 9B: 0.12 / 0.19 zero-shot -> 0.62 / 0.62 at step 80, 0.62 / 0.58 at step 90 (3-eval means 0.61 / 0.57); 27B: 0.51 / 0.56 -> 0.56 / 0.46 at step 50 (3-eval 0.60 / 0.52). Plateau rule from step 120 |
-| `metaworld-wamrl-*-ml10` (6 runs) | VLM-RL through the learned ML10 WAM from the object-and-goal clone: {online, offline} × {`pref_wam_obj`, `action_align`, `pref_vlm_judge`}; the simulator run from the same clone reached 0.99 / 0.38 | all at step 0–2 (0.89 / 0.33–0.38 at step 0); online `pref_wam_obj` runs on puget, the rest on AWS Batch |
-| `vlmrl-rlthink-q35-9b-ml10` | RL from Qwen3.5-9B with native thinking capped at 4096 tokens | 98% of replies unfinished at step 1 (0.0 / 0.0); stop it if that rate does not fall by step 10–20 |
+| `vlmrl-rlpear-low-ml45`, `-adapt-low-ml45`, `-medium-ml45` | RL from PEAR's 27B checkpoint on ML45 (uniform task sampling; adaptive sampling and medium effort continued from step 100) | 0.54 / 0.56 at step 220; 0.50 / 0.50 at 110; 0.49 / 0.48 at 100 (all flat and noisy). ML10 low converged at 0.60 / 0.38 |
+| `xap-rl-q35-27b-ml10` | RL on a 27B code writer (X-as-Policies) | 0.51 / 0.56 → 0.95 / 0.74 at step 240, held-out still rising |
+| `vlmrl-rlthink-q35-9b-ml10` | RL from Qwen3.5-9B with native thinking capped at 4096 tokens | unfinished replies 0.98 → 0.08; 0.34 / 0.27 at step 100, slowly rising |
+| `lwam_value_reach`, `lwam_obj_reach` (puget) | one-move offline VLM-RL through our LIBERO WAM, rewards `pref_wam_value_reach` / `pref_wam_obj_reach`, evaluated in the simulator with the straight-line controller | step 0 (the clone): main set 0.63 / 0.68; at step 10 `obj_reach` 0.61 (training 0.82), with fewer grip changes in rollouts (0.31 → 0.25): watch for grasp-skipping |
 
-The PEAR runs and the five Batch WAM runs are checked against the plateau rule (training and held-out 3-eval means no
-higher than 60 steps earlier + 0.02, after step 120).
+All are checked against the plateau rule (training and held-out 3-eval means no higher than 60 steps earlier + 0.02,
+after step 120) and stopped when it holds.
 
 ## State at handoff (2026-11-24)
 

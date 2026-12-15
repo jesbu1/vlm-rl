@@ -170,5 +170,341 @@
     "window-open-v3": 0.95
    }
   }
+ },
+ "heldout_ml10_state_rules": {
+  "note": "ML10 held-out (unseen) episodes, imagined from the first frame; one-move = expert vs random move from the same state; 400 pairs per kind",
+  "wams": {
+   "ml10_v2 (10-task, no value head)": {
+    "onestep/wam/pref_wam_obj": {
+     "accuracy": 0.552,
+     "ties": 0.54
+    },
+    "onestep/wam/pref_wam_value": {
+     "accuracy": 0.545,
+     "ties": 0.56
+    },
+    "onestep/wam/value_margin_0": {
+     "accuracy": 0.5,
+     "ties": 0.99
+    },
+    "onestep/wam/value_margin_0.02": {
+     "accuracy": 0.5,
+     "ties": 0.99
+    },
+    "onestep/wam/success_head": {
+     "accuracy": 0.5,
+     "ties": 0.99
+    },
+    "onestep/wam/object_to_goal": {
+     "accuracy": 0.546,
+     "ties": 0.56
+    },
+    "success/real/object_to_goal": {
+     "accuracy": 0.994,
+     "ties": 0.01
+    },
+    "success/wam/pref_wam_obj": {
+     "accuracy": 0.527,
+     "ties": 0.06
+    },
+    "success/wam/pref_wam_value": {
+     "accuracy": 0.53,
+     "ties": 0.07
+    },
+    "success/wam/value_margin_0": {
+     "accuracy": 0.497,
+     "ties": 0.88
+    },
+    "success/wam/value_margin_0.02": {
+     "accuracy": 0.497,
+     "ties": 0.88
+    },
+    "success/wam/success_head": {
+     "accuracy": 0.497,
+     "ties": 0.88
+    },
+    "success/wam/object_to_goal": {
+     "accuracy": 0.565,
+     "ties": 0.08
+    },
+    "progress/real/object_to_goal": {
+     "accuracy": 1.0,
+     "ties": 0.0
+    },
+    "progress/wam/pref_wam_obj": {
+     "accuracy": 0.471,
+     "ties": 0.02
+    },
+    "progress/wam/pref_wam_value": {
+     "accuracy": 0.48,
+     "ties": 0.04
+    },
+    "progress/wam/value_margin_0": {
+     "accuracy": 0.47,
+     "ties": 0.86
+    },
+    "progress/wam/value_margin_0.02": {
+     "accuracy": 0.47,
+     "ties": 0.86
+    },
+    "progress/wam/success_head": {
+     "accuracy": 0.47,
+     "ties": 0.86
+    },
+    "progress/wam/object_to_goal": {
+     "accuracy": 0.531,
+     "ties": 0.05
+    }
+   },
+   "ml10_value (10-task, value head)": {
+    "onestep/wam/pref_wam_obj": {
+     "accuracy": 0.6,
+     "ties": 0.5
+    },
+    "onestep/wam/pref_wam_value": {
+     "accuracy": 0.618,
+     "ties": 0.33
+    },
+    "onestep/wam/value_margin_0": {
+     "accuracy": 0.59,
+     "ties": 0.01
+    },
+    "onestep/wam/value_margin_0.02": {
+     "accuracy": 0.541,
+     "ties": 0.74
+    },
+    "onestep/wam/success_head": {
+     "accuracy": 0.5,
+     "ties": 1.0
+    },
+    "onestep/wam/object_to_goal": {
+     "accuracy": 0.598,
+     "ties": 0.51
+    },
+    "success/real/object_to_goal": {
+     "accuracy": 0.994,
+     "ties": 0.01
+    },
+    "success/wam/pref_wam_obj": {
+     "accuracy": 0.667,
+     "ties": 0.1
+    },
+    "success/wam/pref_wam_value": {
+     "accuracy": 0.667,
+     "ties": 0.1
+    },
+    "success/wam/value_margin_0": {
+     "accuracy": 0.497,
+     "ties": 0.96
+    },
+    "success/wam/value_margin_0.02": {
+     "accuracy": 0.497,
+     "ties": 0.96
+    },
+    "success/wam/success_head": {
+     "accuracy": 0.497,
+     "ties": 0.96
+    },
+    "success/wam/object_to_goal": {
+     "accuracy": 0.685,
+     "ties": 0.1
+    },
+    "progress/real/object_to_goal": {
+     "accuracy": 1.0,
+     "ties": 0.0
+    },
+    "progress/wam/pref_wam_obj": {
+     "accuracy": 0.584,
+     "ties": 0.05
+    },
+    "progress/wam/pref_wam_value": {
+     "accuracy": 0.584,
+     "ties": 0.06
+    },
+    "progress/wam/value_margin_0": {
+     "accuracy": 0.477,
+     "ties": 0.95
+    },
+    "progress/wam/value_margin_0.02": {
+     "accuracy": 0.477,
+     "ties": 0.95
+    },
+    "progress/wam/success_head": {
+     "accuracy": 0.477,
+     "ties": 0.95
+    },
+    "progress/wam/object_to_goal": {
+     "accuracy": 0.599,
+     "ties": 0.06
+    }
+   },
+   "big45 (45-class, 132M, value head)": {
+    "onestep/wam/pref_wam_obj": {
+     "accuracy": 0.596,
+     "ties": 0.56
+    },
+    "onestep/wam/pref_wam_value": {
+     "accuracy": 0.72,
+     "ties": 0.26
+    },
+    "onestep/wam/value_margin_0": {
+     "accuracy": 0.777,
+     "ties": 0.01
+    },
+    "onestep/wam/value_margin_0.02": {
+     "accuracy": 0.626,
+     "ties": 0.64
+    },
+    "onestep/wam/success_head": {
+     "accuracy": 0.499,
+     "ties": 1.0
+    },
+    "onestep/wam/object_to_goal": {
+     "accuracy": 0.593,
+     "ties": 0.57
+    },
+    "success/real/object_to_goal": {
+     "accuracy": 0.994,
+     "ties": 0.01
+    },
+    "success/wam/pref_wam_obj": {
+     "accuracy": 0.812,
+     "ties": 0.06
+    },
+    "success/wam/pref_wam_value": {
+     "accuracy": 0.812,
+     "ties": 0.06
+    },
+    "success/wam/value_margin_0": {
+     "accuracy": 0.482,
+     "ties": 0.96
+    },
+    "success/wam/value_margin_0.02": {
+     "accuracy": 0.482,
+     "ties": 0.96
+    },
+    "success/wam/success_head": {
+     "accuracy": 0.482,
+     "ties": 0.96
+    },
+    "success/wam/object_to_goal": {
+     "accuracy": 0.85,
+     "ties": 0.06
+    },
+    "progress/real/object_to_goal": {
+     "accuracy": 1.0,
+     "ties": 0.0
+    },
+    "progress/wam/pref_wam_obj": {
+     "accuracy": 0.677,
+     "ties": 0.04
+    },
+    "progress/wam/pref_wam_value": {
+     "accuracy": 0.679,
+     "ties": 0.05
+    },
+    "progress/wam/value_margin_0": {
+     "accuracy": 0.48,
+     "ties": 0.91
+    },
+    "progress/wam/value_margin_0.02": {
+     "accuracy": 0.48,
+     "ties": 0.91
+    },
+    "progress/wam/success_head": {
+     "accuracy": 0.48,
+     "ties": 0.91
+    },
+    "progress/wam/object_to_goal": {
+     "accuracy": 0.699,
+     "ties": 0.06
+    }
+   }
+  }
+ },
+ "train_ml10_state_rules_big45": {
+  "note": "ML10 training-task episodes, the 45-class WAM",
+  "results": {
+   "onestep/wam/pref_wam_obj": {
+    "accuracy": 0.575,
+    "ties": 0.5
+   },
+   "onestep/wam/pref_wam_value": {
+    "accuracy": 0.748,
+    "ties": 0.17
+   },
+   "onestep/wam/value_margin_0": {
+    "accuracy": 0.81,
+    "ties": 0.01
+   },
+   "onestep/wam/value_margin_0.02": {
+    "accuracy": 0.682,
+    "ties": 0.57
+   },
+   "onestep/wam/success_head": {
+    "accuracy": 0.504,
+    "ties": 0.99
+   },
+   "onestep/wam/object_to_goal": {
+    "accuracy": 0.573,
+    "ties": 0.51
+   },
+   "success/real/object_to_goal": {
+    "accuracy": 0.974,
+    "ties": 0.01
+   },
+   "success/wam/pref_wam_obj": {
+    "accuracy": 0.927,
+    "ties": 0.01
+   },
+   "success/wam/pref_wam_value": {
+    "accuracy": 0.925,
+    "ties": 0.01
+   },
+   "success/wam/value_margin_0": {
+    "accuracy": 0.794,
+    "ties": 0.41
+   },
+   "success/wam/value_margin_0.02": {
+    "accuracy": 0.794,
+    "ties": 0.41
+   },
+   "success/wam/success_head": {
+    "accuracy": 0.794,
+    "ties": 0.41
+   },
+   "success/wam/object_to_goal": {
+    "accuracy": 0.896,
+    "ties": 0.02
+   },
+   "progress/real/object_to_goal": {
+    "accuracy": 1.0,
+    "ties": 0.0
+   },
+   "progress/wam/pref_wam_obj": {
+    "accuracy": 0.792,
+    "ties": 0.06
+   },
+   "progress/wam/pref_wam_value": {
+    "accuracy": 0.792,
+    "ties": 0.06
+   },
+   "progress/wam/value_margin_0": {
+    "accuracy": 0.5,
+    "ties": 0.99
+   },
+   "progress/wam/value_margin_0.02": {
+    "accuracy": 0.5,
+    "ties": 0.99
+   },
+   "progress/wam/success_head": {
+    "accuracy": 0.5,
+    "ties": 0.99
+   },
+   "progress/wam/object_to_goal": {
+    "accuracy": 0.795,
+    "ties": 0.06
+   }
+  }
  }
 }

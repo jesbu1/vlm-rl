@@ -95,6 +95,8 @@ reconstruction of the true frame, the ceiling.
 | ML10 training tasks, new variations | 26.5 / 24.8 / 23.8 | 20.1 / 18.7 / 18.2 | 32.6 | 1.0 / 1.9 / 2.7 | 1.5 / 3.5 / 5.7 |
 | ML10 held-out tasks | 22.3 / 20.8 / 20.0 | 19.7 / 18.2 / 17.8 | 28.6 | 2.2 / 4.0 / 5.3 | 4.0 / 8.0 / 10.9 |
 | ML45 held-out tasks | 22.9 / 21.5 / 20.5 | 19.8 / 18.9 / 18.6 | 28.1 | 1.4 / 2.6 / 3.6 | 2.2 / 4.3 / 6.0 |
+| ML10 training tasks, 45-class WAM (below) | 25.2 / 23.7 / 22.9 | 20.3 / 19.0 / 18.4 | 31.8 | 1.3 / 2.4 / 3.2 | 1.7 / 3.8 / 6.1 |
+| ML10 held-out tasks, 45-class WAM | 22.8 / 21.2 / 20.5 | 19.9 / 18.4 / 18.0 | 30.3 | 2.0 / 3.9 / 5.2 | 3.5 / 6.8 / 8.9 |
 
 MSE at h = 1 / 3 / 5: 0.0029 / 0.0041 / 0.0052 (MT10), 0.0026 / 0.0039 / 0.0050 (ML10 training tasks), 0.0066 /
 0.0093 / 0.0108 (ML10 held-out), 0.0063 / 0.0085 / 0.0105 (ML45 held-out). With 5 DDIM steps instead of 20 the MT10
@@ -279,3 +281,26 @@ with 5; `predict_action` about the same.
   tasks (recall ≈ 0.2): what counts as done is task-specific.
 * **Not modeled:** Metaworld's 500-simulator-step truncation (the WAM does not count simulator steps), objects other
   than the task's first one in the state, and the VLM's own unusual moves beyond the random moves in the data.
+
+## A WAM trained on as much of Metaworld as possible
+
+Trained on 45 of Metaworld's 50 classes (ML45's training and test tasks without ML10's five held-out ones), 1000
+episodes each, half of them task-agnostic play (`--play 0.5`: `PlayPolicy` carries, pushes or pokes the task's object
+whatever the task asks), 529k transitions; `model.d_model=768 model.depth=12 model.heads=12 model.value_head=true`
+(132M parameters), 100k steps (6.2 h on one GPU):
+
+```bash
+python scripts/wam_collect.py train --out data/wam/big --tasks "<ML45 + ML45-test minus ML10-test>" --episodes 1000 --play 0.5
+python scripts/wam_train.py vae data="data/wam/big/*.npz" tasks="<same>" out=runs/wam/big_vae.pt
+python scripts/wam_train.py wam data="data/wam/big/*.npz" vae=runs/wam/big_vae.pt tasks="<same>" out=runs/wam/big \
+    steps=100000 model.d_model=768 model.depth=12 model.heads=12 model.value_head=true
+```
+
+Against the 10-task WAM it is about 0.5 dB better on ML10's held-out tasks (12–18% less object error; rows above)
+and about 1 dB worse on the training tasks; held-out tasks stay about 2.5 dB below training tasks. As a policy it
+scores 0.82 / 0.10 (10-task WAM 0.86 / 0.15), and its success head finds 4% of held-out successes (83% on training
+tasks). Its **rewards transfer**: on episodes of the ML10 held-out tasks, imagined (`scripts/probe_judge.py --tasks
+ML10-test`), the value head ranks the expert's move above a random one 0.78 of the time (10-task WAM with a value
+head 0.59) and the predicted object-to-goal distance ranks successful above failed episodes 0.85 (0.57–0.69). VLM-RL
+through it: `docs/training/wam_rl.md`.
+

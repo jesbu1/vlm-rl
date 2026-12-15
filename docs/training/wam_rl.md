@@ -61,6 +61,29 @@ what moves) and door-open (the door's motion is poorly imagined).
   This targets the WAM's optimism where the policy goes: through an unrefreshed ML10 WAM, rollouts were imagined as
   successes 94–99% of the time while the simulator measured about 89%.
 
+## Results (ML10 unless noted)
+
+From the object-and-goal clone (0.89 / 0.33–0.39 training / held-out), mean of the last three evals in the simulator,
+converged by the plateau rule (PDF section "A world-action model for Metaworld"):
+
+| Run | Last |
+|---|---|
+| simulator, `pref_mw_obj` (reference) | 0.99 / 0.38 |
+| online, `pref_wam_obj` | 0.91 / **0.40** |
+| online, `pref_wam_obj`, `wam_refresh_sets=[train_tasks]` | 0.90 / 0.35 |
+| online / offline, `action_align` | 0.87 / 0.32, 0.87 / 0.29 |
+| offline, `pref_wam_obj` | 0.86 / 0.37 |
+| one move (`max_turns=1`), `pref_wam_obj` | 0.24 / 0.23 (collapsed: skips grasps) |
+| one move, `action_align` | 0.87 / 0.33 |
+| one move, `pref_wam_value` (10-task WAM with a value head) | 0.85 / 0.15 |
+| ML45, online, `pref_wam_obj` (simulator 0.86 / 0.41) | 0.82 / **0.41** (from 0.78 / 0.31) |
+| 45-class WAM ([docs/wam.md](../wam.md)), online, `pref_wam_obj` | 0.91 / 0.32 |
+| 45-class WAM, one move, `pref_wam_value` | 0.87 / 0.36 |
+
+Held-out tasks reach the simulator's level through the WAM, not beyond it. One-move episodes need a long-horizon
+score (the value head); a value learned from ten tasks pulls held-out tasks down, one learned from 45 classes does not,
+but more WAM data raises no run's held-out success, since the policy still trains only on the ten training tasks.
+
 ## Evaluation
 
 Keep evaluation in the real simulator: give the eval sets `role: eval`, which makes `metaworld_wam` return the plain
