@@ -27,7 +27,7 @@ import torch.nn.functional as F
 
 from vlmrl.wam.data import EpisodeData, clip_move, latent_path
 from vlmrl.wam.model import VAE, VAEConfig, WAMConfig, WAMDiT, add_noise, alpha_bars, sample
-from vlmrl.wam.text import DEFAULT_TEXT_MODEL, instruction_table
+from vlmrl.wam.text import DEFAULT_TEXT_MODEL, embed_texts, instruction_table
 
 PAD_ACTION = np.array([0.0, 0.0, 0.0, 1.0], np.float32)   # before the first move: no move, gripper commanded open
 
@@ -219,9 +219,8 @@ class Transitions:
             label_ok &= data.eps["random_p"][ep[self.rows]] == 0
         label = clip_move(np.nan_to_num(label), cfg.max_delta)
         st = state_vector(s["state"], s["object_offset"], s["goal_offset"], cfg.goal)
-        names = data.eps["env_name"][ep[self.rows]]
-        from vlmrl.envs.metaworld import task_text
-        text = np.stack([text_table[task_text(n)] for n in names])
+        instr = [data.instruction(e) for e in range(data.n_episodes)]
+        text = np.stack([text_table[instr[e]] for e in ep[self.rows]])
         T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x), dtype=dt, device=device)
         lm, ls = stats["latent_mean"], stats["latent_std"]
         self.z = torch.empty(s["latent"].shape, dtype=torch.float16, device=device)  # [N, C, H, W], all rows
@@ -414,7 +413,10 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     if init:
         cfg = dataclasses.replace(cfg, goal=init["train_cfg"].get("goal", False))
     stats = _to_np(init["stats"]) if init else compute_stats(data, cfg)
-    text_table = init["text_table"] if init else instruction_table(cfg.text_model, "cpu")
+    text_table = dict(init["text_table"]) if init else instruction_table(cfg.text_model, "cpu")
+    new = sorted({data.instruction(e) for e in range(data.n_episodes)} - set(text_table))
+    if new:                                  # instructions beyond Metaworld's (e.g. LIBERO's)
+        text_table.update(zip(new, embed_texts(new, init["train_cfg"]["text_model"] if init else cfg.text_model)))
     mcfg = dataclasses.replace(mcfg, text_dim=len(next(iter(text_table.values()))))
     val_ep = _split_episodes(data, cfg.val_frac, cfg.seed)
     tr = Transitions(data, mcfg, cfg, stats, text_table, dev)

@@ -133,7 +133,8 @@ ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld":
                 "metaworld_code": "vlmrl.envs.metaworld_code:make_metaworld_code",
                 # Metaworld policy code (X-as-Policies): one turn, the reply is a program run in closed loop
                 "xap_metaworld": "vlmrl.envs.xap:make_xap_metaworld",
-                "libero_wam": "vlmrl.envs.libero_wam:make_libero_wam"}
+                "libero_wam": "vlmrl.envs.libero_wam:make_libero_wam",
+                "libero_flexpi_wam": "vlmrl.envs.libero_wam:make_libero_flexpi_wam"}
 
 
 def make_env_bundle(name: str, kwargs: dict) -> EnvBundle:

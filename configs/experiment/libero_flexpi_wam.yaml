@@ -6,7 +6,7 @@
 # turn by turn, in the real simulator (vlmrl.flexpi.server), as libero_flexpi. Start from libero_flexpi's clone.
 defaults:
   - libero_flexpi
-env: libero_wam
+env: libero_flexpi_wam
 env_kwargs:
   wam_url: http://localhost:8780
   starts_dir: ???

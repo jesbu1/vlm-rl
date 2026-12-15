@@ -20,7 +20,8 @@ success            (N,) bool              this observation is a success (Metawor
 path               (N,) i16               simulator steps so far (Metaworld truncates at 500)
 progress           (N,) f32               Metaworld's dense reward at this observation (``mw_progress``)
 episode, t         (N,) i32, (N,) i16     episode index (within the shard), turn index
-ep_env_name        (E,) str               task class, e.g. ``push-v3``
+ep_env_name        (E,) str               task class, e.g. ``push-v3`` (LIBERO: ``suite:task_id``)
+ep_instruction     (E,) str               the instruction (empty: Metaworld's ``task_text(env_name)``)
 ep_benchmark ...   (E,) str / int         ``ep_benchmark``, ``ep_split``, ``ep_bench_seed``, ``ep_task``, ``ep_seed``:
                                           the env start state, so an episode can be reset in the simulator
 ep_noise           (E,) f32               std (cm) of the Gaussian noise added to the expert's moves (DART)
@@ -48,7 +49,7 @@ import numpy as np
 STEP = {"image": np.uint8, "state": np.float32, "object_offset": np.float32, "goal_offset": np.float32,
         "moved": np.float32, "action": np.float32, "expert_action": np.float32, "random": bool, "success": bool,
         "path": np.int16, "progress": np.float32}
-EP_STR = ("env_name", "benchmark", "split", "end")
+EP_STR = ("env_name", "benchmark", "split", "end", "instruction")
 EP_NUM = {"bench_seed": np.int64, "task": np.int64, "seed": np.int64, "noise": np.float32, "random_p": np.float32}
 RAND_VEC = 9
 
@@ -147,6 +148,9 @@ class EpisodeData:
                         eps.setdefault(k[3:], []).append(v)
                     else:
                         steps.setdefault(k, []).append(v + offset if k == "episode" else v)
+                for k in EP_STR:                           # fields older shards lack
+                    if f"ep_{k}" not in d.files:
+                        eps.setdefault(k, []).append(np.full(n_ep, ""))
             if latents:
                 steps.setdefault("latent", []).append(np.load(latent_path(p, latents)))
             offset += n_ep
@@ -167,11 +171,19 @@ class EpisodeData:
     def row_env(self) -> np.ndarray:
         return self.eps["env_name"][self.steps["episode"]]
 
+    def instruction(self, e: int) -> str:
+        """Episode ``e``'s instruction: the recorded one, else Metaworld's text for its task."""
+        t = str(self.eps["instruction"][e]) if "instruction" in self.eps else ""
+        if t:
+            return t
+        from vlmrl.envs.metaworld import task_text
+        return task_text(str(self.eps["env_name"][e]))
+
     def select(self, tasks: Sequence[str] | None) -> "EpisodeData":
-        """Only the episodes of these task classes (with or without ``-v3``)."""
+        """Only the episodes of these task classes (Metaworld names with or without ``-v3``; ``suite:id`` as is)."""
         if not tasks:
             return self
-        want = {t if t.endswith("-v3") else f"{t}-v3" for t in tasks}
+        want = {t if t.endswith("-v3") or ":" in t else f"{t}-v3" for t in tasks}
         keep_ep = np.isin(self.eps["env_name"], sorted(want))
         keep = keep_ep[self.steps["episode"]]
         new_id = np.cumsum(keep_ep) - 1
@@ -183,14 +195,13 @@ class EpisodeData:
         """Rows (default: every episode's first observation) as start states for ``MetaWorldWAM.init``: the recorded
         frame, state, offsets and the expert's move (the reference action), plus the env start state (``benchmark``,
         ``split``, ``env_name``, ``task``, ``bench_seed``, ``seed``) of the episode they come from."""
-        from vlmrl.envs.metaworld import task_text
         rows = self.ep_first if rows is None else np.asarray(rows)
         out = []
         for i in rows:
             e = int(self.steps["episode"][i])
             name = str(self.eps["env_name"][e])
             g = self.steps["goal_offset"][i]
-            st = {"env_name": name, "instruction": task_text(name), "state": self.steps["state"][i].copy(),
+            st = {"env_name": name, "instruction": self.instruction(e), "state": self.steps["state"][i].copy(),
                   "object_offset": self.steps["object_offset"][i].copy(),
                   "goal_offset": g.copy() if np.isfinite(g).all() else None,
                   "expert_action": self.steps["expert_action"][i].copy(),
@@ -226,7 +237,8 @@ def offline_records(paths: str | Sequence[str], tasks: str | Sequence[str] | Non
     if isinstance(paths, str):
         from vlmrl.remote import local_copy
         paths = [p for g in paths.split(",") for p in sorted(_glob.glob(local_copy(g.strip())))]
-    data = EpisodeData.load(list(paths))
+    paths = list(paths)
+    data = EpisodeData.load(paths, images=not max_records)        # max_records: frames of the chosen rows only
     if tasks:
         data = data.select(resolve_tasks(tasks) if isinstance(tasks, str) else list(tasks))
     if rows == "first":
@@ -237,6 +249,8 @@ def offline_records(paths: str | Sequence[str], tasks: str | Sequence[str] | Non
         idx = np.nonzero(np.r_[ep[1:] == ep[:-1], False])[0]
     if max_records and len(idx) > max_records:
         idx = np.sort(np.random.default_rng(seed).choice(idx, max_records, replace=False))
+    if max_records:
+        data.steps["image"] = _rows_images(data, paths, idx)
     out = []
     for r in data.start_states(idx):
         if split is not None or r["benchmark"].startswith("ML1:"):
@@ -245,6 +259,33 @@ def offline_records(paths: str | Sequence[str], tasks: str | Sequence[str] | Non
             r["split"] = split or "train"
         out.append(r)
     return out
+
+
+def _rows_images(data: EpisodeData, paths: Sequence[str], idx: np.ndarray) -> dict:
+    """The frames of rows ``idx`` of ``data`` (loaded with ``images=False``), read shard by shard: {row: frame}, which
+    ``start_states`` indexes like the full image array."""
+    sizes, want = [], {}
+    for p in paths:
+        with np.load(p, allow_pickle=False) as d:
+            sizes.append((p, len(d["episode"]), d["ep_env_name"]))
+    names = set(map(str, data.eps["env_name"]))
+    # rows of ``data`` follow the shards in order, minus the episodes ``select`` dropped: map back by (shard, row)
+    keep, base = [], 0
+    for p, n, env_names in sizes:
+        with np.load(p, allow_pickle=False) as d:
+            ep = d["episode"]
+            ok = np.isin(np.asarray(env_names)[ep], sorted(names))
+        keep.append((p, base, np.nonzero(ok)[0]))
+        base += int(ok.sum())
+    chosen = set(int(i) for i in idx)
+    for p, start, local in keep:
+        rows = [j for j in range(len(local)) if start + j in chosen]
+        if rows:
+            with np.load(p, allow_pickle=False) as d:
+                img = d["image"]
+                for j in rows:
+                    want[start + j] = img[local[j]]
+    return want
 
 
 def latent_path(shard: str, tag: str) -> str:
@@ -275,13 +316,18 @@ def episode_from_trajectory(tr, expert_actions: Sequence | None = None) -> Episo
 # ----------------------------------------------------------------------------- collection (needs metaworld)
 
 def resolve_tasks(spec: str) -> list[str]:
-    """``MT10``, ``ML10`` (its training tasks), ``ML10-test``, ``ML45``, ``ML45-test`` or task names, comma-separated."""
-    from vlmrl.envs.metaworld import benchmark, split_tasks
+    """``MT10``, ``ML10`` (its training tasks), ``ML10-test``, ``ML45``, ``ML45-test`` or task names, comma-separated;
+    LIBERO tasks as ``suite:id`` or ``suite:a-b``."""
     out = []
     for part in str(spec).split(","):
         part = part.strip()
         b, _, split = part.partition("-")
-        if b in ("MT10", "ML10", "ML45") and split in ("", "train", "test"):
+        if ":" in part:
+            suite, _, ids = part.partition(":")
+            lo, _, hi = ids.partition("-")
+            out += [f"{suite}:{i}" for i in range(int(lo), int(hi or lo) + 1)]
+        elif b in ("MT10", "ML10", "ML45") and split in ("", "train", "test"):
+            from vlmrl.envs.metaworld import benchmark, split_tasks
             out += sorted(split_tasks(benchmark(b), split or "train"))
         elif part:
             out.append(part if part.endswith("-v3") else f"{part}-v3")

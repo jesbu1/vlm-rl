@@ -403,3 +403,39 @@ def test_play_policy_plans_make_valid_moves_toward_the_object():
             assert -1.0 in grips                                               # it closes on the object
     assert seen == {"carry", "push", "poke"}
     assert D.NoiseMix().p_play == 0.0
+
+
+def test_libero_style_episodes_train_and_run_in_the_libero_wam_env(tmp_path, rng):
+    """LIBERO-style shards (``suite:id`` tasks, recorded instructions): the instruction table, task selection, offline
+    records with lazily read frames, and ``env=libero_wam`` (one imagined move) with the LIBERO text interface."""
+    import json
+
+    from vlmrl.envs.libero_wam import make_libero_wam
+    eps = _episodes(6, names=("libero_spatial:0", "libero_object:3"), seed=2)
+    for i, e in enumerate(eps):
+        e.meta["instruction"] = f"put object {i % 2} somewhere"
+    p = D.save_episodes(str(tmp_path / "l.npz"), eps, np.eye(3))
+    data = D.load_episodes([p])
+    assert data.instruction(0) == "put object 0 somewhere" and data.select(["libero_object:3"]).n_episodes == 3
+    assert D.resolve_tasks("libero_spatial:0-2,libero_object:3") == ["libero_spatial:0", "libero_spatial:1",
+                                                                     "libero_spatial:2", "libero_object:3"]
+    recs = D.offline_records([p], tasks="libero_object:3", max_records=5, seed=0)
+    full = D.offline_records([p], tasks="libero_object:3")
+    assert len(recs) == 5 and all(any(np.array_equal(r["image"], f["image"]) and r["t"] == f["t"] and
+                                      r["episode"] == f["episode"] for f in full) for r in recs)
+    vae = train_vae(VAETrainConfig(data=[p], out=str(tmp_path / "vae.pt"), vae=TINY_VAE, steps=2, batch=4,
+                                   max_frames=20, val_frames=4, log_every=1, device="cpu"))
+    ck = train_wam(WAMTrainConfig(data=[p], vae=vae, out=str(tmp_path / "wam"), model=TINY_WAM, steps=2, batch=8,
+                                  eval_every=2, sample_steps=2, text_model=None, val_frac=0.2, device="cpu"))
+    meta = tmp_path / "tasks.json"
+    meta.write_text(json.dumps({"libero_object:3": {"instruction": "x", "object": "bowl", "target": "plate"}}))
+    b = make_libero_wam(wam_kwargs={"checkpoint": ck, "device": "cpu", "sample_steps": 2},
+                        dataset_kwargs={"paths": [p], "tasks": "libero_object:3"}, task_meta=str(meta),
+                        train_tasks=["libero_object:3"], object_text=True)
+    env, starts = b.make_vec_env(), b.train_sampler.sample(3, rng)
+    obs = env.reset(starts)
+    msg = b.interface.observation_message(obs[0], 0, None, False)[1]["text"]
+    assert "Bowl: dx=" in msg and "Plate: dx=" in msg and b.max_turns == 1
+    res = env.step([0, 1, 2], [np.array([3.0, 0.0, -2.0, -1.0])] * 3)
+    assert all(r.obs.image.shape == (IMG, IMG, 3) and "success_prob" in r.info for r in res)
+    assert all({"Bowl", "Plate"} <= {o["name"].capitalize() for o in r.obs.extras["objects"]} for r in res)
