@@ -290,8 +290,9 @@ def main():
     gpus = [int(g) for g in a.gpus.split(",")]
     modes = [float(x) for x in a.modes.split(",")]
     jobs = []
-    for j, (suite, tid) in enumerate(parse_tasks(a.tasks)):
-        for s in range(-(-a.episodes // a.per_shard)):
+    tasks = parse_tasks(a.tasks)
+    for s in range(-(-a.episodes // a.per_shard)):           # shard 0 of every task first: early data covers all tasks
+        for j, (suite, tid) in enumerate(tasks):
             jobs.append({"suite": suite, "task_id": tid, "episodes": min(a.per_shard, a.episodes - s * a.per_shard),
                          "path": os.path.join(a.out, f"{suite}_{tid}_s{s}.npz"), "seed": a.seed * 100003 + j * 101 + s,
                          "gpu": gpus[len(jobs) % len(gpus)], "repo": a.repo, "libero_root": a.libero_root,

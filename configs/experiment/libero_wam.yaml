@@ -1,0 +1,21 @@
+# @package _global_
+# VLM-RL on LIBERO through our world-action model (vlmrl/wam, trained on LIBERO episodes collected with the
+# straight-line controller: scripts/libero_wam_collect.py; docs/environments/libero.md). A training episode is one
+# imagined move (wam_max_turns) from a recorded observation of a training task; pref_wam_obj ranks the moves of each
+# group by the WAM's success head, then its predicted goal-object distance to the target. Evaluation: full episodes in
+# the real simulator, the straight-line controller executing the moves (vlmrl.flexpi.server --method straight).
+defaults:
+  - libero_flexpi
+env: libero_wam
+env_kwargs:
+  wam_kwargs: {checkpoint: ???, sample_steps: 20}
+  dataset_kwargs: {paths: ???, tasks: "libero_spatial:0-6,libero_object:0-6", max_records: 20000}
+  task_meta: ???
+  wam_max_turns: 1
+eval_sets:
+  all: {role: eval}
+reward: pref_wam_obj
+groups_per_step: 48
+group_size: 8
+bc_steps: 0
+out_dir: runs/libero_wam
