@@ -12,6 +12,12 @@ exploratory):
 
 Start states are the training tasks' demonstrations' initial scenes. One ``.npz`` per episode in ``--out``.
 
+``--branch K``: counterfactual branches instead. From a recorded demonstration state (``"t"``: a random step), K copies
+each make different moves (the expert's from there, then random, turned and wrong-grip ones; two moves, executed by
+``--branch-controller``, the straight-line controller by default: no Flex-π calls). The same observation followed by
+different futures is what forces a world model to read its actions: from single trajectories, the future is
+predictable from the observation alone.
+
     python scripts/flexpi_collect.py --url http://localhost:8765 --tasks libero_spatial:0-6 libero_object:0-6 \\
         --episodes 600 --out <dir>
 """
@@ -56,6 +62,8 @@ def main():
     p.add_argument("--noise", type=float, default=3.0, help="DART noise (cm)")
     p.add_argument("--demos", type=int, default=50, help="demonstrations per task to start from")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--branch", type=int, default=0, help="counterfactual branches per start state (0: episodes)")
+    p.add_argument("--branch-controller", default="straight")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -64,6 +72,8 @@ def main():
     env = RemoteVecEnv(a.url, group="collect")             # alongside a trainer's sessions on the same server
     expert = lambda ids: env.client.call("/env/expert", {"ids": list(ids), "session": env.session})["actions"]
     n = len([f for f in os.listdir(a.out) if f.endswith(".npz")])
+    if a.branch:
+        return branches(a, env, expert, tasks, rng, n)
     while n < a.episodes:
         B = min(a.batch, a.episodes - n)
         kinds = rng.choice(list(KINDS), size=B, p=list(KINDS.values()))
@@ -91,6 +101,48 @@ def main():
             n += 1
         print(f"{n}/{a.episodes} episodes, {time.time() - t0:.0f}s; success "
               + ", ".join(f"{k} {np.mean(v):.2f} ({len(v)})" for k, v in succ.items() if v), flush=True)
+
+
+def _branch_move(j: int, e, rng) -> np.ndarray:
+    """The j-th branch's first move from the expert's ``e``: the expert's, then random, turned, other-grip ones."""
+    a = np.array(e, np.float64)
+    kind = ("expert", "random", "turn", "random", "grip", "turn", "random", "random")[j % 8]
+    if kind == "random":
+        d = rng.normal(size=3)
+        a[:3] = d / np.linalg.norm(d) * rng.uniform(4, 15)
+    elif kind == "turn":
+        th = rng.uniform(np.pi / 3, np.pi) * rng.choice([-1, 1])
+        c, s = np.cos(th), np.sin(th)
+        a[:2] = [c * a[0] - s * a[1], s * a[0] + c * a[1]]
+    elif kind == "grip":
+        a[3] = -a[3] if abs(a[3]) > 0 else 1.0
+    return a
+
+
+def branches(a, env, expert, tasks, rng, n):
+    """K branches per recorded demonstration state, two moves each; one ``.npz`` per branch."""
+    while n < a.episodes:
+        S = max(1, min(a.batch, a.episodes - n) // a.branch)
+        starts = []
+        for _ in range(S):
+            suite, tid = tasks[rng.integers(len(tasks))]
+            st = {"suite": suite, "task_id": tid, "demo": int(rng.integers(a.demos)), "t": int(rng.integers(5, 160)),
+                  "record": True, "controller": a.branch_controller}
+            starts += [dict(st) for _ in range(a.branch)]
+        t0 = time.time()
+        env.reset(starts)
+        ids = list(range(len(starts)))
+        ex = expert(ids)
+        env.step(ids, [_branch_move(j % a.branch, e, rng) for j, e in zip(ids, ex)])
+        env.step(ids, [_branch_move(1, e, rng) for e in expert(ids)])          # then a random move
+        traces = env.client.call("/env/trace", {"ids": ids, "session": env.session})["traces"]
+        for j, (st, tr) in enumerate(zip(starts, traces)):
+            arrays = {key: np.asarray(v) for key, v in tr.items() if key not in ("start", "instruction")}
+            np.savez_compressed(os.path.join(a.out, f"br{n:05d}.npz"), kind="branch", branch=j % a.branch,
+                                group=n - j % a.branch, suite=st["suite"], task_id=st["task_id"], demo=st["demo"],
+                                t=st["t"], instruction=tr["instruction"], **arrays)
+            n += 1
+        print(f"{n}/{a.episodes} branches, {time.time() - t0:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,8 @@ of its group (one rollout at a time per client), so give the trainer a single ev
 balanced eval sampler covers many tasks); another group (a data collection) can share the server. ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning).
 Start states: ``{"suite", "task_id", "init": i}`` (the benchmark's i-th start state, optionally ``"expert_demo": k``,
 the k-th demonstration retargeted to it) or ``{"suite", "task_id", "demo": k}`` (the k-th hdf5 demonstration's initial
-scene; its waypoints are the expert); ``"controller"`` overrides ``--method`` for that slot (e.g. ``straight`` for
-cheap expert episodes).
+scene, or with ``"t"`` its recorded state at step t; its remaining waypoints are the expert); ``"controller"``
+overrides ``--method`` for that slot (e.g. ``straight`` for cheap expert episodes).
 
 Observations also carry the task's goal objects relative to the hand (``objects``: name + offset in the move frame,
 cm; LIBERO's object-state observation, for the objects of the BDDL goal), and ``info["goal_progress"]``: how much of
@@ -101,13 +101,12 @@ class _Worker:
     # -- envs
     def env(self, key):
         """The task's env (built, or the least recently used one evicted, as needed), its GL context made current."""
-        from vlmrl.flexpi.libero_sim import libero_task, make_current
+        from vlmrl.flexpi.libero_sim import close_env, libero_task, make_current
         if key in self.envs:
             self.envs.move_to_end(key)
         else:
             while len(self.envs) >= self.cfg["envs_per_worker"]:
-                _, (old, _, _) = self.envs.popitem(last=False)
-                old.close()
+                close_env(self.envs.popitem(last=False)[1][0])          # no other reference may outlive the close
             self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False)
         make_current(self.envs[key][0])
         return self.envs[key]
@@ -128,7 +127,7 @@ class _Worker:
             name = benchmark.get_benchmark_dict()[key[0]]().get_task(key[1]).name
             with h5py.File(os.path.join(self.cfg["hdf5_dir"], base, f"{name}_demo.hdf5")) as f:
                 ks = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))
-                self._demos[key] = [(f["data"][d]["states"][0], f["data"][d]["obs/ee_pos"][:],
+                self._demos[key] = [(f["data"][d]["states"][:], f["data"][d]["obs/ee_pos"][:],
                                      f["data"][d]["actions"][:, 6]) for d in ks]
         d = self._demos[key]
         return d[k % len(d)]
@@ -158,8 +157,8 @@ class _Worker:
 
     # -- commands
     def reset(self, items):
-        from vlmrl.flexpi.libero_sim import (Mover, goal_positions, pick_place_goals, retarget, settle, snapshot,
-                                             waypoints)
+        from vlmrl.flexpi.libero_sim import (Mover, goal_positions, pick_place_goals, restore, retarget, settle,
+                                             snapshot, waypoints)
         out = []
         for sid, st in items:
             key = (st["suite"], int(st["task_id"]))
@@ -170,13 +169,19 @@ class _Worker:
             s = _Slot(key, text, mover)
             env.reset()
             if st.get("demo") is not None:
-                s0, ee, g = self.demo(key, int(st["demo"]))
-                s.obs = settle(env, env.set_init_state(s0), 10)
-                s.waypoints = waypoints(ee, g)
+                states, ee, g = self.demo(key, int(st["demo"]))
+                t = min(int(st.get("t", 0)), len(states) - 1)
+                if t == 0:
+                    s.obs = settle(env, env.set_init_state(states[0]), 10)
+                else:                                     # a recorded state mid-demonstration, fingers as commanded
+                    s.obs = restore(env, states[t], grip=float(g[t - 1]))
+                    mover.grip = 1.0 if g[t - 1] > 0 else -1.0
+                s.waypoints = [(p, q) for p, q, i in waypoints(ee, g, index=True) if i > t]
             else:
                 s.obs = settle(env, env.set_init_state(inits[int(st.get("init", 0)) % len(inits)]), 30)
                 if st.get("expert_demo") is not None:
-                    s0, ee, g = self.demo(key, int(st["expert_demo"]))
+                    states, ee, g = self.demo(key, int(st["expert_demo"]))
+                    s0 = states[0]
                     here = goal_positions(env)
                     state = env.get_sim_state()
                     env.set_init_state(s0)

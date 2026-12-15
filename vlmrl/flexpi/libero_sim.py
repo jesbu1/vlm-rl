@@ -210,6 +210,16 @@ def make_current(env):
     return env
 
 
+def close_env(env):
+    """Close an env with its own GL context current, and collect it there: MuJoCo frees an env's GL objects in
+    whichever context is current, so closing one while another env's context is current corrupts that env's renders."""
+    import gc
+    make_current(env)
+    env.close()
+    del env
+    gc.collect()
+
+
 def snapshot(env) -> dict:
     """The simulator state plus what robosuite keeps outside it: each gripper's accumulated command (the fingers'
     target moves 0.01 per substep toward the commanded side), without which a branch restored after another one

@@ -24,19 +24,47 @@ import torch
 import torch.nn.functional as F
 
 
+def garbled(frames: np.ndarray) -> np.ndarray:
+    """Frames [T, H, W, 3] that came out of the renderer as noise (over 1% saturated magenta pixels; the server
+    records some, cause not found)."""
+    f = frames.astype(np.int16)
+    return ((f[..., 0] > 180) & (f[..., 1] < 80) & (f[..., 2] > 180)).mean(axis=(1, 2)) > 0.01
+
+
 class Windows:
     """32-step windows of recorded episodes, as Flex-π training samples."""
 
     def __init__(self, fp, paths, horizon: int = 32, stride: int = 4, cache: int = 64):
         self.fp, self.E, self.h, self.stride = fp, fp.E, horizon, stride
         self.paths = sorted(paths)
-        self.index = []
+        self.index, self.group = [], {}                 # windows (file, first frame); a branch file's start-state group
+        self.garbled = 0
         for i, p in enumerate(self.paths):
             with np.load(p, allow_pickle=False) as d:
                 ft, na = d["frame_t"], len(d["action"])
-            for f in range(len(ft) - horizon // stride):
-                if ft[f] + horizon <= na and ft[f + horizon // stride] == ft[f] + horizon:
+                if "group" in d.files:
+                    self.group[i] = int(d["group"])
+                bad = garbled(d["agentview"]) | garbled(d["wrist"])
+            T = horizon // stride
+            for f in range(len(ft) - T):
+                if ft[f] + horizon <= na and ft[f + T] == ft[f] + horizon:
+                    if bad[f:f + T + 1].any():
+                        self.garbled += 1
+                        continue
                     self.index.append((i, f))
+
+    def counterfactual(self, k: int) -> int | None:
+        """Another branch's window from the same start state and frame as window ``k`` (``None`` if there is none)."""
+        i, f = self.index[k]
+        if i not in self.group:
+            return None
+        if not hasattr(self, "_by_group"):
+            self._by_group = {}
+            for j, (i2, f2) in enumerate(self.index):
+                if i2 in self.group:
+                    self._by_group.setdefault((self.group[i2], f2), []).append(j)
+        others = [j for j in self._by_group.get((self.group[i], f), []) if self.index[j][0] != i]
+        return others[0] if others else None
         self._cache: dict = {}
         self.cache_size = cache
         self.K = self.E._load_eval_camera_intrinsics(fp.cfg)
@@ -133,7 +161,8 @@ def main():
     p.add_argument("--repo", required=True)
     p.add_argument("--ckpt", required=True)
     p.add_argument("--intrinsics", required=True)
-    p.add_argument("--data", required=True, help="directory of flexpi_collect.py episodes")
+    p.add_argument("--data", nargs="+", required=True, help="directories of flexpi_collect.py episodes / branches")
+    p.add_argument("--p-branch", type=float, default=0.5, help="share of conditioned samples drawn from branches")
     p.add_argument("--out", required=True, help="adapter file (.pt)")
     p.add_argument("--steps", type=int, default=3000, help="optimizer steps")
     p.add_argument("--accum", type=int, default=4, help="samples per optimizer step")
@@ -180,41 +209,55 @@ def main():
         for q in params:
             dist.broadcast(q.data, 0)
     log(f"trainable {sum(q.numel() for q in params) / 1e6:.1f}M on {world} GPU(s)", flush=True)
-    paths = sorted(glob.glob(os.path.join(a.data, "*.npz")))
-    n_hold = max(1, int(len(paths) * a.holdout))
-    hold, train = paths[:n_hold], paths[n_hold:]
+    hold, train = [], []
+    for root in a.data:                                     # the first ``--holdout`` of each directory's files
+        paths = sorted(glob.glob(os.path.join(root, "*.npz")))
+        n_hold = max(1, int(len(paths) * a.holdout))
+        hold, train = hold + paths[:n_hold], train + paths[n_hold:]
     data, val = Windows(fp, train), Windows(fp, hold)
-    log(f"{len(train)} episodes, {len(data)} windows; held out {len(hold)} episodes, {len(val)} windows", flush=True)
+    branch_w = [k for k, (i, _) in enumerate(data.index) if i in data.group]
+    log(f"{len(train)} files, {len(data)} windows ({len(branch_w)} from branches, {data.garbled} with garbled frames "
+        f"left out); held out {len(hold)} files, {len(val)} windows", flush=True)
     emb = [q for n, q in m.named_parameters() if q.requires_grad and "action_embedding" in n]
     rest = [q for n, q in m.named_parameters() if q.requires_grad and "action_embedding" not in n]
     opt = torch.optim.AdamW([{"params": rest}, {"params": emb, "lr": a.lr * a.embed_lr_mult}], lr=a.lr, weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 100))
-    val_idx = np.random.default_rng(a.seed).choice(len(val), size=min(48, len(val)), replace=False)
+    vr = np.random.default_rng(a.seed)
+    val_idx = vr.choice(len(val), size=min(48, len(val)), replace=False)
+    cf = [(k, o) for k in range(len(val)) if (o := val.counterfactual(k)) is not None]
+    cf = [cf[i] for i in vr.choice(len(cf), size=min(48, len(cf)), replace=False)] if cf else []
 
-    def validate():
-        """Video loss of the action-conditioned mode with each window's own actions and with another window's (same
-        noise): a model that uses its action input fits its own actions better."""
-        m.mot.eval()
+    def own_vs_other(pairs):
         own, other = [], []
-        rng_state = torch.random.get_rng_state(), torch.cuda.get_rng_state()
-        with torch.no_grad():
-            for j in range(rank, len(val_idx), world):
-                k = int(val_idx[j])
-                s, s2 = val.sample(k), val.sample(int(val_idx[(j + 1) % len(val_idx)]))
-                for acts, acc in ((s["action"], own), (s2["action"], other)):
-                    torch.manual_seed(k)
-                    with torch.autocast("cuda", dtype=torch.bfloat16):
-                        acc.append(float(loss_fn(fp, s, True, action=acts.to(fp.device))["video"]))
-        m.mot.train()
-        torch.random.set_rng_state(rng_state[0])
-        torch.cuda.set_rng_state(rng_state[1])
+        for j in range(rank, len(pairs), world):
+            k, o = pairs[j]
+            s, s2 = val.sample(int(k)), val.sample(int(o))
+            for acts, acc in ((s["action"], own), (s2["action"], other)):
+                torch.manual_seed(int(k))
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    acc.append(float(loss_fn(fp, s, True, action=acts.to(fp.device))["video"]))
         if world > 1:
             parts = [None] * world
             dist.all_gather_object(parts, (own, other))
             own, other = sum((p[0] for p in parts), []), sum((p[1] for p in parts), [])
         own, other = np.array(own), np.array(other)
-        return {"video_loss_own_actions": float(own.mean()), "other_actions": float(other.mean()),
-                "own_lower": float(np.mean(own < other))}
+        return {"own": round(float(own.mean()), 5), "other": round(float(other.mean()), 5),
+                "own_lower": round(float(np.mean(own < other)), 3)} if len(own) else {}
+
+    def validate():
+        """Video loss of the action-conditioned mode with each window's own actions and with another's (same noise):
+        a model that uses its action input fits its own actions better. ``windows``: another held-out window's
+        actions; ``branches``: another branch's from the same start state (the counterfactual)."""
+        m.mot.eval()
+        rng_state = torch.random.get_rng_state(), torch.cuda.get_rng_state()
+        with torch.no_grad():
+            out = {"windows": own_vs_other([(int(val_idx[j]), int(val_idx[(j + 1) % len(val_idx)]))
+                                            for j in range(len(val_idx))]),
+                   "branches": own_vs_other(cf)}
+        m.mot.train()
+        torch.random.set_rng_state(rng_state[0])
+        torch.cuda.set_rng_state(rng_state[1])
+        return out
 
     log("val before", validate(), flush=True)
     t0, hist = time.time(), []
@@ -223,8 +266,9 @@ def main():
         tot = {}
         for _ in range(a.accum):
             cond = bool(rng.random() < a.p_cond)
+            pick = branch_w if branch_w and cond and rng.random() < a.p_branch else range(len(data))
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                losses = loss_fn(fp, data.sample(int(rng.integers(len(data)))), cond)
+                losses = loss_fn(fp, data.sample(int(pick[int(rng.integers(len(pick)))])), cond)
             (sum(losses.values()) / a.accum).backward()
             for k, v in losses.items():
                 tot.setdefault(f"{'c' if cond else 'u'}_{k}", []).append(float(v))
