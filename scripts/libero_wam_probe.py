@@ -148,6 +148,7 @@ def run_task(job):
     rec = Recorder(env, size, obj, target)
     names = [n for n in (obj, target) if n]
     goal_pos = lambda: np.array([entity_pos(env, n) for n in names]).reshape(-1, 3) if names else np.zeros((0, 3))
+    absobj = lambda off, st: np.asarray(off, float) + VLM_TO_WORLD.T @ np.asarray(st, float)[:3]   # move frame, cm
     rows = []
     for si in range(a["states"]):
         k = int(rng.integers(len(demos)))
@@ -173,7 +174,7 @@ def run_task(job):
             o0 = restore(env, snap)
             wps = [(p, q) for p, q, _ in wps]
         snap = snapshot(env)
-        obs0 = rec.obs(o0, np.zeros(3), 0)
+        obs0, objs0 = rec.obs(o0, np.zeros(3), 0), goal_pos()
         ref = Expert(wps).move(eef(o0), grip0)
         moves = {kk: perturb(ref, kk, rng, a["max_delta"]) for kk in MOVES}
         real = {}
@@ -224,8 +225,12 @@ def run_task(job):
                 "obj_err_own": float(np.linalg.norm(wx["object_offset"][j] - ro.extras["object_offset"])),
                 "obj_err_other": float(np.mean([np.linalg.norm(wx["object_offset"][j] - real[kk]["obs"].extras["object_offset"])
                                                 for kk in others])),
-                "obj_moved_real": float(np.linalg.norm((ro.extras["object_offset"] + ro.state[:3])
-                                                       - (obs0.extras["object_offset"] + obs0.state[:3]))),
+                "objabs_err_own": float(np.linalg.norm(absobj(wx["object_offset"][j], wx["state"][j])
+                                                       - absobj(ro.extras["object_offset"], ro.state))),
+                "objabs_err_other": float(np.mean([np.linalg.norm(absobj(wx["object_offset"][j], wx["state"][j])
+                                                                  - absobj(real[kk]["obs"].extras["object_offset"],
+                                                                           real[kk]["obs"].state)) for kk in others])),
+                "obj_moved_real": 100.0 * float(np.linalg.norm(rr["objs"][0] - objs0[0])) if len(objs0) else 0.0,
                 "wam/obj": obj_key(float(wx["success_prob"][j] >= 0.5), wx["object_offset"][j], g_w),
                 "real/obj": obj_key(float(rr["move_success"]), ro.extras["object_offset"], ro.extras["goal_offset"]),
                 "wam/demo_patch": float(dp_wam[j]), "real/demo_patch": float(dp_real[j]),
@@ -254,7 +259,11 @@ def summarize(rows: list[dict]) -> dict:
     if moved:                                         # the moves that really moved the goal object
         out["moved_object"] = {"moves": len(moved), "obj_err_own_cm": m("obj_err_own", moved),
                                "obj_closer_to_own": float(np.mean([r["obj_err_own"] < r["obj_err_other"]
-                                                                   for r in moved]))}
+                                                                   for r in moved])),
+                               "obj_position_err_own_cm": m("objabs_err_own", moved),
+                               "obj_position_err_other_cm": m("objabs_err_other", moved),
+                               "obj_position_closer_to_own": float(np.mean([r["objabs_err_own"] < r["objabs_err_other"]
+                                                                            for r in moved]))}
     by: dict = {}
     for r in rows:
         by.setdefault(r["state"], {})[r["move"]] = r

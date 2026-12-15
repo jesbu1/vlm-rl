@@ -23,7 +23,7 @@ def _globs(v: str) -> list[str]:
     out = []
     for g in str(v).split(","):
         hits = sorted(glob.glob(os.path.expanduser(g)))
-        out += [h for h in hits if h.endswith(".npz")] if hits else [g]
+        out += [h for h in hits if h.endswith(".npz") and not h.endswith(".tmp.npz")] if hits else [g]   # not partial
     return out
 
 
