@@ -236,6 +236,9 @@ def test_wam_object_first_ranks_success_then_object_to_goal():
     assert pref.compare([(t(False, [0, 0, 0], [1.5, 0, 0]), near)])[0] == 0.5       # within 1 cm: tie
     assert pref.compare([(near, t(True, [0, 0, 0], [0, 0, 0], end="invalid"))])[0] == 1.0
     assert np.isfinite(pref.compare([(unknown, unknown)])).all()
+    reach = wam_object_first(reach=True)                       # the object as far from its goal: the hand nearer it
+    hand_near, hand_far = t(False, [1, 0, 0], [6, 0, 0]), t(False, [4, 0, 0], [9, 0, 0])
+    assert pref.compare([(hand_near, hand_far)])[0] == 0.5 and reach.compare([(hand_near, hand_far)])[0] == 1.0
 
 
 def test_wam_value_first_ranks_success_then_value():

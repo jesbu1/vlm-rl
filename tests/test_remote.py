@@ -211,7 +211,7 @@ def test_libero_wam_probe_ranks_against_both_truths():
         return {"state": "s", "task": "t", "move": move, "truth_success": succ, "truth_neg_moves": -moves,
                 "truth_neg_ref_dist": -ref, "psnr_own": 20.0, "psnr_other": 19.0, "hand_err_own": 1.0,
                 "hand_err_other": 3.0, "obj_err_own": 1.0, "obj_err_other": 2.0, "obj_moved_real": 0.0,
-                "wam/obj": wam_obj, "real/obj": wam_obj, "wam/demo_patch": dp, "real/demo_patch": dp,
+                "wam/obj": wam_obj, "real/obj": wam_obj, "wam/obj_reach": wam_obj + (-3.0,), "wam/demo_patch": dp, "real/demo_patch": dp,
                 "wam/success": 0.1, "wam/value": float("nan"), "action_align": 1.0 if move == "expert" else 0.2}
     rows = [row("expert", 1.0, 4, 0.0, (0.0, -2.0), 0.9), row("turn180", 0.0, float("inf"), 20.0, (0.0, -9.0), 0.5),
             row("half", 1.0, 5, 6.0, (0.0, -4.0), float("nan"))]
@@ -219,5 +219,7 @@ def test_libero_wam_probe_ranks_against_both_truths():
     t = s["rank_vs_success_then_moves"]
     assert t["wam/obj"] == {"accuracy": 1.0, "pairs": 3} and t["action_align"]["accuracy"] == 1.0
     assert t["wam/demo_patch"]["pairs"] == 1 and t["wam/value"]["pairs"] == 0
+    assert t["wam/obj_reach"]["accuracy"] == 1.0 and "real/obj_reach" not in t
+    assert m.reach_key(0.0, [3.0, 4.0, 0.0], [3.0, 4.0, 2.0]) == (0.0, -2.0, -5.0)
     assert s["truth"]["expert_better"]["success_then_moves"] == {"turn180": 1.0, "half": 1.0}
     assert s["frame_closer_to_own"] == 1.0 and s["hand_closer_to_own"] == 1.0

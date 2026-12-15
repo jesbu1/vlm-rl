@@ -222,12 +222,21 @@ def _obj_to_goal(t: Trajectory) -> float | None:
     return float(np.linalg.norm(d)) if np.isfinite(d).all() else None
 
 
-def wam_object_first() -> LexPreference:
+def _hand_to_obj(t: Trajectory) -> float:
+    """Minus the hand's distance (cm) to the task object at the final state (``object_offset``); NaN if unknown."""
+    ex = (t.turns[-1].result.obs.extras or {}) if t.turns and t.turns[-1].result is not None else {}
+    o = ex.get("object_offset")
+    o = np.asarray(o, dtype=float)[:3] if o is not None else np.full(3, np.nan)
+    return -float(np.linalg.norm(o)) if np.isfinite(o).all() else float("nan")
+
+
+def wam_object_first(reach: bool = False) -> LexPreference:
     """``mw_object_first`` for rollouts imagined by a Metaworld WAM, from its own predictions (no simulator): a beats b
     if, in order, a ended on a valid reply and b did not; a succeeded (the WAM's success head) and b did not; a's task
     object ended at least 1 cm closer to the goal (the WAM's predicted object offset against the goal offset, which it
-    dead-reckons from the start state's); a's highest success probability is at least 0.05 higher. A rollout without
-    an object / goal estimate ties on that key."""
+    dead-reckons from the start state's); (``reach``) a's hand ended at least 1 cm closer to the object (one move
+    rarely moves the object; LIBERO probe: docs/environments/libero.md); a's highest success probability is at least
+    0.05 higher. A rollout without an object / goal estimate ties on that key."""
     def obj(t):
         d = _obj_to_goal(t)
         return float("nan") if d is None else -d          # cm; NaN never clears the margin: a tie on this key
@@ -239,6 +248,7 @@ def wam_object_first() -> LexPreference:
         (lambda t: float(t.end_reason != "invalid"), 0.5),
         (lambda t: float(t.success), 0.5),
         (obj, 1.0),
+        *([(_hand_to_obj, 1.0)] if reach else []),
         (p_success, 0.05),
     ])
 
@@ -420,6 +430,8 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         "action_align": lambda: action_alignment(),
         # Metaworld through a WAM: mw_object_first from the WAM's own predictions (success head, object vs goal)
         "pref_wam_obj": lambda: preference_reward(wam_object_first()),
+        # ... then the hand closer to the object (credits approaching it, which one move does without moving it)
+        "pref_wam_obj_reach": lambda: preference_reward(wam_object_first(reach=True)),
         # ... or by the WAM's value head (discounted moves to success): credits preparatory moves; for one-move episodes
         "pref_wam_value": lambda: preference_reward(wam_value_first()),
         # a VLM judges the final frames pairwise (world-model rollouts have no ground-truth progress); the trainer binds

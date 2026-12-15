@@ -17,7 +17,8 @@ Measured:
   predicted hand / object position closer to its own move's real one;
 * **rewards**, ranking the moves of each state against both truths (pairs whose truth differs; a tie counts half),
   on the imagined outcome (``wam/``) and the real one (``real/``): ``obj`` (``pref_wam_obj``: success, then the goal
-  object's distance to its target, 1 cm margin; no demonstration needed), ``demo_patch`` (DINOv3 per-patch similarity
+  object's distance to its target, 1 cm margin; no demonstration needed), ``obj_reach`` (then the hand's distance to
+  the goal object, 1 cm), ``demo_patch`` (DINOv3 per-patch similarity
   of the agentview to the demonstration's state where the expert's move ends; demonstration starts only), the WAM's
   ``success`` and ``value`` heads, and ``action_align`` (the move against the expert's, no outcome).
 
@@ -69,6 +70,13 @@ def obj_key(success: float, obj, goal) -> tuple:
     """``pref_wam_obj``'s keys of one outcome: success, minus the goal object's distance to its target (cm)."""
     d = np.asarray(goal, float) - np.asarray(obj, float)
     return float(success), (-float(np.linalg.norm(d)) if np.isfinite(d).all() else float("nan"))
+
+
+def reach_key(success: float, obj, goal) -> tuple:
+    """``obj_key``, then minus the hand's distance to the goal object (cm; ``obj`` is relative to the hand): credits
+    approaching the object, which one move usually does without moving it."""
+    o = np.asarray(obj, float)
+    return obj_key(success, obj, goal) + ((-float(np.linalg.norm(o)) if np.isfinite(o).all() else float("nan")),)
 
 
 def prefer_keys(a, b, margins) -> float:
@@ -233,6 +241,14 @@ def run_task(job):
                 "obj_moved_real": 100.0 * float(np.linalg.norm(rr["objs"][0] - objs0[0])) if len(objs0) else 0.0,
                 "wam/obj": obj_key(float(wx["success_prob"][j] >= 0.5), wx["object_offset"][j], g_w),
                 "real/obj": obj_key(float(rr["move_success"]), ro.extras["object_offset"], ro.extras["goal_offset"]),
+                "wam/obj_reach": reach_key(float(wx["success_prob"][j] >= 0.5), wx["object_offset"][j], g_w),
+                "real/obj_reach": reach_key(float(rr["move_success"]), ro.extras["object_offset"],
+                                            ro.extras["goal_offset"]),
+                "raw": {"wam_obj": np.asarray(wx["object_offset"][j], float).tolist(),      # for rescoring
+                        "wam_goal": np.asarray(g_w, float).tolist(), "wam_hand": np.asarray(wx["state"][j], float).tolist(),
+                        "real_obj": np.asarray(ro.extras["object_offset"], float).tolist(),
+                        "real_goal": np.asarray(ro.extras["goal_offset"], float).tolist(),
+                        "real_hand": np.asarray(ro.state, float).tolist(), "move": moves[kind].tolist()},
                 "wam/demo_patch": float(dp_wam[j]), "real/demo_patch": float(dp_real[j]),
                 "wam/success": float(wx["success_prob"][j]),
                 "wam/value": float(wx["value"][j]) if "value" in wx else float("nan"),
@@ -241,7 +257,8 @@ def run_task(job):
     return rows
 
 
-REWARDS = {"wam/obj": (1.0, 1.0), "real/obj": (1.0, 1.0), "wam/demo_patch": (0.0,), "real/demo_patch": (0.0,),
+REWARDS = {"wam/obj": (1.0, 1.0), "real/obj": (1.0, 1.0), "wam/obj_reach": (1.0, 1.0, 1.0),
+           "real/obj_reach": (1.0, 1.0, 1.0), "wam/demo_patch": (0.0,), "real/demo_patch": (0.0,),
            "wam/success": (0.0,), "wam/value": (0.0,), "action_align": (0.0,)}
 TRUTHS = {"success_then_moves": (("truth_success", "truth_neg_moves"), (0.5, 1.0)),
           "reference_distance": (("truth_neg_ref_dist",), (2.0,))}
@@ -274,6 +291,8 @@ def summarize(rows: list[dict]) -> dict:
         tk = lambda r: tuple(r[k] for k in tkeys)
         res = {}
         for rname, rm in REWARDS.items():
+            if rname not in rows[0]:
+                continue                              # rows of an older probe
             hits = []
             for mv in by.values():
                 ks = list(mv)
