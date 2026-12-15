@@ -308,5 +308,111 @@
    "wrist_other": 14.727802165682197,
    "sec": 11.417365938425064
   }
+ },
+ "online_rl": {
+  "note": "greedy; main set 192 episodes (4 per task), LIBERO-PLUS 96 (one per task, Sensor Noise left out); the server with every fix; RL trained 90 steps on the faulty server (docs/environments/libero.md)",
+  "main": {
+   "clone": {
+    "train_tasks": 0.68,
+    "heldout_tasks": 0.79,
+    "pro_positions": 0.41,
+    "pro_objects": 0.75,
+    "pro_language": 0.75,
+    "all": 0.635
+   },
+   "rl_step90": {
+    "train_tasks": 0.82,
+    "heldout_tasks": 0.75,
+    "pro_positions": 0.59,
+    "pro_objects": 0.89,
+    "pro_language": 0.96,
+    "all": 0.776
+   },
+   "flexpi_policy": {
+    "train_tasks": 1.0,
+    "heldout_tasks": 1.0,
+    "pro_positions": 0.07,
+    "pro_objects": 0.96,
+    "pro_language": 0.93,
+    "all": 0.714
+   }
+  },
+  "plus": {
+   "clone": {
+    "background": 0.94,
+    "camera": 0.56,
+    "language": 0.69,
+    "layout": 0.75,
+    "light": 1.0,
+    "robot_init": 0.56,
+    "all": 0.75
+   },
+   "rl_step90": {
+    "background": 1.0,
+    "camera": 1.0,
+    "language": 0.94,
+    "layout": 0.94,
+    "light": 1.0,
+    "robot_init": 0.81,
+    "all": 0.948
+   },
+   "flexpi_policy": {
+    "background": 1.0,
+    "camera": 1.0,
+    "language": 0.94,
+    "layout": 1.0,
+    "light": 0.94,
+    "robot_init": 0.75,
+    "all": 0.938
+   }
+  },
+  "steps": 90,
+  "hours": 21.8,
+  "rollout_success_first_last_10": [
+   0.61,
+   0.84
+  ]
+ },
+ "world_model": {
+  "note": "LoRA fine-tune for action conditioning; no-go at the budget tried",
+  "samples": 11700,
+  "steps": 2925,
+  "val_video_loss_own_vs_other": {
+   "before": [
+    0.1723,
+    0.1721
+   ],
+   "round1_step1000": [
+    0.1198,
+    0.1198
+   ],
+   "round3_branches": [
+    0.1291,
+    0.1291
+   ]
+  },
+  "imagined_frame_diff_between_branches_px": 1.11,
+  "real_frame_diff_between_branches_px": 12.28,
+  "psnr_own_vs_other": [
+   19.62,
+   19.68
+  ],
+  "open_loop_chunk_overshoot_median": 1.52
+ },
+ "one_step_reward_probe": {
+  "note": "84 held-out demonstration states x 7 moves, 1,320 pairs (outcomes 2 cm apart); real = the simulator's outcome of the same chunk; wam = the released checkpoint's imagination",
+  "real": {
+   "demo_patch": 0.916,
+   "demo_sim": 0.894,
+   "neg_depth_err": 0.836,
+   "goal_sim": 0.575
+  },
+  "wam": {
+   "demo_patch": 0.75,
+   "demo_sim": 0.714,
+   "neg_depth_err": 0.755,
+   "goal_sim": 0.511
+  },
+  "action_align": 0.668
  }
 }

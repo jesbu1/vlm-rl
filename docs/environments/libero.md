@@ -11,9 +11,9 @@ all four LIBERO suites. Here it is used in three ways:
    3 cm of the command and keep Flex-π's skill, so the same commands succeed more often than with a straight-line
    controller, and far more often than Flex-π alone when LIBERO-PRO moves the objects.
 2. **Online VLM-RL in the simulator with Flex-π as the controller** (Qwen3.5-4B, GRPO from a behaviour-cloned clone).
-   **RL improves on the clone** (0.64 → 0.73 on the main set, 0.69 → 0.87 on LIBERO-PLUS), and the VLM-plus-Flex-π
-   policy beats Flex-π alone out of distribution (0.50 vs 0.05 under LIBERO-PRO's position swaps, 0.87 vs 0.68 on
-   LIBERO-PLUS), though not in distribution.
+   **RL improves on the clone** (0.64 → 0.78 on the main set, 0.75 → 0.95 on LIBERO-PLUS), and the VLM-plus-Flex-π
+   policy beats Flex-π alone where the objects move (0.59 vs 0.07 under LIBERO-PRO's position swaps); it is level on
+   LIBERO-PLUS (0.95 vs 0.94) and behind in distribution (0.82 vs 1.00).
 3. **As a world model for offline VLM-RL.** The released checkpoint cannot be one: its visual streams never attend to
    the action stream, so what it imagines does not depend on the actions it is given (see *Imagination* below). **A
    LoRA fine-tune did not make it action-conditioned at the budget tried** (about 11,700 samples, with counterfactual
@@ -32,7 +32,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
 | World model (LoRA fine-tune for action conditioning) | no-go: imagined frames for different chunks differ by 1.1 mean abs pixels (real outcomes: 12.3), no closer to their own outcome (PSNR 19.62 vs 19.68 dB) |
 | One-move rewards on real outcomes (1,320 move pairs) | similarity to the demonstration's reference state 0.92 (per patch), depth 0.84, `action_align` 0.67, the demonstration's final frame 0.58 |
-| Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.73 (Flex-π alone 0.69); LIBERO-PLUS: 0.69 → 0.87 (Flex-π alone 0.68) |
+| Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.78 (Flex-π alone 0.71); LIBERO-PRO position swaps 0.41 → 0.59 (Flex-π 0.07); LIBERO-PLUS: 0.75 → 0.95 (Flex-π 0.94) |
 
 The aggregated numbers are in `reports/data/flexpi_libero.json`. Success rates are over 10–20 episodes per cell
 (about ±0.1–0.15 standard error).
@@ -238,27 +238,29 @@ tasks of the main set, 4 per task, and 96 LIBERO-PLUS tasks, one episode each):
 
 | policy | training tasks | held out | PRO positions | PRO objects | PRO language | main set | LIBERO-PLUS |
 |---|---|---|---|---|---|---|---|
-| clone (behaviour cloning) | 0.70 | **0.75** | 0.41 | 0.82 | 0.71 | 0.64 | 0.69 |
-| online RL, step 90 | 0.79 | 0.67 | **0.50** | **0.96** | 0.89 | **0.73** | **0.87** |
-| Flex-π's own policy (no VLM) | **0.96** | 1.00 | 0.05 | 0.89 | **0.93** | 0.69 | 0.68 |
+| clone (behaviour cloning) | 0.68 | 0.79 | 0.41 | 0.75 | 0.75 | 0.64 | 0.75 |
+| online RL, step 90 | 0.82 | 0.75 | **0.59** | 0.89 | **0.96** | **0.78** | **0.95** |
+| Flex-π's own policy (no VLM) | **1.00** | **1.00** | 0.07 | **0.96** | 0.93 | 0.71 | 0.94 |
 
 | LIBERO-PLUS (16 each) | background | camera | language | layout | light | robot initial state |
 |---|---|---|---|---|---|---|
-| clone | 0.94 | 0.50 | 0.50 | 0.81 | 0.69 | 0.69 |
-| online RL, step 90 | 0.94 | **0.88** | **0.81** | 0.94 | **0.75** | **0.88** |
-| Flex-π's own policy | 0.50 | 0.50 | 0.62 | **1.00** | 0.62 | 0.81 |
+| clone | 0.94 | 0.56 | 0.69 | 0.75 | 1.00 | 0.56 |
+| online RL, step 90 | 1.00 | 1.00 | 0.94 | 0.94 | 1.00 | **0.81** |
+| Flex-π's own policy | 1.00 | 1.00 | 0.94 | 1.00 | 0.94 | 0.75 |
 
 Episodes per cell: 56 training tasks, 24 held out, 56 positions, 28 objects, 28 language (standard error about ±0.06 on
 56, ±0.09 on 24–28, ±0.12 on 16). "Held out" is held out for the VLM only: Flex-π was trained on every LIBERO task.
 LIBERO-PLUS: perturbations of the 14 training tasks (`scripts/libero_plus_tasks.py`: 8 per suite and category, spread
-over the base tasks and difficulty levels); its Sensor Noise category needs ImageMagick and was left out.
+over the base tasks and difficulty levels); its Sensor Noise category needs ImageMagick and was left out. All three
+policies on the same start states, on the server with every fix below.
 
-* **RL improves on the clone everywhere but the 24 held-out episodes** (0.67 vs 0.75, within noise): +0.09 on the
-  training tasks, +0.09 / +0.14 / +0.18 on LIBERO-PRO's positions / objects / paraphrases, +0.18 on LIBERO-PLUS
-  (camera +0.38, language +0.31, robot initial state +0.19). The VLM's moves come from the goal objects' positions and
-  the image, so a camera or a robot start it never saw changes less for it than for an image-to-action policy.
-* **The VLM with Flex-π as its controller beats Flex-π alone out of distribution**: 0.50 vs 0.05 when LIBERO-PRO swaps
-  the objects' positions, 0.87 vs 0.68 on LIBERO-PLUS. In distribution Flex-π alone is better (0.96 vs 0.79).
+* **RL improves on the clone everywhere but the 24 held-out episodes** (0.75 vs 0.79, within noise): +0.14 on the
+  training tasks, +0.18 / +0.14 / +0.21 on LIBERO-PRO's positions / objects / paraphrases, +0.20 on LIBERO-PLUS
+  (camera +0.44, robot initial state +0.25, language +0.25).
+* **Against Flex-π alone, the VLM wins only where the objects move:** 0.59 vs 0.07 when LIBERO-PRO swaps their
+  positions (Flex-π replays memorized motions). On LIBERO-PLUS they are level (0.95 vs 0.94), and in distribution
+  Flex-π alone is better (1.00 vs 0.82). The VLM's moves come from the goal objects' positions (LIBERO's object state)
+  and the image, which is what transfers when the layout changes.
 * **Run length:** 90 steps in 21.8 hours, stopped by the 24-hour cap; the plateau rule (training and held-out 3-eval
   means no higher than 60 steps earlier + 0.02, from step 120) had not fired. The training rollouts' success rose
   from 0.61 to 0.84 (10-step means, temperature 1).
@@ -267,23 +269,26 @@ over the base tasks and difficulty levels); its Sensor Noise category needs Imag
 
 *Left: the evaluations during training (2 start states per task). Right: the training rollouts' success.*
 
-**The training ran on a faulty server; only the final evaluations above are clean.** Three server bugs were found
+**The training ran on a faulty server; only the final evaluations above are clean.** Four server bugs were found
 after the run (all fixed; `tests/test_flexpi.py` covers the first two):
 
-1. **Garbled frames.** robosuite renders into whichever GL context is current, so in a worker holding two task envs
-   the first one drew into the second one's context: another scene's meshes from a misplaced camera, for every slot on
-   that env. The VLM and Flex-π saw such frames in part of the training rollouts and evaluations, and so did the
-   world-model data collection. Fix: `libero_sim.make_current` before every use of an env.
+1. **Garbled frames from the wrong GL context.** robosuite renders into whichever GL context is current, so in a
+   worker holding two task envs the first one drew into the second one's context (another scene's meshes from a
+   misplaced camera) for every slot on that env. Fix: `libero_sim.make_current` before every use of an env.
 2. **Dropped objects.** robosuite's Panda gripper accumulates its command outside the MuJoCo state (0.01 per
    substep), so slots sharing an env restored each other's finger targets: a held object was let go when another slot
    had opened its gripper. Fix: `libero_sim.snapshot` / `restore` keep it with the state.
-3. LIBERO-PRO's paraphrase suite (`libero_spatial_lan`) keeps the original instruction in its file names; the
+3. **Rendering noise after an eviction.** An env evicted from a worker freed its GL objects in the context then
+   current (another env's), which then rendered noise in about 1.5% of frames. Fix: `libero_sim.close_env` closes and
+   collects an env with its own context current.
+4. LIBERO-PRO's paraphrase suite (`libero_spatial_lan`) keeps the original instruction in its file names; the
    paraphrase is in its BDDL. During training the "PRO language" curve therefore measured the original instruction
    (marked * in the figure); the final evaluations use the paraphrase (`libero_sim.instruction`).
 
 With the bugs, the same clone measured 0.40 on the main set instead of 0.64, and Flex-π's own policy 0.45 instead of
-0.69 (its libero_object episodes dropped every object). The comparison during training was between equally handicapped
-policies, but a clean rerun of the online RL (about 24 hours) was deferred in favour of the offline phase.
+0.71 (its libero_object episodes dropped every object) and 0.68 instead of 0.94 on LIBERO-PLUS. The comparison during
+training was between equally handicapped policies, but a clean rerun of the online RL (about 24 hours) was deferred
+in favour of the offline phase.
 
 **Cost per RL step** (one A6000 for the server's Flex-π and renderers, the other for vLLM and the trainer): about 14
 minutes: rollouts 410–510 s (48 episodes of about 13 moves; each move 4–8 steered chunks, batched by the server at
@@ -544,8 +549,8 @@ RTX 5090 with them), batch 1 unless noted, other jobs sharing the GPU:
    drawers and stove) still fail with every command-following method.
 3. **The displacement model is linear and rough** (median error 1.7 cm over 8 steps), so a move needs 4–5 re-steered
    chunks; a learned or per-state gain would cut the calls.
-4. **The online RL ran on a faulty server** (garbled frames, dropped objects, the original instruction on the
-   paraphrase suite; above): only its final evaluations are clean. A rerun on the fixed server would show what RL gets
+4. **The online RL ran on a faulty server** (garbled and noisy frames, dropped objects, the original instruction on
+   the paraphrase suite; above): only its final evaluations are clean. A rerun on the fixed server would show what RL gets
    with correct observations throughout.
 5. **Behaviour cloning's expert** is a demonstration's waypoints, so it exists only from the demonstrations' initial
    scenes (75% success through the text protocol in the smoke test); a retargeted demonstration
