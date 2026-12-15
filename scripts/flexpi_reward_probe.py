@@ -197,8 +197,9 @@ def judge(a):
     from probe_judge import traj, vlm_judge
 
     from vlmrl.vllm_client import VLLMServerGenerator
-    d = np.load(os.path.join(a.out, "shots.npz"))
-    rows = [{k: d[k][j] for k in d.files} for j in range(len(d["state"]))]
+    with np.load(os.path.join(a.out, "shots.npz")) as z:
+        d = {k: z[k] for k in z.files}                       # each array once (indexing the archive re-reads it)
+    rows = [{k: d[k][j] for k in d} for j in range(len(d["state"]))]
     by = defaultdict(list)
     for j, r in enumerate(rows):
         by[str(r["state"])].append(j)
