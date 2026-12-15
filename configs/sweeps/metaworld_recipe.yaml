@@ -32,4 +32,5 @@ grid:
 vllm_args:
   Qwen/Qwen3.5-4B: [--mm-processor-cache-gb, "0"]
   Qwen/Qwen3.5-9B: [--mm-processor-cache-gb, "0"]
+  Amazon-FAR/Ora-BF16: [--mm-processor-cache-gb, "0"]
   Qwen/Qwen3-VL-4B-Instruct: [--mm-processor-cache-gb, "0"]

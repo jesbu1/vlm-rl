@@ -1,0 +1,9 @@
+# @package _global_
+# Amazon FAR's Ora (https://ora-omni.github.io, Apache-2.0): Qwen3.5-9B mid-trained on ~13k hours of robot experience
+# (bimanual teleoperation, with reasoning turns) and general vision-language data. The same architecture as
+# Qwen3.5-9B (Qwen3_5ForConditionalGeneration) with 4,098 added tokens (its action codes and two control tokens, unused
+# here) and a chat template adapted from Qwen3.5's, so it drops in for qwen35_9b_lora_mlp: our text actions, LoRA on
+# the language model's MLPs. Tests whether robot pretraining of the backbone helps transfer.
+defaults:
+  - qwen35_9b_lora_mlp
+model: Amazon-FAR/Ora-BF16
