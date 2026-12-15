@@ -8,8 +8,13 @@ defaults:
   - libero_flexpi
 env: libero_wam
 env_kwargs:
-  wam_kwargs: {checkpoint: ???, sample_steps: 20}
-  dataset_kwargs: {paths: ???, tasks: "libero_spatial:0-6,libero_object:0-6", max_records: 20000}
+  wam_kwargs:
+    checkpoint: ???
+    sample_steps: 20
+  dataset_kwargs:
+    paths: ???
+    tasks: "libero_spatial:0-6,libero_object:0-6"
+    max_records: 20000
   task_meta: ???
   wam_max_turns: 1
 eval_sets:
