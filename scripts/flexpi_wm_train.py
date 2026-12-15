@@ -52,6 +52,9 @@ class Windows:
                         self.garbled += 1
                         continue
                     self.index.append((i, f))
+        self._cache: dict = {}
+        self.cache_size = cache
+        self.K = self.E._load_eval_camera_intrinsics(fp.cfg)
 
     def counterfactual(self, k: int) -> int | None:
         """Another branch's window from the same start state and frame as window ``k`` (``None`` if there is none)."""
@@ -65,9 +68,6 @@ class Windows:
                     self._by_group.setdefault((self.group[i2], f2), []).append(j)
         others = [j for j in self._by_group.get((self.group[i], f), []) if self.index[j][0] != i]
         return others[0] if others else None
-        self._cache: dict = {}
-        self.cache_size = cache
-        self.K = self.E._load_eval_camera_intrinsics(fp.cfg)
 
     def __len__(self):
         return len(self.index)
