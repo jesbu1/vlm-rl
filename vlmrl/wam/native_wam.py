@@ -242,9 +242,12 @@ class NativeWAMRuntime:
     requests carry the current observation (``libero_inputs``) and the previous chunk's (``prev``); ``chunks``
     answers a batch, steered by the requests' displacements (``Steer.disp``, m) and grips per the method."""
 
-    def __init__(self, checkpoint: str, device: str | None = None, policy_steps: int = 10, seed: int = 0):
-        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed)
-        self.horizon = self.wam.H
+    def __init__(self, checkpoint: str | None, device: str | None = None, policy_steps: int = 10, seed: int = 0,
+                 horizon: int | None = None, size: int | None = None):
+        """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``."""
+        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed) if checkpoint else None
+        self.horizon = self.wam.H if self.wam else int(horizon)
+        self.size = self.wam.size if self.wam else int(size)
 
     def prompt(self, instruction: str) -> str:
         return instruction
@@ -254,7 +257,7 @@ class NativeWAMRuntime:
         names = getattr(env, "_wam_goal_names", None)
         if names is None:
             names = env._wam_goal_names = goal_entities(env)
-        return libero_inputs(obs, env, names, self.wam.size)
+        return libero_inputs(obs, env, names, self.size)
 
     def chunks(self, inputs: Sequence[dict], prompts: Sequence[str], steer=None, max_batch: int | None = None,
                method: str = "wam") -> list[np.ndarray]:

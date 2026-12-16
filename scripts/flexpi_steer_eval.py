@@ -104,9 +104,13 @@ def cmd_reach(a):
                         r = m.move(obs0, target)
                         cmd, got = target - p0, eef(r.obs) - p0
                         cos = float(cmd @ got / (np.linalg.norm(cmd) * np.linalg.norm(got) + 1e-9))
+                        from vlmrl.wam.native import project_agentview
+                        uv = project_agentview(env, np.stack([target, eef(r.obs)]))     # the image-space error
+                        px = float(np.linalg.norm(uv[0] - uv[1]) * 128)                 # (pixels of a 128 frame)
                         _emit(a.out, {"kind": "reach", "suite": suite, "task": task_id, "state": k, "warm": warm,
                                       "target_kind": kind, "method": method, "dist": float(np.linalg.norm(cmd)),
                                       "error": r.error, "reached": r.reached, "steps": r.steps, "cos": cos,
+                                      "px_error": px,
                                       "calls": m.calls, "sec": time.time() - t0})
             env.close()
 
@@ -257,7 +261,8 @@ def cmd_summarize(a):
             e = np.array([r["error"] for r in rs])
             print(f"{key}: n={len(rs)} error median {100 * np.median(e):.1f} cm mean {100 * e.mean():.1f} reached "
                   f"{np.mean([r['reached'] for r in rs]):.2f} cos {np.mean([r['cos'] for r in rs]):.2f} "
-                  f"steps {np.mean([r['steps'] for r in rs]):.0f}")
+                  f"steps {np.mean([r['steps'] for r in rs]):.0f}"
+                  + (f" image error median {np.median([r['px_error'] for r in rs]):.1f} px" if "px_error" in rs[0] else ""))
         else:
             print(f"{key}: n={len(rs)} success {np.mean([r['success'] for r in rs]):.2f} "
                   f"steps {np.mean([r['steps'] for r in rs]):.0f} sec/ep {np.mean([r['sec'] for r in rs]):.0f}")
