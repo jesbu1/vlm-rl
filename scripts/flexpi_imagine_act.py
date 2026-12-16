@@ -37,11 +37,12 @@ def _load_script(name):
 
 
 def groups(paths, every: int = 1, first: int = 0, limit: int | None = None) -> list[list[str]]:
-    """Branch files grouped by start state (their ``group``), every ``every``-th group from the ``first``."""
+    """Branch files grouped by start state (their directory and ``group``), every ``every``-th group from the
+    ``first``."""
     by = {}
     for p in sorted(paths):
         with np.load(p) as d:
-            by.setdefault(int(d["group"]), []).append(p)
+            by.setdefault((os.path.dirname(os.path.abspath(p)), int(d["group"])), []).append(p)
     keys = sorted(by)[first::every]
     return [by[k] for k in keys[:limit]]
 

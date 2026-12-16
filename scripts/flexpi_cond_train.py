@@ -119,7 +119,8 @@ def main():
     p.add_argument("--p-branch", type=float, default=0.7, help="share of steps that take a whole branch group")
     p.add_argument("--accum", type=int, default=6, help="samples per GPU per step (a branch group: its size)")
     p.add_argument("--action-weight", type=float, default=1.0)
-    p.add_argument("--holdout", type=int, default=24, help="branch groups held out for validation (the last ones)")
+    p.add_argument("--holdout", type=int, default=24, help="branch groups per directory held out for validation "
+                                                           "(its last ones)")
     p.add_argument("--overfit", type=int, default=0, help="train and validate on this many groups (learnability)")
     p.add_argument("--val-every", type=int, default=100)
     p.add_argument("--save-every", type=int, default=500)
@@ -172,11 +173,13 @@ def main():
 
     act_mod = _load_script("flexpi_imagine_act")
     Windows = _load_script("flexpi_wm_train").Windows
-    gs = act_mod.groups([p_ for d in a.branches for p_ in glob.glob(os.path.join(d, "*.npz"))]) if a.branches else []
-    if a.overfit:
-        train_g = val_g = gs[:a.overfit]
-    else:
-        train_g, val_g = gs[:len(gs) - a.holdout], gs[len(gs) - a.holdout:]
+    train_g, val_g = [], []
+    for d in a.branches:                            # per directory: its last --holdout groups validate
+        gs = act_mod.groups(glob.glob(os.path.join(d, "*.npz")))
+        if a.overfit:
+            train_g, val_g = train_g + gs[:a.overfit], val_g + gs[:a.overfit]
+        else:
+            train_g, val_g = train_g + gs[:len(gs) - a.holdout], val_g + gs[len(gs) - a.holdout:]
     ep_paths = sorted(p_ for d in a.episodes for p_ in glob.glob(os.path.join(d, "*.npz")))
     W = Windows(fp, [p_ for g in train_g for p_ in g] + ep_paths)
     V = Windows(fp, [p_ for g in val_g for p_ in g])
