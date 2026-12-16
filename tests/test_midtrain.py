@@ -362,3 +362,25 @@ def test_facts_names_and_entity_lines():
                             ("flat_stove_1", np.array([0.0, 0.0, 0.1]))], np.zeros(3))
     assert [x["name"] for x in lines] == ["plate", "flat stove"]
     assert np.allclose(lines[0]["offset"], [0.0, -10.0, 0.0]) and np.allclose(lines[1]["offset"], [0, 0, 10.0])
+
+
+def test_forgetting_benchmark_scoring():
+    spec = importlib.util.spec_from_file_location("midtrain_forgetting", os.path.join(ROOT, "scripts",
+                                                                                      "midtrain_forgetting.py"))
+    fg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fg)
+    cv = {"bench": "cvbench", "task": "Count", "type": "2D", "source": "ADE20K", "answer": "(C)"}
+    assert fg.score(cv, "(C) 1") and fg.score(cv, "C") and not fg.score(cv, "The answer is (B).")
+    yn = {"bench": "robospatial", "task": "configuration", "answer": "Yes"}
+    assert fg.score(yn, "Yes, it is.") and not fg.score(yn, "no")
+    mask = np.zeros((10, 20), np.uint8)
+    mask[5:, :10] = 255
+    ctx = {"bench": "robospatial", "task": "context"}
+    assert fg.score(ctx, "[(0.2, 0.8), (0.9, 0.1)]", mask) and not fg.score(ctx, "[(0.9, 0.1)]", mask)
+    assert fg.score(ctx, '[{"point_2d": [200, 800]}]', mask)                     # 0-1000 coordinates
+    rows = [{**cv, "ok": True}, {**cv, "source": "COCO", "ok": False},
+            {"bench": "cvbench", "task": "Depth", "type": "3D", "source": "Omni3D", "ok": True},
+            {**yn, "ok": True}, {"bench": "robospatial", "task": "compatibility", "ok": False}, {**ctx, "ok": True}]
+    s = fg.summarize(rows)
+    assert s["cvbench/score"] == pytest.approx((0.5 + 1.0) / 2) and s["robospatial/mean"] == pytest.approx(2 / 3)
+    assert s["n/cvbench/Count"] == 2
