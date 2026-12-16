@@ -1,0 +1,246 @@
+"""Train Flex-π's command-conditioned imagination (``vlmrl.flexpi.cond``) on recorded windows.
+
+Runs in Flex-π's environment. A sample is a 32-step window (``scripts/flexpi_wm_train.Windows``: the first frame, the
+32 executed actions, 8 later frames at stride 4), labelled in hindsight with the hand's realized displacement and
+gripper at each future latent frame (``cond.window_command``). Flex-π's flow-matching losses on all four streams in
+its joint regime (the action stream reads the whole visual future, at independent noise levels, so its
+inverse-dynamics reading stays trained on the futures the conditioned model makes), the visual streams' noise levels
+drawn with ``--shift`` (Flex-π's 6 puts most samples where the command barely matters). ``--p-uncond`` of the samples
+drop the command (classifier-free guidance at inference). Trains the new command embedding (``--embed-lr``) and,
+with ``--rank`` > 0, LoRA adapters on the video expert's attention and FFN Linears (the action expert as released).
+
+Branch groups (``flexpi_collect.py --branch``: one state, K different moves) are the counterfactuals that make the
+command matter; ``--p-branch`` of the steps take a whole group (K samples from one state). Validation on held-out
+groups: the video loss at fixed noise levels with each branch's own command against another branch's, the same noise
+(a model that uses the command fits its own better). Several GPUs: ``torchrun --nproc-per-node N``.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import importlib.util
+import os
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+
+def _load_script(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def shifted(u: torch.Tensor, shift: float) -> torch.Tensor:
+    return shift * u / (1 + (shift - 1) * u)
+
+
+def losses(fp, sample: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3.0, action: bool = True,
+           gen: torch.Generator | None = None) -> dict:
+    """Flow-matching losses of one window (batch 1) in the joint regime, conditioned on ``cmd`` [1, F, DIN] (None:
+    unconditioned). ``t_vis``: a fixed visual noise level (validation) instead of a sampled one."""
+    from flexpi.models.flexpi import _action_mse_per_step
+
+    from vlmrl.flexpi.imagine import joint
+    m = fp.model
+    with torch.no_grad():
+        inp = m.build_inputs(sample)
+    x0 = {"v": inp["input_latents"], "d": inp["dino_features"], "p": inp["pointmap_raw"],
+          "a": m._zero_padded_action(inp["action"].to(fp.device, torch.bfloat16))}
+    dev = fp.device
+    rnd = lambda shape: torch.rand(shape, generator=gen).to(dev) if gen is not None else torch.rand(shape, device=dev)
+    s = {k: (torch.full((1,), float(t_vis), device=dev) if t_vis is not None else shifted(rnd((1,)), shift))
+         for k in ("v", "d", "p")}
+    s["a"] = rnd((1,))
+    noise = {k: (torch.randn(v.shape, generator=gen).to(dev, v.dtype) if gen is not None else torch.randn_like(v))
+             for k, v in x0.items()}
+    xt = {k: ((1 - s[k].view(-1, *[1] * (x0[k].ndim - 1))) * x0[k].float()
+              + s[k].view(-1, *[1] * (x0[k].ndim - 1)) * noise[k].float()).to(torch.bfloat16) for k in x0}
+    for k in ("v", "d", "p"):
+        xt[k][:, :, 0:1] = x0[k][:, :, 0:1]
+    xt["a"] = m._zero_padded_action(xt["a"])
+    n = m.infer_video_scheduler.num_train_timesteps
+    T = {k: (s[k] * n).to(torch.bfloat16) for k in s}
+    with joint(m):
+        pv, pd, pp, pa = m._predict_joint_noise_unified_impl(
+            latents_video=xt["v"], latents_dino=xt["d"], latents_pointmap=xt["p"], latents_action=xt["a"],
+            timestep_video=T["v"], timestep_dino=T["d"], timestep_pointmap=T["p"], timestep_action=T["a"],
+            context=inp["context"], context_mask=inp["context_mask"],
+            fuse_vae_embedding_in_latents=inp["fuse_vae_embedding_in_latents"], cmd=cmd)
+    tgt = {k: noise[k].float() - x0[k].float() for k in x0}
+    out = {"video": m.loss_lambda_video * F.mse_loss(pv[:, :, 1:].float(), tgt["v"][:, :, 1:]),
+           "dino": m.loss_lambda_dino * F.mse_loss(pd[:, :, 1:].float(), tgt["d"][:, :, 1:]),
+           "pointmap": m.loss_lambda_pointmap * F.mse_loss(pp[:, :, 1:].float(), tgt["p"][:, :, 1:])}
+    if action:
+        pad = getattr(m, "_action_dim_mask", None)
+        pad = None if pad is None else pad.to(dev).reshape(1, -1)
+        out["action"] = m.loss_lambda_action * _action_mse_per_step(pa, m._zero_padded_action(tgt["a"].to(pa.dtype)),
+                                                                    pad).mean()
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--ckpt", required=True)
+    p.add_argument("--intrinsics", required=True)
+    p.add_argument("--branches", nargs="*", default=[], help="directories of flexpi_collect.py --branch files")
+    p.add_argument("--episodes", nargs="*", default=[], help="directories of flexpi_collect.py episodes")
+    p.add_argument("--out", required=True, help="checkpoint file (cond.save)")
+    p.add_argument("--init", default=None, help="continue from this checkpoint")
+    p.add_argument("--steps", type=int, default=2000)
+    p.add_argument("--lr", type=float, default=1e-4, help="LoRA learning rate")
+    p.add_argument("--embed-lr", type=float, default=1e-3)
+    p.add_argument("--rank", type=int, default=32, help="LoRA rank on the video expert (0: the embedding only)")
+    p.add_argument("--shift", type=float, default=3.0)
+    p.add_argument("--p-uncond", type=float, default=0.1)
+    p.add_argument("--p-branch", type=float, default=0.7, help="share of steps that take a whole branch group")
+    p.add_argument("--accum", type=int, default=6, help="samples per GPU per step (a branch group: its size)")
+    p.add_argument("--action-weight", type=float, default=1.0)
+    p.add_argument("--holdout", type=int, default=24, help="branch groups held out for validation (the last ones)")
+    p.add_argument("--overfit", type=int, default=0, help="train and validate on this many groups (learnability)")
+    p.add_argument("--val-every", type=int, default=100)
+    p.add_argument("--save-every", type=int, default=500)
+    p.add_argument("--seed", type=int, default=0)
+    a = p.parse_args()
+
+    from vlmrl.flexpi import cond
+    from vlmrl.flexpi.runtime import FlexPi
+    world, rank = int(os.environ.get("WORLD_SIZE", 1)), int(os.environ.get("RANK", 0))
+    if world > 1:
+        import datetime
+
+        import torch.distributed as dist
+        torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
+        dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=60))
+    log = print if rank == 0 else (lambda *x, **k: None)
+    torch.manual_seed(a.seed + rank)
+    rng = np.random.default_rng(a.seed + rank)
+    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, device=f"cuda:{int(os.environ.get('LOCAL_RANK', 0))}")
+    m = fp.model
+    cond.enable_command_conditioning(m)
+    if a.rank > 0 and not a.init:
+        from flexpi.models.lora import LoRASpec, inject_lora
+        inject_lora(m, LoRASpec(rank=a.rank, alpha=a.rank, target_modules={
+            "video": r"blocks\.\d+\.((self_attn|cross_attn)\.[qkvo]|ffn\.[02])"}), seed=a.seed)
+    if a.init:
+        cond.load(m, a.init)
+    m.requires_grad_(False)
+    for n_, q in m.named_parameters():
+        q.requires_grad_(n_.endswith(("lora_A", "lora_B")) or ".cmd_embed." in n_)
+    m.to(fp.device)
+    m.mot.train()
+    params = [q for q in m.parameters() if q.requires_grad]
+    if world > 1:
+        for q in params:
+            dist.broadcast(q.data, 0)
+    emb = [q for n_, q in m.named_parameters() if q.requires_grad and ".cmd_embed." in n_]
+    rest = [q for n_, q in m.named_parameters() if q.requires_grad and ".cmd_embed." not in n_]
+    log(f"trainable: embedding {sum(q.numel() for q in emb) / 1e6:.1f}M, adapters {sum(q.numel() for q in rest) / 1e6:.1f}M "
+        f"on {world} GPU(s)", flush=True)
+
+    act = _load_script("flexpi_imagine_act")
+    Windows = _load_script("flexpi_wm_train").Windows
+    gs = act.groups([p_ for d in a.branches for p_ in glob.glob(os.path.join(d, "*.npz"))]) if a.branches else []
+    if a.overfit:
+        train_g = val_g = gs[:a.overfit]
+    else:
+        train_g, val_g = gs[:len(gs) - a.holdout], gs[len(gs) - a.holdout:]
+    ep_paths = sorted(p_ for d in a.episodes for p_ in glob.glob(os.path.join(d, "*.npz")))
+    W = Windows(fp, [p_ for g in train_g for p_ in g] + ep_paths)
+    V = Windows(fp, [p_ for g in val_g for p_ in g])
+    by_file = {}
+    for k, (i, f) in enumerate(W.index):
+        by_file.setdefault(W.paths[i], []).append(k)
+    groups0 = [[by_file[p_][0] for p_ in g if p_ in by_file] for g in train_g]    # each branch's window at frame 0
+    groups0 = [g for g in groups0 if len(g) > 1]
+    log(f"{len(W)} training windows ({len(groups0)} branch groups, {len(ep_paths)} episodes), validation "
+        f"{len(val_g)} groups", flush=True)
+
+    def features(Wx, k):
+        i, f = Wx.index[k]
+        return torch.as_tensor(cond.window_command(fp, Wx._episode(i)["state"], f0=f), dtype=torch.float32)[None]
+
+    opt = torch.optim.AdamW([{"params": rest, "lr": a.lr}, {"params": emb, "lr": a.embed_lr}], weight_decay=0.0)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 100))
+    vgroups = []
+    for g in val_g:
+        ks = [k for k, (i, f) in enumerate(V.index) if f == 0 and V.paths[i] in g]
+        if len(ks) > 1:
+            vgroups.append(ks)
+
+    def validate(levels=(0.5, 0.8)):
+        """Video loss with each held-out branch's own command vs the next branch's (same noise), per noise level."""
+        m.mot.eval()
+        res = {lv: ([], []) for lv in levels}
+        with torch.no_grad():
+            for j in range(rank, len(vgroups), world):
+                ks = vgroups[j]
+                for r, k in enumerate(ks):
+                    s = V.sample(k)
+                    own, other = features(V, k), features(V, ks[(r + 1) % len(ks)])
+                    for lv in levels:
+                        for c, acc in ((own, res[lv][0]), (other, res[lv][1])):
+                            gen = torch.Generator().manual_seed(1000 * j + r)
+                            with torch.autocast("cuda", dtype=torch.bfloat16):
+                                acc.append(float(losses(fp, s, c.to(fp.device), t_vis=lv, action=False, gen=gen)["video"]))
+        m.mot.train()
+        out = {}
+        for lv, (own, other) in res.items():
+            if world > 1:
+                parts = [None] * world
+                dist.all_gather_object(parts, (own, other))
+                own, other = sum((q[0] for q in parts), []), sum((q[1] for q in parts), [])
+            own, other = np.array(own), np.array(other)
+            if len(own):
+                out[lv] = {"own": round(float(own.mean()), 5), "other": round(float(other.mean()), 5),
+                           "rel_gap": round(float((other.mean() - own.mean()) / other.mean()), 4),
+                           "own_lower": round(float(np.mean(own < other)), 3)}
+        return out
+
+    log("val before", validate(), flush=True)
+    t0, hist = time.time(), []
+    for step in range(1, a.steps + 1):
+        opt.zero_grad(set_to_none=True)
+        if groups0 and rng.random() < a.p_branch:
+            g = groups0[int(rng.integers(len(groups0)))]
+            ks = [g[int(i)] for i in rng.permutation(len(g))][:a.accum]
+        else:
+            ks = [int(rng.integers(len(W))) for _ in range(a.accum)]
+        tot = {}
+        for k in ks:
+            c = None if rng.random() < a.p_uncond else features(W, k).to(fp.device)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                ls = losses(fp, W.sample(k), c, shift=a.shift, action=a.action_weight > 0)
+            if "action" in ls:
+                ls["action"] = ls["action"] * a.action_weight
+            (sum(ls.values()) / len(ks)).backward()
+            for kk, v in ls.items():
+                tot.setdefault(kk, []).append(float(v))
+        if world > 1:
+            for q in params:
+                if q.grad is None:
+                    q.grad = torch.zeros_like(q)
+                dist.all_reduce(q.grad)
+                q.grad /= world
+        gn = float(torch.nn.utils.clip_grad_norm_(params, 1.0))
+        opt.step()
+        sched.step()
+        tot["gnorm"] = [gn]
+        hist.append(tot)
+        if step % 25 == 0:
+            keys = sorted({k for h in hist[-25:] for k in h})
+            log(f"step {step} {time.time() - t0:.0f}s " + " ".join(
+                f"{k} {np.mean([x for h in hist[-25:] for x in h.get(k, [])]):.4f}" for k in keys), flush=True)
+        if step % a.val_every == 0 or step == a.steps:
+            log(f"val step {step}", validate(), flush=True)
+        if (step % a.save_every == 0 or step == a.steps) and rank == 0:
+            cond.save(m, a.out, step=step, args=vars(a))
+            log(f"saved {a.out} at step {step}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

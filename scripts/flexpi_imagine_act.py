@@ -65,11 +65,13 @@ class Group:
             futs.append(f)
         self.anc = {k: torch.cat([a[k] for a in anc]) for k in anc[0]}
         self.fut = {k: torch.cat([f[k] for f in futs]) for k in futs[0]}
-        self.disp_exec, self.disp_real, self.end, self.frames, self.meta = [], [], [], [], []
+        self.disp_exec, self.disp_real, self.end, self.frames, self.meta, self.cmd = [], [], [], [], [], []
         T = horizon // 4
+        from vlmrl.flexpi.cond import window_command
         for k in idx:
             i, _ = W.index[k]
             d = W._episode(i)
+            self.cmd.append(window_command(fp, d["state"]))
             self.disp_exec.append((d["action"][:horizon, :3].astype(np.float64) * GAIN).sum(0))
             self.disp_real.append(d["state"][T, :3] - d["state"][0, :3])
             self.end.append(d["state"][T, :3].astype(np.float64))
@@ -79,6 +81,7 @@ class Group:
             self.meta.append({"file": os.path.basename(W.paths[i]), "suite": str(d["suite"]), "task": int(d["task_id"]),
                               "branch": int(d["branch"])})
         self.disp_exec, self.disp_real, self.end = map(np.stack, (self.disp_exec, self.disp_real, self.end))
+        self.cmd = torch.as_tensor(np.stack(self.cmd), dtype=torch.float32)
 
 
 def composite(fp, inp) -> np.ndarray:
@@ -99,6 +102,9 @@ def own_closer(pred: np.ndarray, truth: np.ndarray) -> list[float]:
 def _setup(a):
     from vlmrl.flexpi.runtime import FlexPi
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, seed=a.seed, adapter=a.adapter)
+    if getattr(a, "cond", None):
+        from vlmrl.flexpi import cond
+        cond.load(fp.model, a.cond)
     gs = groups(glob.glob(os.path.join(a.data, "*.npz")), every=a.every, first=a.first, limit=a.groups)
     W = _load_script("flexpi_wm_train").Windows(fp, [p for g in gs for p in g])
     return fp, W, gs
@@ -144,14 +150,16 @@ def cmd_steer(a):
         g = Group(fp, W, paths, fp.horizon)
         n = np.full(g.n, fp.horizon)
         real_ro = ro(np.stack([f[-1] for f in g.frames])) if readout is not None else None
-        for sc in a.scales:
+        settings = [(sc, 1.0) for sc in a.scales] if not a.cond else [(0.0, w) for w in a.cfgs]
+        for sc, w in settings:
             t0 = time.time()
-            gen = torch.Generator().manual_seed(a.seed + gi)              # the same noise for every scale
+            gen = torch.Generator().manual_seed(a.seed + gi)              # the same noise for every setting
             log = []
+            anc = {**g.anc, "cmd": g.cmd.to(fp.device)} if a.cond else g.anc
             guide = None if sc == 0 else Guide(disp=g.disp_real, n=n, scale=sc, iters=a.iters, until=a.until)
             with torch.no_grad() if guide is None else torch.enable_grad():
-                x = imagine(fp, g.anc, steps=a.steps, guide=guide, gen=gen, log=log)
-            ch = act(fp, g.anc, x, 0.0, gen=gen)
+                x = imagine(fp, anc, steps=a.steps, guide=guide, gen=gen, log=log, cfg=w)
+            ch = act(fp, anc, x, 0.0, gen=gen)
             frames = fp.decode(x["v"])
             sec = time.time() - t0
             disp = (ch[:, :, :3].astype(np.float64) * GAIN).sum(1)
@@ -164,7 +172,7 @@ def cmd_steer(a):
             oc_hand = own_closer(hand, g.end) if hand is not None else [None] * g.n
             for j in range(g.n):
                 others = [k for k in range(g.n) if k != j]
-                rec = {**g.meta[j], "group": gi, "scale": sc, "sec": sec / g.n,
+                rec = {**g.meta[j], "group": gi, "scale": sc if not a.cond else f"cfg{w}", "sec": sec / g.n,
                        "act_err_cm": 100 * float(np.linalg.norm(disp[j] - g.disp_real[j])), "act_own_closer": oc_act[j],
                        "hand_own_closer": oc_hand[j], "real_cm": 100 * float(np.linalg.norm(g.disp_real[j])),
                        "guide_err_cm_first": 100 * float(log[0][j]) if log else None,
@@ -179,10 +187,132 @@ def cmd_steer(a):
                     rec["readout_real_err_cm"] = 100 * float(np.linalg.norm(real_ro[j] - g.end[j]))
                 _write(a.out, rec)
             if a.save_frames and gi < a.save_frames:
-                np.savez_compressed(os.path.splitext(a.out)[0] + f"_g{gi}_s{sc}.npz", imagined=frames,
+                np.savez_compressed(os.path.splitext(a.out)[0] + f"_g{gi}_s{sc}_w{w}.npz", imagined=frames,
                                     real=np.stack(g.frames), disp_real=g.disp_real)
         print(f"group {gi + 1}/{len(gs)} done", flush=True)
     summarize(a.out, "scale")
+
+
+def _mover_exec(env, state, text, fp, target, radius: float = 0.03, stride: int = 4, frames: int = 9):
+    """Execute a move with the deployed controller (``trust`` steering, closed loop, ``Mover``) from a saved state;
+    returns the observations every ``stride`` steps (padded with the last to ``frames``) and the hand path."""
+    from vlmrl.flexpi.libero_sim import Mover, eef, restore
+    obs = restore(env, state)
+    mover = Mover(env, text, "trust", fp, radius=radius)
+    seen = [obs]
+    step = mover._step
+
+    def recording(a):
+        o = step(a)
+        seen.append(o)
+        return o
+
+    mover._step = recording
+    mover.move(obs, target)
+    obs_list = seen[::stride][:frames]
+    obs_list += [seen[-1]] * (frames - len(obs_list))
+    return obs_list, np.stack([eef(o) for o in seen])
+
+
+def cmd_sim(a):
+    """In the simulator: from LIBERO states (benchmark starts after 0-``--warm`` policy steps), two moves A and B
+    (6-12 cm, at least ~120 degrees apart). Per method, each move's chunk is executed open loop (32 steps) from the
+    same state: ``ita`` imagines the move's future (guided, ``--scale``) and acts on it; ``trust`` is the trust-steered
+    chunk (imagined by Flex-π's free generation); ``trust_mover`` executes the move with the deployed controller
+    (trust steering, closed loop) instead; ``cond_trust`` the same, imagined by the command-conditioned model
+    (``--cond``, ``--cfg``); ``cond_ita`` acts on that conditioned imagination (open loop). Reports command following (the real end
+    against the command), consistency (the imagined hand / frames against the same chunk's real outcome) and
+    sensitivity (closer to its own move's real outcome than to the other's)."""
+    from vlmrl.flexpi.cond import command_features
+    from vlmrl.flexpi.imagine import act, imagine, imagine_then_act
+    from vlmrl.flexpi.libero_sim import Mover, eef, libero_task, settle, snapshot
+    from vlmrl.flexpi.runtime import FlexPi, split_views
+    from vlmrl.flexpi.steer import Steer
+    probe = _load_script("flexpi_imagine_probe")
+    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, seed=a.seed, libero_root=a.libero_root)
+    if a.cond:
+        from vlmrl.flexpi import cond
+        cond.load(fp.model, a.cond)
+    readout = probe.Readout().cuda().eval()
+    readout.load_state_dict(torch.load(a.readout, map_location="cuda"))
+    ro = lambda fr: readout(torch.as_tensor(np.asarray(fr)).cuda()).detach().cpu().numpy().astype(np.float64)
+    rng = np.random.default_rng(a.seed)
+    H = fp.horizon
+    for suite in a.suites:
+        for task_id in a.tasks:
+            env, text, inits = libero_task(suite, task_id, a.seed)
+            prompt = fp.prompt(text)
+            for k in range(a.states):
+                env.reset()
+                obs = settle(env, env.set_init_state(inits[k % len(inits)]), 30)
+                obs, _ = Mover(env, text, "policy", fp).policy_steps(obs, int(rng.integers(0, a.warm + 1)))
+                state = snapshot(env)
+                start = eef(obs)
+                inp = fp.inputs_from_libero(obs, env)
+                grip = 1.0 if obs["robot0_gripper_qpos"][0] < 0.035 else -1.0
+                dA = rng.normal(size=3)
+                dA = dA / np.linalg.norm(dA) * rng.uniform(0.06, 0.12)
+                dB = rng.normal(size=3)
+                dB -= max(0.0, dB @ dA / (dA @ dA) + 0.5) * dA
+                dB = dB / np.linalg.norm(dB) * rng.uniform(0.06, 0.12)
+                disp = np.stack([dA, dB])
+                cmd = Steer(disp=disp, n=np.array([H, H]), grip=np.array([grip, grip]), method="trust", seg=None)
+                for method in a.methods:
+                    gen = torch.Generator().manual_seed(a.seed + 1000 * task_id + k)
+                    fp.gen.manual_seed(a.seed + 1000 * task_id + k)
+                    t0 = time.time()
+                    anc = fp.anchors([inp], [prompt], samples=2)
+                    if method.startswith("cond"):
+                        anc["cmd"] = torch.as_tensor(command_features(fp, disp, np.array([H, H]), np.array([grip, grip])),
+                                                     dtype=torch.float32, device=fp.device)
+                    chunks = None
+                    if method == "ita":
+                        out = imagine_then_act(fp, anc, cmd, steps=a.steps, guide_scale=a.scale, guide_iters=a.iters,
+                                               act_steer=cmd if a.act_trust else None, gen=gen)
+                        chunks, frames = out["action"], fp.decode(out["latents"]["v"])
+                    elif method.startswith("cond"):
+                        with torch.no_grad():
+                            x = imagine(fp, anc, steps=a.steps, gen=gen, cfg=a.cfg)
+                            if method == "cond_ita":
+                                chunks = act(fp, anc, x, 0.0, steer=cmd if a.act_trust else None, gen=gen)
+                        frames = fp.decode(x["v"])
+                    else:
+                        frames = fp.imagine([inp], [prompt], samples=2)["frames"]
+                        if method == "trust":
+                            chunks = fp.chunks([inp, inp], [prompt, prompt], cmd)
+                    sec = time.time() - t0
+                    real = []
+                    for j in range(2):
+                        if chunks is not None:                          # the chunk open loop
+                            obs_list, path = probe._gt_chunk(env, state, chunks[j])
+                        else:                                           # the deployed controller: trust, closed loop
+                            obs_list, path = _mover_exec(env, state, text, fp, start + disp[j], a.radius)
+                        real.append({"frames": np.stack([composite(fp, fp.inputs_from_libero(o, env)) for o in obs_list]),
+                                     "end": path[-1], "path": path})
+                    ends = np.stack([r["end"] for r in real])
+                    hand = ro(frames[:, -1])
+                    real_ro = ro(np.stack([r["frames"][-1] for r in real]))
+                    oc = own_closer(hand, ends)
+                    for j, name in enumerate("AB"):
+                        o = 1 - j
+                        T = min(frames.shape[1], real[j]["frames"].shape[0])
+                        ps = {f"psnr_{view}_{ref}": float(np.mean([psnr(split_views(frames[j, t])[view],
+                                                                       split_views(real[r]["frames"][t])[view])
+                                                                  for t in range(1, T)]))
+                              for view in ("agentview", "wrist") for ref, r in (("own", j), ("other", o))}
+                        rec = {"suite": suite, "task": task_id, "state": k, "method": method, "move": name,
+                               "sec": sec / 2, "cmd_cm": 100 * float(np.linalg.norm(disp[j])),
+                               "follow_err_cm": 100 * float(np.linalg.norm(ends[j] - (start + disp[j]))),
+                               "real_disp_cos": float((ends[j] - start) @ disp[j] / (np.linalg.norm(ends[j] - start)
+                                                                                      * np.linalg.norm(disp[j]) + 1e-9)),
+                               "consist_hand_cm": 100 * float(np.linalg.norm(hand[j] - ends[j])),
+                               "readout_real_cm": 100 * float(np.linalg.norm(real_ro[j] - ends[j])),
+                               "hand_own_closer": oc[j],
+                               "real_sep_cm": 100 * float(np.linalg.norm(ends[0] - ends[1])), **ps}
+                        _write(a.out, rec)
+                        print(json.dumps(rec), flush=True)
+            env.close()
+    summarize(a.out, "method")
 
 
 def summarize(path, by: str):
@@ -220,14 +350,34 @@ def main():
     q.add_argument("--steps", type=int, default=8)
     q.add_argument("--until", type=float, default=0.0)
     q.add_argument("--readout", default=None)
+    q.add_argument("--cond", default=None, help="a command-conditioned model (flexpi_cond_train.py): imagine each "
+                                                 "branch's own hindsight command instead of guiding")
+    q.add_argument("--cfgs", type=float, nargs="+", default=[1.0, 2.0], help="classifier-free guidance weights (--cond)")
     q.add_argument("--save-frames", type=int, default=0, help="save the imagined and real frames of this many groups")
+    m = sub.add_parser("sim")
+    for k in ("--repo", "--ckpt", "--intrinsics", "--out", "--readout"):
+        m.add_argument(k, required=True)
+    m.add_argument("--libero-root", default=None, help="a LIBERO tree (e.g. LIBERO-PRO for its perturbed suites)")
+    m.add_argument("--suites", nargs="+", default=["libero_spatial"])
+    m.add_argument("--tasks", type=int, nargs="+", default=[0, 1])
+    m.add_argument("--states", type=int, default=2)
+    m.add_argument("--warm", type=int, default=60)
+    m.add_argument("--methods", nargs="+", default=["ita", "trust"])
+    m.add_argument("--scale", type=float, default=0.2)
+    m.add_argument("--iters", type=int, default=1)
+    m.add_argument("--steps", type=int, default=8)
+    m.add_argument("--act-trust", action="store_true", help="also trust-project the acted chunk onto the command")
+    m.add_argument("--cond", default=None, help="a command-conditioned model (flexpi_cond_train.py) for cond_* methods")
+    m.add_argument("--cfg", type=float, default=1.0)
+    m.add_argument("--radius", type=float, default=0.03)
+    m.add_argument("--seed", type=int, default=0)
     s = sub.add_parser("summarize")
     s.add_argument("path")
     s.add_argument("--by", default="level")
     a = p.parse_args()
     if a.cmd == "summarize":
         return summarize(a.path, a.by)
-    {"idm": cmd_idm, "steer": cmd_steer}[a.cmd](a)
+    {"idm": cmd_idm, "steer": cmd_steer, "sim": cmd_sim}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -85,10 +85,19 @@ def _t(fp, s: float | torch.Tensor, B: int) -> torch.Tensor:
 
 
 def forward(fp, x: dict, s: dict, anc: dict):
-    """The joint forward: velocities (v, d, p, a) of latents ``x`` at per-stream noise levels ``s`` (floats or [B])."""
+    """The joint forward: velocities (v, d, p, a) of latents ``x`` at per-stream noise levels ``s`` (floats or [B]);
+    ``anc["cmd"]``: command features for a command-conditioned model (``vlmrl.flexpi.cond``)."""
     B = x["v"].shape[0]
     t = {k: _t(fp, s[k], B) for k in ("v", "d", "p", "a")}
-    return fp._joint_velocity(x, t, anc)
+    if anc.get("cmd") is None:
+        return fp._joint_velocity(x, t, anc)
+    m = fp.model
+    return m._predict_joint_noise_unified_impl(
+        latents_video=x["v"], latents_dino=x["d"], latents_pointmap=x["p"], latents_action=x["a"],
+        timestep_video=t["v"], timestep_dino=t["d"], timestep_pointmap=t["p"], timestep_action=t["a"],
+        context=anc["context"], context_mask=anc["cmask"],
+        fuse_vae_embedding_in_latents=bool(getattr(m.video_expert, "fuse_vae_embedding_in_latents", False)),
+        cmd=anc["cmd"])
 
 
 def noised(x0: torch.Tensor, s: float, gen: torch.Generator | None = None) -> torch.Tensor:
@@ -145,11 +154,14 @@ def idm_displacement(fp, a0: torch.Tensor, n) -> torch.Tensor:
 
 
 def imagine(fp, anc: dict, steps: int = 8, guide: Guide | None = None, x_init: dict | None = None,
-            s_start: float = 1.0, gen: torch.Generator | None = None, log: list | None = None) -> dict:
+            s_start: float = 1.0, gen: torch.Generator | None = None, log: list | None = None,
+            cfg: float = 1.0) -> dict:
     """Denoise a visual future (clean latents {v, d, p}, first frame clamped) from the anchors, optionally guided
     toward ``guide``'s displacement. ``x_init`` with ``s_start`` < 1: start from those latents noised to ``s_start``
     (SDEdit). The action stream is a fixed noise sample at level 1 throughout (its posterior mean is the guidance's
-    readout). ``log``: appended per step with the readout's error (m)."""
+    readout). ``log``: appended per step with the readout's error (m). With command features (``anc["cmd"]``, a
+    command-conditioned model), ``cfg`` != 1 is classifier-free guidance on the command (``uncond + cfg * (cond -
+    uncond)``)."""
     m = fp.model
     gen = gen or fp.gen
     shapes = latent_shapes(fp, anc)
@@ -172,6 +184,9 @@ def imagine(fp, anc: dict, steps: int = 8, guide: Guide | None = None, x_init: d
                 x = guide_step(fp, x, s, anc, eps_a, guide, log)
         with torch.no_grad(), joint(m):
             pv, pd, pp, _ = forward(fp, {**x, "a": eps_a}, s, anc)
+            if cfg != 1.0 and anc.get("cmd") is not None:
+                uv, ud, up, _ = forward(fp, {**x, "a": eps_a}, s, {**anc, "cmd": None})
+                pv, pd, pp = (u.float() + cfg * (c.float() - u.float()) for c, u in ((pv, uv), (pd, ud), (pp, up)))
         for k, v in (("v", pv), ("d", pd), ("p", pp)):
             x[k] = (x[k].float() + (sig[k][i + 1] - sig[k][i]) * v.float()).to(torch.bfloat16)
         x = clamp(anc, x)
