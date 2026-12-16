@@ -80,6 +80,8 @@ def test_native_model_shapes_and_steering_inputs():
     assert zz.shape == (B, 2, 4, 8, 8) and ss.shape == (B, 14)
     *_, act = sample(m, ab, 2, "policy", text, hist, past, st, target=torch.randn(B, 5), target2d=torch.randn(B, 4))
     assert act.shape == (B, 4, 7)
+    for blk in m.blocks:                    # adaLN-zero starts as the identity: make the conditioning matter
+        torch.nn.init.normal_(blk.ada[-1].weight, std=0.05)
     g = torch.Generator().manual_seed(0)
     t3 = torch.randn(B, 5)
     *_, a1 = sample(m, ab, 2, "policy", text, hist, past, st, target=t3, generator=torch.Generator().manual_seed(0))
