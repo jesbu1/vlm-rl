@@ -50,6 +50,8 @@ def collect(dirs) -> dict:
         for m in sorted(glob.glob(os.path.join(d, "*", "metrics.jsonl"))):
             run = os.path.basename(os.path.dirname(m))
             tag, _, s = run.rpartition("_")
+            if len(dirs) > 1:                     # the same tag in several eval dirs (arms): keep them apart
+                tag = f"{os.path.basename(os.path.normpath(d))}/{tag}"
             if s in ("plus0", "plus1"):
                 tasks, row = per_task(m)
                 r = res.setdefault(tag, {}).setdefault("_plus", {"tasks": {}, "reason": []})
