@@ -1,0 +1,17 @@
+# Molmo3 compatibility image (docs/training/midtraining.md, "Molmo3 as a base"): any of our images with the newer
+# libraries Ai2's Molmo3 needs (Molmo3ForConditionalGeneration: transformers >= 5.26; vLLM's implementation, with
+# LoRA, is on vLLM's main branch only), in a separate tag so the shared image and its lockfiles stay as they are:
+#   * the trainer environment's transformers upgraded in place;
+#   * a second vLLM environment (/opt/venv-vllm-next: a vLLM nightly wheel with the same transformers), which
+#     VLLM_BIN points at.
+#   docker build -f docker/Dockerfile.molmo3 --build-arg BASE=<image> -t <image:tag> docker/
+ARG BASE
+FROM ${BASE}
+ARG TRANSFORMERS=5.27.1
+RUN uv pip install --python /opt/venv-train/bin/python "transformers==${TRANSFORMERS}" \
+    && uv venv --managed-python --python 3.12 /opt/venv-vllm-next \
+    && uv pip install --python /opt/venv-vllm-next/bin/python --prerelease allow --index-strategy unsafe-best-match \
+       --extra-index-url https://wheels.vllm.ai/nightly vllm "transformers==${TRANSFORMERS}" \
+    && /opt/venv-vllm-next/bin/python -c "import vllm, transformers; print(vllm.__version__, transformers.__version__)" \
+    && /opt/venv-train/bin/python -c "import transformers; from transformers import Molmo3ForConditionalGeneration"
+ENV VLLM_BIN=/opt/venv-vllm-next/bin/vllm
