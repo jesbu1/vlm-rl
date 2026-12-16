@@ -80,6 +80,11 @@ def test_native_model_shapes_and_steering_inputs():
     assert zz.shape == (B, 2, 4, 8, 8) and ss.shape == (B, 14)
     *_, act = sample(m, ab, 2, "policy", text, hist, past, st, target=torch.randn(B, 5), target2d=torch.randn(B, 4))
     assert act.shape == (B, 4, 7)
+    g = torch.Generator().manual_seed(0)
+    t3 = torch.randn(B, 5)
+    *_, a1 = sample(m, ab, 2, "policy", text, hist, past, st, target=t3, generator=torch.Generator().manual_seed(0))
+    *_, a2 = sample(m, ab, 2, "policy", text, hist, past, st, target=t3, generator=g, guidance=3.0)
+    assert a2.shape == a1.shape and not torch.allclose(a1, a2)             # guidance on the 3-D target
     old = set(WAMDiT(WAMConfig(**TINY)).state_dict())          # a turn-level model has none of the new parameters
     assert not any(k.startswith(("cam_emb", "act_pos", "target2d", "codes")) for k in old)
 

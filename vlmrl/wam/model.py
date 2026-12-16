@@ -315,10 +315,13 @@ def _ddim(x, v, a, a_prev):
 
 @torch.no_grad()
 def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state, action=None, generator=None,
-           target=None, target2d=None, codes=None):
+           target=None, target2d=None, codes=None, guidance: float = 1.0):
     """Deterministic DDIM. ``mode="world"``: ``action`` (normalized) is given clean -> (next latent, next state,
     success logit, None). ``mode="policy"``: the observation stays pure noise -> (None, None, None, move); steered by
-    ``target`` / ``target2d`` / ``codes`` when given."""
+    ``target`` / ``target2d`` / ``codes`` when given, with classifier-free ``guidance`` on them (1: none; > 1 follows
+    the steering more than the unsteered policy would: v = v_free + w (v_steered - v_free))."""
+    steered = target is not None or target2d is not None or codes is not None
+    cfg_on = mode == "policy" and steered and guidance != 1.0
     assert mode in ("world", "policy")
     B, dev = history.shape[0], history.device
     cfg = model.cfg
@@ -336,7 +339,10 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):   # as in training
             out = model(z, a, s, t_max if mode == "policy" else tb, t0 if mode == "world" else tb,
                         text, history, past, state, target=target, target2d=target2d, codes=codes)
+            free = model(z, a, s, t_max, tb, text, history, past, state) if cfg_on else None
         vz, va, vs, logit = (o.float() for o in out)
+        if free is not None:
+            va = free[1].float() + guidance * (va - free[1].float())
         a_t = ab[t]
         a_prev = ab[ts[i + 1]] if i + 1 < steps else torch.ones((), device=dev)
         if mode == "world":

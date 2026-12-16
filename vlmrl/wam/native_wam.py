@@ -66,10 +66,10 @@ class NativeWAM:
     [L, 7] (raw), ``state`` the 14-D state (raw), ``text``, ``frame`` (the current agentview, uint8), ``cam``."""
 
     def __init__(self, checkpoint: str | dict, device: str | None = None, sample_steps: int = 10, policy_steps: int = 10,
-                 seed: int = 0, batch: int = 256, no_wrist: bool = False):
+                 seed: int = 0, batch: int = 256, no_wrist: bool = False, guidance: float = 1.0):
         """``no_wrist``: the cameras after the first zeroed in the input (as in training's ``cam_dropout``), to measure
-        what the wrist camera adds."""
-        self.no_wrist = no_wrist
+        what the wrist camera adds. ``guidance``: classifier-free guidance on the steering input (``model.sample``)."""
+        self.no_wrist, self.guidance = no_wrist, guidance
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False) if isinstance(checkpoint, str) else checkpoint
         self.dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.cfg = WAMConfig(**ck["model_cfg"])
@@ -177,7 +177,7 @@ class NativeWAM:
             t3, t2 = self.targets(ss, None if disp_cm is None else np.asarray(disp_cm)[sl],
                                   None if grip is None else np.asarray(grip)[sl], mode)
             _, _, _, a = sample(self.model, self.ab, steps or self.policy_steps, "policy", text, hist, past, st,
-                                generator=self.gen, target=t3, target2d=t2)
+                                generator=self.gen, target=t3, target2d=t2, guidance=self.guidance)
             out.append((a * self.a_std + self.a_mean).cpu().numpy())
         a = np.concatenate(out).astype(np.float32)
         a[..., :6] = np.clip(a[..., :6], -1, 1)
@@ -249,10 +249,10 @@ class NativeWAMRuntime:
     answers a batch, steered by the requests' displacements (``Steer.disp``, m) and grips per the method."""
 
     def __init__(self, checkpoint: str | None, device: str | None = None, policy_steps: int = 10, seed: int = 0,
-                 horizon: int | None = None, size: int | None = None, no_wrist: bool = False):
+                 horizon: int | None = None, size: int | None = None, no_wrist: bool = False, guidance: float = 1.0):
         """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``."""
-        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed,
-                             no_wrist=no_wrist) if checkpoint else None
+        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed, no_wrist=no_wrist,
+                             guidance=guidance) if checkpoint else None
         self.horizon = self.wam.H if self.wam else int(horizon)
         self.size = self.wam.size if self.wam else int(size)
 
