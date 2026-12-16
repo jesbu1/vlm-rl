@@ -13,7 +13,8 @@
 #      MODEL (Qwen/Qwen3.5-4B), REASON (env_kwargs.reason, default none), MAX_NEW (max_new_tokens; 256 with a
 #      reason, else 64), EXTRA (more Hydra overrides for every eval), FLEXPI_PY / FLEXPI_REPO / FLEXPI_RUN /
 #      LIBERO_PRO / LIBERO_PLUS (set by the image), HDF5 (demonstrations; not needed for evaluation), WANDB_PROJECT
-#      (log every eval run there, named eval-<tag>-<set>; unset: no wandb), VLLM_EXTRA (more `vllm serve` arguments).
+#      (log every eval run there, named eval-<tag>-<set>; unset: no wandb), VLLM_EXTRA (more `vllm serve` arguments),
+#      ROLLOUT=hf (no vLLM: the trainer's own HF generation, GEN_BATCH per call; for models vLLM cannot serve here).
 set -uo pipefail
 OUT=$1; SETS=$2; shift 2
 CODE=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,6 +24,7 @@ PORT=${PORT:-$(( ${PORT_BASE:-0} > 0 ? PORT_BASE : 8795 ))}; VLLM_PORT=${VLLM_PO
 MODEL=${MODEL:-Qwen/Qwen3.5-4B}; REASON=${REASON:-none}
 MAX_NEW=${MAX_NEW:-$([ "$REASON" = none ] && echo 64 || echo 256)}
 TRAIN_PY=${TRAIN_PY:-python}
+ROLLOUT=${ROLLOUT:-vllm}
 export PYTHONPATH=$CODE${PYTHONPATH:+:$PYTHONPATH}       # this checkout, not an installed copy
 export GIT_PYTHON_REFRESH=${GIT_PYTHON_REFRESH:-quiet}    # Flex-pi's eval module imports GitPython
 mkdir -p "$OUT"
@@ -60,6 +62,7 @@ vlm_eval() {         # $1 tag, $2 adapter, $3 name, $4 episodes, $5 eval tasks (
                ++env_kwargs.reason="$REASON" max_new_tokens="$MAX_NEW" ++env_kwargs.domain="$6")
   [ -n "$5" ] && extra+=("env_kwargs.eval_tasks=[$5]")
   [ "$2" != base ] && extra+=("init_adapter='$2'")
+  [ "$ROLLOUT" = hf ] && extra+=(rollout_backend=hf gen_batch_size="${GEN_BATCH:-32}")
   # shellcheck disable=SC2086
   CUDA_VISIBLE_DEVICES=$GPU $TRAIN_PY scripts/train.py experiment=libero_flexpi bc_steps=0 steps=0 eval_every=1 \
       model="$MODEL" "${extra[@]}" ${EXTRA:-} out_dir="$OUT/$1_$3" wandb_run_name="eval-$1-$3" \
@@ -67,14 +70,17 @@ vlm_eval() {         # $1 tag, $2 adapter, $3 name, $4 episodes, $5 eval tasks (
   echo "$1 $3: $(grep -c eval/success "$OUT/$1_$3/metrics.jsonl" 2>/dev/null || echo 0) evals"
 }
 
-GPU_UTIL=${GPU_UTIL:-0.42} MAX_LEN=${MAX_LEN:-16384} nohup scripts/launch_vllm.sh "$MODEL" "$VLLM_PORT" "$GPU" \
-    --mm-processor-cache-gb 0 ${VLLM_EXTRA:-} > "$OUT/vllm.log" 2>&1 < /dev/null &
-VP=$!
-until curl -sf "http://localhost:$VLLM_PORT/v1/models" > /dev/null; do
-  kill -0 $VP 2>/dev/null || { echo "vLLM failed"; tail -30 "$OUT/vllm.log"; exit 1; }
-  sleep 10
-done
-echo "vLLM $VP up"
+VP=""
+if [ "$ROLLOUT" != hf ]; then
+  GPU_UTIL=${GPU_UTIL:-0.42} MAX_LEN=${MAX_LEN:-16384} nohup scripts/launch_vllm.sh "$MODEL" "$VLLM_PORT" "$GPU" \
+      --mm-processor-cache-gb 0 ${VLLM_EXTRA:-} > "$OUT/vllm.log" 2>&1 < /dev/null &
+  VP=$!
+  until curl -sf "http://localhost:$VLLM_PORT/v1/models" > /dev/null; do
+    kill -0 $VP 2>/dev/null || { echo "vLLM failed"; tail -30 "$OUT/vllm.log"; exit 1; }
+    sleep 10
+  done
+  echo "vLLM $VP up"
+fi
 
 for set in ${SETS//,/ }; do
   case $set in
@@ -90,7 +96,7 @@ for set in ${SETS//,/ }; do
     *) echo "unknown set $set"; exit 1 ;;
   esac
 done
-kill $VP
+[ -n "$VP" ] && kill $VP
 for ta in "$@"; do
   for s in ${SETS//,/ }; do
     for d in "$OUT/${ta%%=*}_$s"*; do

@@ -96,6 +96,9 @@ def main():
     moved = not torch.equal(before, next(x for x in pol.model.parameters() if x.requires_grad).detach())
     res.update({"loss": float(loss), "adapter_moved": moved})
     pol.save(a.adapter_dir)
+    outs = pol.generate([s.messages[:-1] for s in samples], 64, 0.0, 1.0, 2)      # the HF rollout path
+    res["hf_replies"] = [o[:300] for o in outs]
+    print(json.dumps(res, indent=1), flush=True)
     if a.vllm_url:
         from vlmrl.vllm_client import VLLMServerGenerator
         gen = VLLMServerGenerator(a.vllm_url, a.model, a.adapter_dir + "_sync", chat_template_kwargs=ctk,
