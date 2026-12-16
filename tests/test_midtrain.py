@@ -433,6 +433,7 @@ def test_forgetting_benchmark_scoring():
     ctx = {"bench": "robospatial", "task": "context"}
     assert fg.score(ctx, "[(0.2, 0.8), (0.9, 0.1)]", mask) and not fg.score(ctx, "[(0.9, 0.1)]", mask)
     assert fg.score(ctx, '[{"point_2d": [200, 800]}]', mask)                     # 0-1000 coordinates
+    assert fg.score(ctx, "[(0.2, 0.8)]", np.stack([mask] * 3, -1))                # the mask as a decoded RGB frame
     rows = [{**cv, "ok": True}, {**cv, "source": "COCO", "ok": False},
             {"bench": "cvbench", "task": "Depth", "type": "3D", "source": "Omni3D", "ok": True},
             {**yn, "ok": True}, {"bench": "robospatial", "task": "compatibility", "ok": False}, {**ctx, "ok": True}]

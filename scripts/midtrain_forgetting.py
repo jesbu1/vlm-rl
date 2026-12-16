@@ -99,6 +99,7 @@ def score(rec: dict, reply: str, mask: np.ndarray | None = None) -> bool:
     p = first_point(reply)
     if p is None or mask is None:
         return False
+    mask = mask[..., 0] if mask.ndim == 3 else mask           # stored as an image: any channel
     h, w = mask.shape
     x, y = int(np.clip(p[0] * w, 0, w - 1)), int(np.clip(p[1] * h, 0, h - 1))
     return bool(mask[y, x] > 0)
