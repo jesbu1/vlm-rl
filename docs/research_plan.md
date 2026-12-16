@@ -1,0 +1,115 @@
+# Research plan: a reasoning VLM steering a world-action model
+
+**Goal.** The best open-source manipulation policy, by hierarchy: a VLM that reasons (in words, interleaved with its
+commands) steers a strong data-driven low-level policy, a **world-action model (WAM)** trained on demonstrations. The
+VLM is post-trained with RL **offline, inside that same WAM**: the VLM issues a command, the WAM's policy turns it into
+actions, the WAM imagines the outcome, and the WAM's own heads score it. The deployed system is the same command →
+WAM-policy path.
+
+**Why this should work.**
+
+- **The WAM is the same in training and at test time.** RL in imagination teaches the VLM to steer the very policy it
+  will run, from real observations, so it should transfer to the real world better than sim-to-real, where the
+  training environment is not the deployment one.
+- **What is hard to simulate can live in the world model:** contact-rich, deformable or poorly modelled physics,
+  learned from data rather than hand-built.
+- **Steering a WAM may be the faster route to dexterity** than a VLM emitting raw action tokens or a learned set of
+  discrete action tokens; such tokens can also be tied into the WAM as steering inputs.
+- **RL-trained reasoning** is expected to make the whole system generalize much better, so every stage encourages it.
+
+## What has to be true
+
+| # | Claim | Evidence so far |
+|---|---|---|
+| 1 | One model is both a strong steerable policy and a faithful imaginer of its own steered execution | Flex-π steers well (trust region) but its imagination ignores commands, even after fine-tunes; our WAM imagines given moves on unseen tasks but its steered policy is not yet strong |
+| 2 | RL inside it improves the real policy instead of exploiting the model | Metaworld: matches the simulator on held-out tasks (0.40 vs 0.38); LIBERO: one-move episodes flat or collapsing, a 4-move value-first run exploited the value head |
+| 3 | The reward from the WAM's heads holds out of distribution and resists gaming | a value head trained on 45 Metaworld classes ranks moves of unseen tasks 0.78; VLM judges are near chance on imagined frames |
+| 4 | RL-trained reasoning generalizes | Metaworld, RL from a base model with short reasons: held-out 0.11 → 0.30; not yet shown on LIBERO |
+| 5 | A compact steering interface is expressive enough | x / y / z + grip fails on drawers and the stove with every command-following executor so far |
+
+## Stages, exit tests and fallbacks
+
+### Stage 0: the WAM we deploy
+
+Two tracks in parallel, our own WAM (`vlmrl/wam` on native 20 Hz action chunks, human demonstrations plus
+counterfactual data) and Flex-π fine-tuned for command-conditioned imagination; NVIDIA Cosmos3-Edge if Flex-π fails.
+
+- **Go / no-go 1, the steered policy:** demonstration waypoints ≥ 0.9 in distribution; LIBERO-PRO position swaps
+  ≥ 0.7 (Flex-π `trust`'s level); median reach error ≤ 3 cm; the unsteered policy at least its data's level.
+- **Go / no-go 2, imagination of its own steered execution** (training, held-out and LIBERO-PRO states): the imagined
+  outcome is closer to its own command's real outcome than to other commands' in ≥ 0.8 of cases; imagined end positions
+  within ~3 cm (hand) / 4 cm (object) of the real ones; its reward ranks moves ≥ 0.7 against "the expert finishes;
+  success, then fewer moves".
+- **Fallback that keeps RL moving:** Flex-π `trust` executes and our WAM, trained on Flex-π's own trust-steered
+  outcomes, imagines (one shared command interface).
+
+### Stage 1: RL inside the WAM improves the real policy
+
+1. **Upper bound first:** the identical RL loop with the simulator standing in for a perfect WAM (same VLM, commands
+   and steered executor), to separate reward / horizon / RL problems from WAM errors.
+2. **RL in imagination:** 3–5 imagined moves per episode; reward = success, then value, then geometry; guards against
+   exploitation: a KL penalty to the clone or a low learning rate, a penalty on imagination disagreement, and the
+   imagined-vs-real gap logged at every evaluation.
+3. **Dyna refresh:** periodically fine-tune the WAM on the deployed policy's real episodes.
+
+**Exit test:** beats the clone on held-out tasks, LIBERO-PRO and LIBERO-PLUS by ≥ 0.05 (192 + 96 evaluation
+episodes) and is within noise of the simulator upper bound in distribution.
+
+### Stage 2: does RL in imagination transfer better than sim-to-real? (the core experiment)
+
+A target domain **R** stands in for the real world: LIBERO rendered with a fixed visual shift (camera pose,
+lighting, background and textures), generic and built by us, distinct from LIBERO-PLUS's perturbations, so that
+LIBERO-PLUS stays a zero-shot test. R is known only through its data (demonstrations replayed in R, play); its
+simulator is used only as the robot for evaluation. The training simulator **S** is standard LIBERO.
+
+| Arm | VLM RL happens in | Executes at test time | Role |
+|---|---|---|---|
+| A: sim-to-real | the simulator S (low-level policy trained on S data) | in R | the baseline to beat |
+| B: ours | the WAM trained on R data, in imagination | the same WAM, in R | the claim |
+| C: clone, no RL | – | the WAM, in R | floor |
+| D: RL in R's simulator | R directly | the WAM, in R | upper bound (impossible on a real robot) |
+
+Same tasks, the same starting clone and the same data budget in every arm; held-out tasks zero-shot. **The claim
+holds if B beats A and approaches D.**
+
+- **Phase 1: visual gap only** (demonstrations replay unchanged in R), to get a signal.
+- **Phase 2: add a generic physics gap** (object mass, friction, damping) as the stand-in for "hard to simulate"; R's
+  data then comes from executions in R (for example the steered WAM or Flex-π `trust` following demonstration
+  waypoints, successes kept), as teleoperation would on a robot.
+- **Reasoning arms** in every arm: answer only, a reason before every move, and Ora-style think-when-needed, each
+  cloned from templated rationales and then RL-trained; reasoning rate and length are logged against out-of-
+  distribution success.
+
+### Stage 3: the steering interface, and steering vs action tokens
+
+- **Interfaces into the WAM:** x / y / z + grip; a 2D image point or box (VLM-native grounding); discrete codes
+  learned from demonstrations (where Ora-BF16's ~4,096 action tokens can be re-purposed); language sub-goals. Add an
+  orientation / approach component if contact tasks still fail.
+- **The dexterity comparison:** the same VLM and tasks with (a) a compact command steering the WAM, (b) discrete codes
+  the WAM decodes, (c) the VLM emitting raw low-level action tokens itself (VLA-style), on contact-rich tasks; scored by
+  success, RL sample efficiency and latency.
+- **Each interface is scored by** an oracle ceiling (best success with ideal commands derived from demonstrations),
+  how well RL learns through it, and out-of-distribution success.
+
+### Stage 4: scale and benchmark
+
+- **Benchmarks:** LIBERO (+ PRO, PLUS, libero_10), then RoboCasa or SimplerEnv; then a real Franka with a WAM trained on
+  DROID (Cosmos3-Edge has DROID checkpoints).
+- **Baselines:** Flex-π alone, π0.5, OpenVLA-OFT; the clone; simulator RL (arm A); a frontier model steering the same
+  WAM zero-shot (the like-for-like frontier comparison); code-as-policy with a frontier model.
+
+## Fallbacks and kill criteria
+
+| If | Then |
+|---|---|
+| Neither WAM passes Stage 0 | the pair-of-models fallback, Cosmos3-Edge, or a bigger WAM with more counterfactual data |
+| RL exploits the WAM | stronger KL, disagreement penalties, shorter horizons, more real-data refresh |
+| Reasoning does not help out of distribution | a larger base model, more task diversity, a larger reasoning budget |
+| x / y / z steering caps success | learned codes or orientation commands |
+| The Ora-BF16 backbone lags Qwen3.5 | keep Qwen3.5; use Ora only through its interfaces (action tokens as steering codes, grounding) |
+
+## Protocol
+
+Held-out tasks, LIBERO-PRO and LIBERO-PLUS are evaluated zero-shot (never in any training data, WAM or policy);
+promising runs go to the plateau rule (training and held-out 3-eval means no higher than 60 steps earlier + 0.02,
+from step 120); numbers are reported with their episode counts.

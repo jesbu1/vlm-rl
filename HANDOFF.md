@@ -6,6 +6,11 @@ code.
 
 ## TL;DR
 
+- **The research plan** ([docs/research_plan.md](docs/research_plan.md)): a reasoning VLM steering a world-action model
+  (WAM), RL-trained offline inside the same WAM it is deployed with. Stages with exit tests: the WAM we deploy (a
+  steered policy that imagines its own steered execution), RL in imagination that improves the real policy, the core
+  experiment (RL in imagination vs sim-to-real under a target-domain gap, visual first), the steering interface, scale.
+
 - **Goal:** get a VLM policy to work on Metaworld **ML10 / ML45** with as little engineering as possible: no per-task
   code, only levers that apply to every task.
 - **What works (best recipe):** clone Metaworld's scripted experts with Qwen3.5-4B (LoRA), telling the policy every turn
