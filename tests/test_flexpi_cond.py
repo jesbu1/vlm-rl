@@ -8,21 +8,29 @@ from vlmrl.flexpi import cond
 
 
 class _Toy(torch.nn.Module):
-    """A model whose joint forward returns the timestep embeddings of its video and DINO tokens."""
+    """A model whose joint forward returns the timestep embeddings of its video and DINO tokens, and its video and
+    pointmap tokens (zero before conditioning)."""
 
     def __init__(self):
         super().__init__()
         self.video_expert = torch.nn.Module()
         self.video_expert.hidden_dim, self.video_expert.patch_size = 8, (1, 2, 2)
         self.video_expert.time_embedding = torch.nn.Linear(4, 8)
+        self.video_expert.pre_dit = lambda x: {"tokens": torch.zeros(x.shape[0], x.shape[2] * (x.shape[3] // 2) *
+                                                                     (x.shape[4] // 2), 8)}
         self.mot = torch.nn.Linear(1, 1)
+
+    def _embed_pointmap(self, p):
+        return torch.zeros(p.shape[0], p.shape[2] * (p.shape[3] // 2) * (p.shape[4] // 2), 8), 4, {}
 
     def _predict_joint_noise_unified_impl(self, latents_video, latents_dino, **kw):
         B, _, lt, h, w = latents_video.shape
         te = self.video_expert.time_embedding
         v = te(torch.ones(B * lt * (h // 2) * (w // 2), 4)).reshape(B, lt, -1, 8)
         d = te(torch.ones(B * latents_dino.shape[2] * latents_dino.shape[3], 4)).reshape(B, latents_dino.shape[2], -1, 8)
-        return v, d
+        tok = self.video_expert.pre_dit(latents_video)["tokens"]
+        ptok = self._embed_pointmap(latents_video)[0]
+        return v, d, tok, ptok
 
 
 def _fp():
@@ -51,18 +59,18 @@ def test_hook_conditions_future_frames_only():
     m = _Toy()
     base = m._predict_joint_noise_unified_impl
     lv, ld = torch.zeros(2, 3, 3, 4, 4), torch.zeros(2, 5, 2, 6, 1)
-    ref_v, ref_d = base(latents_video=lv, latents_dino=ld)
+    ref_v, ref_d, _, _ = base(latents_video=lv, latents_dino=ld)
     cond.enable_command_conditioning(m, device="cpu")
     c = torch.as_tensor(cond.command_features(_fp(), [[0.1, 0, 0], [0, 0, 0.05]], [32, 32], [1, -1]))
-    v, d = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld, cmd=c)
+    v, d, _, _ = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld, cmd=c)
     assert torch.allclose(v, ref_v) and torch.allclose(d, ref_d)            # zero-initialised: as released
     torch.nn.init.normal_(m.video_expert.cmd_embed.net[-1].weight)
-    v, d = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld, cmd=c)
+    v, d, _, _ = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld, cmd=c)
     assert torch.allclose(v[:, 0], ref_v[:, 0]) and torch.allclose(d[:, 0], ref_d[:, 0])      # the observation
     assert not torch.allclose(v[:, 1:], ref_v[:, 1:]) and not torch.allclose(d[:, 1], ref_d[:, 1])
     assert not torch.allclose(v[0, 2], v[1, 2])                             # per sample
     assert torch.allclose(d[:, 1, 0], v[:, 2, 0])                           # DINO's future frame: the window's end
-    v2, _ = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld)
+    v2, _, _, _ = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld)
     assert torch.allclose(v2, ref_v) and m._cmd_add is None                 # no command: as released
 
 
@@ -92,3 +100,43 @@ def test_moves_command_matches_command_features_for_one_move():
     want = np.array([0.0, 20 / 4 * 0.005, 0.0]) + d2 * min(1.0, 12 / steps_for(0.03))
     assert np.allclose(two[1, :3] * cond.SCALE, want, atol=1e-5)
     assert np.allclose(two[:, 6], [1.0, 1.0])              # closed by the first move, kept by the second
+
+
+def test_command_maps_reach_future_video_and_pointmap_tokens():
+    m = _Toy()
+    cond.enable_command_conditioning(m, device="cpu")
+    lv, ld = torch.zeros(2, 3, 3, 4, 4), torch.zeros(2, 5, 2, 6, 1)
+    maps = torch.zeros(2, 2, 3, 4, 4)
+    maps[0, 1, 0, 2, 2] = 1.0                                # one blob: sample 0, future frame 2, token (1, 1)
+    torch.nn.init.normal_(m.video_expert.cmd_map_embed.net[-1].weight)
+    _, _, tok, ptok = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld,
+                                                          cmd={"feat": None, "maps": maps})
+    tok = tok.reshape(2, 3, 2, 2, 8)
+    assert torch.allclose(tok[:, 0], torch.zeros_like(tok[:, 0]))                  # the observation untouched
+    base = tok[1, 2, 0, 0]                                                           # an empty map's addend
+    assert torch.allclose(tok[1, 1:], base.expand(2, 2, 2, 8))                     # an empty map: the same everywhere
+    assert not torch.allclose(tok[0, 2, 1, 1], base) and torch.allclose(tok[0, 2, 0, 0], base)
+    assert torch.allclose(ptok.reshape(2, 3, 2, 2, 8), tok)                          # pointmap tokens alike
+    _, _, tok0, _ = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld)
+    assert torch.allclose(tok0, torch.zeros_like(tok0))
+
+
+def test_command_images_put_the_blob_where_the_camera_sees_the_target():
+    from vlmrl.flexpi.command import project
+    T = np.eye(4)
+    T[:3, :3] = np.array([[1.0, 0, 0], [0, -1.0, 0], [0, 0, -1.0]])                 # looking down from 1 m
+    T[:3, 3] = [0.0, 0.0, 1.0]
+    K = np.array([[200.0, 0, 64], [0, 200.0, 64], [0, 0, 1]])
+    cams = {"K": K, "cam_to_world": T, "K_wrist": K, "eef_to_wrist": T @ np.diag([1, 1, 1, 1.0]), "size": 128}
+    cams["eef_to_wrist"] = np.eye(4)
+    cams["eef_to_wrist"][:3, :3] = T[:3, :3]
+    hand, target = np.array([0.0, 0.0, 0.3]), np.array([0.1, 0.05, 0.0])
+    a, w = cond.command_images(cams, hand, np.eye(3), target[None], np.array([1.0]), sigma=2.0)
+    u, v = project(target[None], K, T)[0]
+    r, c = np.unravel_index(np.argmax(a[0, :, :, 0]), a.shape[1:3])
+    assert abs(r - v) <= 1 and abs(c - (127 - u)) <= 1                              # stored: the upright view mirrored
+    assert a[0, :, :, 2].max() == a[0, :, :, 0].max()                                # closed: blue = red
+    r, c = np.unravel_index(np.argmax(a[0, :, :, 1]), a.shape[1:3])
+    hu, hv = project(hand[None], K, T)[0]
+    assert abs(r - hv) <= 1 and abs(c - (127 - hu)) <= 1                            # green: the hand now
+    assert w[0, :, :, 0].max() > 0                                                   # the wrist camera sees it too

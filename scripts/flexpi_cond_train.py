@@ -139,6 +139,10 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--cache", type=int, default=0, help="encoded windows kept on the CPU (0: encode every time)")
     p.add_argument("--action-rank", type=int, default=0, help="LoRA rank on the action expert (0: as released)")
+    p.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both"],
+                   help="the command into the timestep embeddings (feat), as maps on the future tokens, or both")
+    p.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
+    p.add_argument("--raw-pinhole", action="store_true", help="the pinhole's rows count from the raw render's top")
     p.add_argument("--diff-weight", type=float, default=0.0, help="weight of the branch-pair difference loss (the "
                                                                     "futures' command-dependent part)")
     p.add_argument("--p-idm", type=float, default=0.0, help="share of samples with a nearly clean future (noise "
@@ -173,15 +177,16 @@ def main():
         cond.load(m, a.init)
     m.requires_grad_(False)
     for n_, q in m.named_parameters():
-        q.requires_grad_(n_.endswith(("lora_A", "lora_B")) or ".cmd_embed." in n_)
+        q.requires_grad_(n_.endswith(("lora_A", "lora_B")) or ".cmd_embed." in n_ or ".cmd_map_embed." in n_)
     m.to(fp.device)
     m.mot.train()
     params = [q for q in m.parameters() if q.requires_grad]
     if world > 1:
         for q in params:
             dist.broadcast(q.data, 0)
-    emb = [q for n_, q in m.named_parameters() if q.requires_grad and ".cmd_embed." in n_]
-    rest = [q for n_, q in m.named_parameters() if q.requires_grad and ".cmd_embed." not in n_]
+    is_emb = lambda n_: ".cmd_embed." in n_ or ".cmd_map_embed." in n_
+    emb = [q for n_, q in m.named_parameters() if q.requires_grad and is_emb(n_)]
+    rest = [q for n_, q in m.named_parameters() if q.requires_grad and not is_emb(n_)]
     log(f"trainable: embedding {sum(q.numel() for q in emb) / 1e6:.1f}M, adapters {sum(q.numel() for q in rest) / 1e6:.1f}M "
         f"on {world} GPU(s)", flush=True)
 
@@ -206,16 +211,23 @@ def main():
     log(f"{len(W)} training windows ({len(groups0)} branch groups, {len(ep_paths)} episodes), validation "
         f"{len(val_g)} groups", flush=True)
 
+    cams = cond.load_cameras(a.cameras) if a.cameras else None
+    assert a.cond_mode == "feat" or cams, "--cond-mode maps / both needs --cameras"
+
     def features(Wx, k):
-        """A window's command: the commanded moves where they were recorded (a branch's window from its start),
-        the hand's realized displacement in hindsight otherwise."""
+        """A window's command (``cond.make_cmd``): the commanded moves where they were recorded (a branch's window
+        from its start), the hand's realized displacement in hindsight otherwise."""
         i, f = Wx.index[k]
         d = Wx._episode(i)
         if "moves" in d and f == 0 and int(d["move_steps"][0]) > 0:
             c = cond.moves_command(fp, d["state"], d["frame_t"], d["moves"], d["move_steps"])
         else:
             c = cond.window_command(fp, d["state"], f0=f)
-        return torch.as_tensor(c, dtype=torch.float32)[None]
+        return cond.make_cmd(fp, c[None], a.cond_mode, cams, [str(d["suite"])], d["state"][f][None],
+                             upright_pinhole=not a.raw_pinhole)
+
+    def cat_cmd(cs):
+        return {key: (None if cs[0][key] is None else torch.cat([c[key] for c in cs])) for key in cs[0]}
 
     opt = torch.optim.AdamW([{"params": rest, "lr": a.lr}, {"params": emb, "lr": a.embed_lr}], weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 100))
@@ -239,7 +251,7 @@ def main():
                         for c, acc in ((own, res[lv][0]), (other, res[lv][1])):
                             gen = torch.Generator().manual_seed(1000 * j + r)
                             with torch.autocast("cuda", dtype=torch.bfloat16):
-                                acc.append(float(losses(fp, s, c.to(fp.device), t_vis=lv, action=False, gen=gen)["video"]))
+                                acc.append(float(losses(fp, s, c, t_vis=lv, action=False, gen=gen)["video"]))
             idm = []                                   # the action expert acting on each branch's real future
             for j in range(rank, len(vgroups), world):
                 ks = vgroups[j]
@@ -248,7 +260,7 @@ def main():
                        "p": torch.cat([i["pointmap_raw"] for i in inps])}
                 anc = {k_: v[:, :, 0:1] for k_, v in fut.items()}
                 anc.update(context=torch.cat([i["context"] for i in inps]), cmask=torch.cat([i["context_mask"] for i in inps]),
-                           cmd=torch.cat([features(V, k) for k in ks]).to(fp.device))
+                           cmd=cat_cmd([features(V, k) for k in ks]))
                 ch = imagine.act(fp, anc, fut, 0.0, gen=torch.Generator().manual_seed(j))
                 pred = (ch[:, :, :3].astype(np.float64) * GAIN).sum(1)
                 real = np.stack([V._episode(V.index[k][0])["state"][8, :3] - V._episode(V.index[k][0])["state"][0, :3]
@@ -271,6 +283,21 @@ def main():
                            "own_lower": round(float(np.mean(own < other)), 3)}
         return out
 
+    if rank == 0 and a.cond_mode != "feat" and vgroups:          # the command maps over the real future, to check
+        from PIL import Image
+        k = vgroups[0][0]
+        i, f = V.index[k]
+        d = V._episode(i)
+        maps = features(V, k)["maps"][0].float().cpu()                 # [F, 3, h, w]
+        rows = []
+        for j, fr in enumerate((4, 8)):
+            rgb = fp.inputs_from_frames(d["agentview"][f + fr], d["wrist"][f + fr], d["state"][f + fr],
+                                        d["depth_agentview"][f + fr], d["depth_wrist"][f + fr])["image"][0].float()
+            rgb = ((rgb.cpu() + 1) * 127.5).permute(1, 2, 0).numpy()
+            heat = torch.nn.functional.interpolate(maps[j:j + 1], size=rgb.shape[:2], mode="nearest")[0]
+            heat = heat.permute(1, 2, 0).numpy() * 255
+            rows.append(np.clip(0.6 * rgb + 0.8 * heat, 0, 255).astype(np.uint8))
+        Image.fromarray(np.concatenate(rows, 1)).save(os.path.splitext(a.out)[0] + "_mapcheck.png")
     log("val before", validate(), flush=True)
     t0, hist = time.time(), []
     for step in range(1, a.steps + 1):
@@ -289,9 +316,9 @@ def main():
                 drawn = draw(fp, i1, shift=a.shift)
                 p1, p2 = {}, {}
                 with torch.autocast("cuda", dtype=torch.bfloat16):
-                    l1 = losses(fp, i1, features(W, k1).to(fp.device), drawn=drawn, preds=p1,
+                    l1 = losses(fp, i1, features(W, k1), drawn=drawn, preds=p1,
                                 action=a.action_weight > 0)
-                    l2 = losses(fp, i2, features(W, k2).to(fp.device), drawn=drawn, preds=p2,
+                    l2 = losses(fp, i2, features(W, k2), drawn=drawn, preds=p2,
                                 action=a.action_weight > 0)
                 diff = sum(F.mse_loss(p1[q][0] - p2[q][0], p1[q][1] - p2[q][1]) for q in ("v", "d", "p"))
                 for l_ in (l1, l2):
@@ -303,7 +330,7 @@ def main():
                     tot.setdefault(kk, []).append(float(v))
             ks = ks[2 * (len(ks) // 2):]                  # an odd one out trains alone
         for k in ks:
-            c = None if rng.random() < a.p_uncond else features(W, k).to(fp.device)
+            c = None if rng.random() < a.p_uncond else features(W, k)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 ls = losses(fp, enc_w(k), c, shift=a.shift, action=a.action_weight > 0, idm=bool(rng.random() < a.p_idm))
             if "action" in ls:

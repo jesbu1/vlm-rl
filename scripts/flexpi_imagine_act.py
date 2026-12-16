@@ -59,6 +59,8 @@ class Group:
         from vlmrl.flexpi.imagine import future_from_sample
         idx = [k for k, (i, f) in enumerate(W.index) if f == 0 and W.paths[i] in paths]
         self.n = len(idx)
+        if self.n < 2:
+            return
         anc, futs = [], []
         for k in idx:
             a, f = future_from_sample(fp, W.sample(k))
@@ -67,6 +69,7 @@ class Group:
         self.anc = {k: torch.cat([a[k] for a in anc]) for k in anc[0]}
         self.fut = {k: torch.cat([f[k] for f in futs]) for k in futs[0]}
         self.disp_exec, self.disp_real, self.end, self.frames, self.meta, self.cmd = [], [], [], [], [], []
+        self.state0 = []
         T = horizon // 4
         from vlmrl.flexpi.cond import moves_command, window_command
         for k in idx:
@@ -74,6 +77,7 @@ class Group:
             d = W._episode(i)
             self.cmd.append(moves_command(fp, d["state"], d["frame_t"], d["moves"], d["move_steps"]) if "moves" in d
                             else window_command(fp, d["state"]))           # as commanded / in hindsight
+            self.state0.append(np.asarray(d["state"][0], np.float64))
             self.disp_exec.append((d["action"][:horizon, :3].astype(np.float64) * GAIN).sum(0))
             self.disp_real.append(d["state"][T, :3] - d["state"][0, :3])
             self.end.append(d["state"][T, :3].astype(np.float64))
@@ -122,6 +126,8 @@ def cmd_idm(a):
     fp, W, gs = _setup(a)
     for gi, paths in enumerate(gs):
         g = Group(fp, W, paths, fp.horizon)
+        if g.n < 2:
+            continue
         for s in a.levels:
             gen = torch.Generator().manual_seed(a.seed + gi)
             ch = act(fp, g.anc, g.fut, s_vis=s, gen=gen)
@@ -140,9 +146,11 @@ def cmd_idm(a):
 
 
 def cmd_steer(a):
+    from vlmrl.flexpi.cond import load_cameras, make_cmd
     from vlmrl.flexpi.imagine import act, imagine, Guide
     from vlmrl.flexpi.runtime import split_views
     fp, W, gs = _setup(a)
+    cams = load_cameras(a.cameras) if getattr(a, "cameras", None) else None
     readout = None
     if a.readout:
         readout = _load_script("flexpi_imagine_probe").Readout().cuda().eval()
@@ -150,6 +158,8 @@ def cmd_steer(a):
     ro = lambda fr: readout(torch.as_tensor(fr).cuda()).detach().cpu().numpy().astype(np.float64)
     for gi, paths in enumerate(gs):
         g = Group(fp, W, paths, fp.horizon)
+        if g.n < 2:                                   # no other branch to compare with
+            continue
         n = np.full(g.n, fp.horizon)
         real_ro = ro(np.stack([f[-1] for f in g.frames])) if readout is not None else None
         settings = [(sc, 1.0) for sc in a.scales] if not a.cond else [(0.0, w) for w in a.cfgs]
@@ -157,7 +167,8 @@ def cmd_steer(a):
             t0 = time.time()
             gen = torch.Generator().manual_seed(a.seed + gi)              # the same noise for every setting
             log = []
-            anc = {**g.anc, "cmd": g.cmd.to(fp.device)} if a.cond else g.anc
+            anc = ({**g.anc, "cmd": make_cmd(fp, g.cmd.numpy(), a.cond_mode, cams, [m["suite"] for m in g.meta],
+                                             np.stack(g.state0))} if a.cond else g.anc)
             guide = None if sc == 0 else Guide(disp=g.disp_real, n=n, scale=sc, iters=a.iters, until=a.until)
             with torch.no_grad() if guide is None else torch.enable_grad():
                 x = imagine(fp, anc, steps=a.steps, guide=guide, gen=gen, log=log, cfg=w)
@@ -227,9 +238,12 @@ def cmd_sim(a):
     (``--cond``, ``--cfg``); ``cond_ita`` acts on that conditioned imagination (open loop). Reports command following (the real end
     against the command), consistency (the imagined hand / frames against the same chunk's real outcome) and
     sensitivity (closer to its own move's real outcome than to the other's)."""
-    from vlmrl.flexpi.cond import command_features
+    from robosuite.utils.transform_utils import quat2axisangle
+
+    from vlmrl.flexpi.cond import command_features, load_cameras, make_cmd
     from vlmrl.flexpi.imagine import act, imagine, imagine_then_act
     from vlmrl.flexpi.steer import steps_for
+    cams = load_cameras(a.cameras) if a.cameras else None
     from vlmrl.flexpi.libero_sim import Mover, eef, libero_task, settle, snapshot
     from vlmrl.flexpi.runtime import FlexPi, split_views
     from vlmrl.flexpi.steer import Steer
@@ -269,8 +283,9 @@ def cmd_sim(a):
                     anc = fp.anchors([inp], [prompt], samples=2)
                     if method.startswith("cond"):
                         n_cmd = steps_for(np.linalg.norm(disp, axis=1), horizon=H)      # the controller's pace
-                        anc["cmd"] = torch.as_tensor(command_features(fp, disp, n_cmd, np.array([grip, grip])),
-                                                     dtype=torch.float32, device=fp.device)
+                        st0 = np.r_[start, quat2axisangle(obs["robot0_eef_quat"]), obs["robot0_gripper_qpos"]]
+                        anc["cmd"] = make_cmd(fp, command_features(fp, disp, n_cmd, np.array([grip, grip])),
+                                              a.cond_mode, cams, [suite, suite], np.stack([st0, st0]))
                     chunks = None
                     if method == "ita":
                         out = imagine_then_act(fp, anc, cmd, steps=a.steps, guide_scale=a.scale, guide_iters=a.iters,
@@ -361,6 +376,8 @@ def main():
     q.add_argument("--cond", default=None, help="a command-conditioned model (flexpi_cond_train.py): imagine each "
                                                  "branch's own hindsight command instead of guiding")
     q.add_argument("--cfgs", type=float, nargs="+", default=[1.0, 2.0], help="classifier-free guidance weights (--cond)")
+    q.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both"])
+    q.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
     q.add_argument("--save-frames", type=int, default=0, help="save the imagined and real frames of this many groups")
     m = sub.add_parser("sim")
     for k in ("--repo", "--ckpt", "--intrinsics", "--out", "--readout"):
@@ -377,6 +394,8 @@ def main():
     m.add_argument("--act-trust", action="store_true", help="also trust-project the acted chunk onto the command")
     m.add_argument("--cond", default=None, help="a command-conditioned model (flexpi_cond_train.py) for cond_* methods")
     m.add_argument("--cfg", type=float, default=1.0)
+    m.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both"])
+    m.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
     m.add_argument("--radius", type=float, default=0.03)
     m.add_argument("--seed", type=int, default=0)
     s = sub.add_parser("summarize")
