@@ -66,7 +66,10 @@ class NativeWAM:
     [L, 7] (raw), ``state`` the 14-D state (raw), ``text``, ``frame`` (the current agentview, uint8), ``cam``."""
 
     def __init__(self, checkpoint: str | dict, device: str | None = None, sample_steps: int = 10, policy_steps: int = 10,
-                 seed: int = 0, batch: int = 256):
+                 seed: int = 0, batch: int = 256, no_wrist: bool = False):
+        """``no_wrist``: the cameras after the first zeroed in the input (as in training's ``cam_dropout``), to measure
+        what the wrist camera adds."""
+        self.no_wrist = no_wrist
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False) if isinstance(checkpoint, str) else checkpoint
         self.dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.cfg = WAMConfig(**ck["model_cfg"])
@@ -136,6 +139,9 @@ class NativeWAM:
 
     def _batch(self, states):
         hist = torch.stack([s["z"] for s in states])
+        if self.no_wrist and hist.dim() == 6:
+            hist = hist.clone()
+            hist[:, :, 1:] = 0.0
         past = (torch.as_tensor(np.stack([s["past"] for s in states]), device=self.dev) - self.a_mean) / self.a_std
         st = (torch.as_tensor(np.stack([s["state"] for s in states]), device=self.dev) - self.s_mean) / self.s_std
         st = torch.nan_to_num(st)
@@ -243,9 +249,10 @@ class NativeWAMRuntime:
     answers a batch, steered by the requests' displacements (``Steer.disp``, m) and grips per the method."""
 
     def __init__(self, checkpoint: str | None, device: str | None = None, policy_steps: int = 10, seed: int = 0,
-                 horizon: int | None = None, size: int | None = None):
+                 horizon: int | None = None, size: int | None = None, no_wrist: bool = False):
         """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``."""
-        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed) if checkpoint else None
+        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed,
+                             no_wrist=no_wrist) if checkpoint else None
         self.horizon = self.wam.H if self.wam else int(horizon)
         self.size = self.wam.size if self.wam else int(size)
 

@@ -32,7 +32,7 @@ def _fp(a):
         from vlmrl.flexpi.runtime import add_paths
         from vlmrl.wam.native_wam import NativeWAMRuntime
         add_paths(a.repo, a.libero_root)
-        return NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, seed=a.seed)
+        return NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, seed=a.seed, no_wrist=a.wam_no_wrist)
     from vlmrl.flexpi.runtime import FlexPi
     return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
 
@@ -287,6 +287,7 @@ def main():
         s.add_argument("--libero-root", default=None, help="a LIBERO tree other than Flex-π's submodule (LIBERO-PRO)")
         s.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint instead of Flex-π (wam* methods)")
         s.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+        s.add_argument("--wam-no-wrist", action="store_true", help="the WAM without its wrist camera input")
         s.add_argument("--demo-start", type=int, default=0, help="the first demonstration used (45: held out of "
                                                                  "the WAM's data)")
     sp = sub.choices["policy"]
