@@ -148,6 +148,11 @@ def encode_frames(vae: VAE, images: np.ndarray, device, batch: int = 256) -> np.
     return np.concatenate(out) if out else np.zeros((0,), np.float16)
 
 
+def side_path(shard: str, kind: str, tag: str) -> str:
+    """A per-row array cached next to a shard: ``<shard>.<kind>-<tag>.npy``."""
+    return f"{shard[:-4] if shard.endswith('.npz') else shard}.{kind}-{tag}.npy"
+
+
 def prepare_latents(paths, vae: VAE, tag: str, device, cameras=None) -> None:
     """Encode every shard whose latent cache (``<shard>.latents-<tag>.npy``; per camera ``<tag>-<cam>``, native
     shards) is missing."""
@@ -207,6 +212,13 @@ class WAMTrainConfig:
                                                   # policy-label trace); the other policy-label traces label steered
                                                   # samples only (e.g. Flex-π's exploratory episodes and branches)
     latents_on_cpu: bool = False                  # keep the frame latents in host memory (a GPU shared with others)
+    adv_tag: str = ""                             # advantage quantiles (scripts/wam_advantage.py's tag): every chunk
+                                                  # a policy label, the policy conditioned on its quantile q
+    adv_dropout: float = 0.15                     # q dropped (present = 0) with this prob.: CFG on q at inference
+    world_t_power: float = 0.0                    # > 0: world samples' observation noise skewed high,
+                                                  # t = (T - 1) * (1 - u ** p) (the model must use the chunk)
+    moved_weight: float = 1.0                     # world samples whose chunk moves the goal object (> 1 cm) weighted so
+    moved_obj_weight: float = 1.0                 # ... and, in them, the object's state dims weighted so
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
     max_gpu_gb: float | None = None               # hard cap on this process's GPU memory (a GPU shared with others:
@@ -400,6 +412,13 @@ class ChunkTransitions:
             t2.append(b)
         self.tg3, self.tg2 = T(np.stack(t3, 1)), T(np.stack(t2, 1))           # [M, S, 5], [M, S, 4]
         self.p3, self.p2 = cfg.p_target3d, cfg.p_target2d
+        ob = np.asarray(s["objects"], np.float32)[:, 0]                       # the goal object's motion per chunk
+        self.moved = T(np.nan_to_num(np.linalg.norm(ob[rows + R] - ob[rows], axis=1)))
+        if "adv_q" in s:                                  # advantage-conditioned: every chunk a policy label
+            q = np.asarray(s["adv_q"], np.float32)[rows]
+            self.adv_q = T(np.nan_to_num(q, nan=0.5))
+            self.label_ok = self.steer_ok = torch.ones_like(self.label_ok)
+        self.adv_dropout = cfg.adv_dropout
 
     def __len__(self):
         return len(self.rows)
@@ -418,6 +437,10 @@ class ChunkTransitions:
         b["goal_ok"] = torch.where((use3 + use2)[:, 0] > 0, self.steer_ok[idx], self.label_ok[idx])
         if hasattr(self, "value"):
             b["value"], b["value_ok"] = self.value[idx], self.value_ok[idx]
+        b["moved"] = self.moved[idx]
+        if hasattr(self, "adv_q"):
+            keep = (torch.rand(len(idx), device=dev, generator=generator) >= self.adv_dropout).float()
+            b["adv"] = torch.stack([self.adv_q[idx] * keep, keep], 1)
         return b
 
 
@@ -464,6 +487,9 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
         goal = ((u >= cfg.p_world + cfg.p_policy) & (u < cfg.p_world + cfg.p_policy + cfg.p_goal)
                 if "target" in b else torch.zeros(B, dtype=torch.bool, device=dev))
     t_act = torch.where(world, 0, t_act)
+    if cfg.world_t_power > 0:                   # world samples mostly at high observation noise
+        hi = ((T - 1) * (1 - rand(B) ** cfg.world_t_power)).round().long()
+        t_obs = torch.where(world, hi, t_obs)
     t_obs = torch.where(policy | goal, T - 1, t_obs)
     a0 = torch.where(policy.view(-1, *[1] * (b["act"].dim() - 1)), b["label"], b["act"])   # goal: the executed move
     goal_ok = b.get("goal_ok", torch.ones(B, device=dev))
@@ -490,10 +516,17 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
         p_drop = cfg.text_dropout if cfg.native else torch.where(goal, cfg.goal_text_dropout, cfg.text_dropout)
         text = text * (rand(B) >= p_drop).float()[:, None]
     with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+        adv = b["adv"] * (~world)[:, None].float() if "adv" in b else None
         pz, pa, ps, logit = model(z_t, a_t, s_t, t_obs, t_act, text, hist, b["past"], b["state"], level, target=target,
-                                  target2d=target2d)
-    lf = ((pz.float() - vz) ** 2).mean()
-    ls = ((ps.float() - vs) ** 2).mean()
+                                  target2d=target2d, adv=adv)
+    # contact: world samples whose chunk moves the goal object weigh more, their object dims more again
+    moved = (b["moved"] > 1.0).float() * world.float() if "moved" in b else torch.zeros(B, device=dev)
+    w = 1.0 + (cfg.moved_weight - 1.0) * moved
+    lf = (((pz.float() - vz) ** 2).flatten(1).mean(1) * w).sum() / w.sum()
+    dw = torch.ones_like(vs)
+    if vs.shape[1] >= 11:                       # native states: the goal object's position dims
+        dw[:, NATIVE_OBJ] = 1.0 + (cfg.moved_obj_weight - 1.0) * moved[:, None]
+    ls = ((((ps.float() - vs) ** 2) * dw).mean(1) * w).sum() / w.sum()
     la = (((pa.float() - va) ** 2).flatten(1).mean(1) * a_mask).sum() / a_mask.sum().clamp_min(1.0)
     wf = world.float()
     logit = logit.float()
@@ -623,6 +656,8 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     cams = list(cfg.cameras) if cfg.native else None
     prepare_latents(cfg.data, vae, tag, dev, cameras=cams)
     data = EpisodeData.load(cfg.data, images=False, latents=tag, cameras=cams)
+    if cfg.adv_tag:                              # per-row advantage quantiles (scripts/wam_advantage.py)
+        data.steps["adv_q"] = np.concatenate([np.load(side_path(p, "adv", cfg.adv_tag)) for p in cfg.data])
     tasks = cfg.tasks or (init["tasks"] if init else None)
     data = data.select(tasks)
     assert data.n_episodes > 0, "no episodes of the requested tasks"
@@ -631,6 +666,8 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     mcfg = WAMConfig(**init["model_cfg"]) if init else dataclasses.replace(
         cfg.model, latent_channels=vae.cfg.latent_channels, latent_size=vae.cfg.image_size // 2 ** vae.cfg.depth,
         **native)
+    if cfg.adv_tag and not mcfg.adv_input:       # a fine-tune adds the advantage input (zero-init: a no-op at first)
+        mcfg = dataclasses.replace(mcfg, adv_input=True)
     if init:
         cfg = dataclasses.replace(cfg, goal=init["train_cfg"].get("goal", False))
     stats = _to_np(init["stats"]) if init else (compute_native_stats if cfg.native else compute_stats)(data, cfg)
@@ -649,11 +686,12 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     val_idx = val_idx[torch.randperm(len(val_idx), generator=torch.Generator().manual_seed(0))[:cfg.val_rows].to(dev)]
 
     model = WAMDiT(mcfg).to(dev)
+    strict = not (cfg.adv_tag and not WAMConfig(**init["model_cfg"]).adv_input) if init else True
     if init:
-        model.load_state_dict(init["raw"] or init["model"])
+        model.load_state_dict(init["raw"] or init["model"], strict=strict)
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     if init:
-        ema.load_state_dict(init["model"])
+        ema.load_state_dict(init["model"], strict=strict)
     decay, no_decay = [], []
     for n, p in model.named_parameters():
         (no_decay if p.ndim < 2 else decay).append(p)

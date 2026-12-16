@@ -119,7 +119,8 @@ def run_task(job):
     from vlmrl.wam.native_wam import NativeWAMRuntime, imagine_moves, libero_inputs
     suite, tid = job["suite"], job["task_id"]
     rng = np.random.default_rng(job["seed"])
-    rt = NativeWAMRuntime(a["wam"], policy_steps=a["policy_steps"], seed=job["seed"], trust_base=a["trust_base"])
+    rt = NativeWAMRuntime(a["wam"], policy_steps=a["policy_steps"], seed=job["seed"], trust_base=a["trust_base"],
+                          q=a["q"], q_guidance=a["q_guidance"])
     w = rt.wam
     w.sample_steps = a["sample_steps"]
     env, text, inits = libero_task(suite, tid, job["seed"], hard_reset=False)
@@ -279,6 +280,8 @@ def main():
     p.add_argument("--method", default="wamtrust", help="the real executor: wamtrust | wamproject | wam")
     p.add_argument("--imagine", default="trust", help="imagination's steering: trust | project | none (learned)")
     p.add_argument("--trust-base", default="none", help="the policy projected by trust / project: none | 3d")
+    p.add_argument("--q", type=float, default=None, help="the advantage quantile asked for (adv_input WAMs)")
+    p.add_argument("--q-guidance", type=float, default=1.0)
     p.add_argument("--finish-moves", type=int, default=15)
     p.add_argument("--max-delta", type=float, default=15.0)
     p.add_argument("--max-steps", type=int, default=64, help="simulator steps per move")

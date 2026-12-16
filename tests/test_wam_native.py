@@ -282,3 +282,34 @@ def test_invert_then_sample_returns_the_action():
         *_, back = sample(m, ab, 6, "policy", text, hist, past, st, action_init=zz, obs_noise=noise)
         err[iters] = (back - a0).abs().max().item()
     assert err[5] < 1e-3 and err[5] <= err[0]
+
+
+def test_advantage_quantiles_and_the_contact_fine_tune(native_shards, native_ckpt, monkeypatch, capsys):
+    """scripts/wam_advantage.py writes per-row quantiles next to the shards; a fine-tune adds the q input (a no-op at
+    first), trains with every chunk a policy label, the world samples skewed to high noise and contact weighted."""
+    import importlib.util
+    import os
+    import sys
+    from vlmrl.wam.train import side_path
+    d, paths = native_shards
+    spec = importlib.util.spec_from_file_location("wadv", os.path.join(os.path.dirname(__file__), "..", "scripts",
+                                                                       "wam_advantage.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    monkeypatch.setattr(sys, "argv", ["x", "--wam", native_ckpt[0], "--data", ",".join(paths), "--tag", "t", "--steps", "2"])
+    m.main()
+    q = np.load(side_path(paths[0], "adv", "t"))
+    assert q.shape == (28,) and np.nanmin(q) >= 0 and np.nanmax(q) <= 1
+    cfg = _native_cfg(d, paths, native_ckpt[1])
+    cfg.init, cfg.out, cfg.adv_tag, cfg.world_t_power, cfg.moved_weight, cfg.moved_obj_weight = (
+        native_ckpt[0], str(d / "wam_adv"), "t", 2.0, 4.0, 3.0)
+    ck = torch.load(train_wam(cfg), map_location="cpu", weights_only=False)
+    assert ck["model_cfg"]["adv_input"] and any(k.startswith("adv.") for k in ck["model"])
+    mc = WAMConfig(**ck["model_cfg"])
+    model = WAMDiT(mc).eval()
+    model.load_state_dict(ck["model"])
+    B = 2
+    hist, past, st, text = torch.randn(B, 2, 2, 4, 8, 8), torch.randn(B, 1, 8, 7), torch.randn(B, 14), torch.randn(B, 384)
+    *_, act = sample(model, alpha_bars(mc), 2, "policy", text, hist, past, st, adv=torch.tensor([[1.0, 1.0]] * B),
+                     adv_guidance=1.5)
+    assert act.shape == (B, 8, 7)

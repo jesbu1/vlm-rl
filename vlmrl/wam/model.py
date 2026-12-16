@@ -78,6 +78,7 @@ class WAMConfig:
     target2d_dim: int = 0      # > 0: an image-space target (agentview point (u, v) in [-1, 1], grip, present flag)
     code_slots: int = 0        # > 0: steering by this many discrete codes (index 0 = none) ...
     code_vocab: int = 0        # ... from a codebook of this size
+    adv_input: bool = False    # the policy conditioned on its chunk's advantage quantile (q, present flag), pi1-style
 
     @property
     def n_past(self) -> int:
@@ -238,6 +239,7 @@ class WAMDiT(nn.Module):
         self.target = mlp(cfg.target_dim, d) if cfg.target_dim else None
         self.target2d = zero_mlp(cfg.target2d_dim, d) if cfg.target2d_dim else None
         self.codes = CodeEmbedding(cfg.code_slots, cfg.code_vocab, d) if cfg.code_slots else None
+        self.adv = zero_mlp(2, d) if cfg.adv_input else None
         if cfg.cameras > 1:
             self.cam_emb = nn.Parameter(torch.randn(cfg.cameras, d) * 0.02)
         if cfg.chunk > 1:
@@ -249,7 +251,7 @@ class WAMDiT(nn.Module):
         self.success_out = nn.Linear(d, 2 if cfg.value_head else 1)
 
     def forward(self, z, a, s, t_obs, t_act, text, history, past, state, hist_level=None, target=None,
-                target2d=None, codes=None):
+                target2d=None, codes=None, adv=None):
         """One denoising step. z: noisy next latent [B,C,H,W] ([B,M,C,H,W] with ``cameras`` M > 1); a: noisy move
         [B,A] ([B,L,A] with ``chunk`` L > 1); s: noisy next state [B,S]; t_obs / t_act: [B] timesteps; text [B,T];
         history [B,K,C,H,W] ([B,K,M,C,H,W]; last = current frame); past [B,P,A] ([B,P,L,A]); state [B,S]; hist_level
@@ -282,6 +284,8 @@ class WAMDiT(nn.Module):
             c = c + self.target2d(target2d)
         if self.codes is not None and codes is not None:
             c = c + self.codes(codes)
+        if self.adv is not None and adv is not None:          # [B, 2]: advantage quantile, present
+            c = c + self.adv(adv)
         for blk in self.blocks:
             x = blk(x, c)
         x = self.norm(x)
@@ -316,14 +320,16 @@ def _ddim(x, v, a, a_prev):
 @torch.no_grad()
 def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state, action=None, generator=None,
            target=None, target2d=None, codes=None, guidance: float = 1.0, x0_fn=None, action_init=None,
-           obs_noise=None):
+           obs_noise=None, adv=None, adv_guidance: float = 1.0):
     """Deterministic DDIM. ``mode="world"``: ``action`` (normalized) is given clean -> (next latent, next state,
     success logit, None). ``mode="policy"``: the observation stays pure noise -> (None, None, None, move); steered by
     ``target`` / ``target2d`` / ``codes`` when given, with classifier-free ``guidance`` on them (1: none; > 1 follows
     the steering more than the unsteered policy would: v = v_free + w (v_steered - v_free)). ``x0_fn``: edits the
     policy's clean action estimate at every step (normalized; e.g. projected onto a commanded displacement), the
     rest of the denoising then fitting the model's other channels to it. ``action_init``: the policy's starting action
-    (instead of fresh noise; e.g. ``invert``'s); ``obs_noise``: (z, s), the policy's fixed observation noise."""
+    (instead of fresh noise; e.g. ``invert``'s); ``obs_noise``: (z, s), the policy's fixed observation noise.
+    ``adv``: [B, 2] advantage quantile and present flag (``adv_input`` models), with classifier-free
+    ``adv_guidance``."""
     steered = target is not None or target2d is not None or codes is not None
     cfg_on = mode == "policy" and steered and guidance != 1.0
     assert mode in ("world", "policy")
@@ -342,12 +348,18 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
     for i, t in enumerate(ts):
         tb = t.expand(B)
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):   # as in training
-            out = model(z, a, s, t_max if mode == "policy" else tb, t0 if mode == "world" else tb,
-                        text, history, past, state, target=target, target2d=target2d, codes=codes)
-            free = model(z, a, s, t_max, tb, text, history, past, state) if cfg_on else None
+            pol = mode == "policy"
+            out = model(z, a, s, t_max if pol else tb, t0 if mode == "world" else tb,
+                        text, history, past, state, target=target, target2d=target2d, codes=codes,
+                        adv=adv if pol else None)
+            free = model(z, a, s, t_max, tb, text, history, past, state, adv=adv) if cfg_on else None
+            noq = (model(z, a, s, t_max, tb, text, history, past, state, target=target, target2d=target2d,
+                         codes=codes) if pol and adv is not None and adv_guidance != 1.0 else None)
         vz, va, vs, logit = (o.float() for o in out)
         if free is not None:
             va = free[1].float() + guidance * (va - free[1].float())
+        if noq is not None:
+            va = noq[1].float() + adv_guidance * (va - noq[1].float())
         a_t = ab[t]
         a_prev = ab[ts[i + 1]] if i + 1 < steps else torch.ones((), device=dev)
         if mode == "world":
@@ -365,7 +377,7 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
 
 @torch.no_grad()
 def invert(model: WAMDiT, ab, steps: int, a0, text, history, past, state, obs_noise, exact_iters: int = 0,
-           target=None, target2d=None):
+           target=None, target2d=None, adv=None):
     """The policy's deterministic DDIM run backwards: the noise that ``sample(..., action_init=noise)`` (same
     conditioning and ``obs_noise``) maps to the clean action ``a0`` (normalized). Each backward step re-uses the
     velocity at the less noisy point (one backward-Euler pass, ``exact_iters=0``: soft, the result stays near the
@@ -380,7 +392,7 @@ def invert(model: WAMDiT, ab, steps: int, a0, text, history, past, state, obs_no
     def v_at(a, t):
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
             return model(z, a, s, t_max, t.expand(B), text, history, past, state, target=target,
-                         target2d=target2d)[1].float()
+                         target2d=target2d, adv=adv)[1].float()
 
     def split(a, v, ab_t):
         return ab_t.sqrt() * a - (1 - ab_t).sqrt() * v, (1 - ab_t).sqrt() * a + ab_t.sqrt() * v

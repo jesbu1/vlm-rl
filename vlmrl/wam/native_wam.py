@@ -66,10 +66,13 @@ class NativeWAM:
     [L, 7] (raw), ``state`` the 14-D state (raw), ``text``, ``frame`` (the current agentview, uint8), ``cam``."""
 
     def __init__(self, checkpoint: str | dict, device: str | None = None, sample_steps: int = 10, policy_steps: int = 10,
-                 seed: int = 0, batch: int = 256, no_wrist: bool = False, guidance: float = 1.0):
+                 seed: int = 0, batch: int = 256, no_wrist: bool = False, guidance: float = 1.0,
+                 q: float | None = None, q_guidance: float = 1.0):
         """``no_wrist``: the cameras after the first zeroed in the input (as in training's ``cam_dropout``), to measure
-        what the wrist camera adds. ``guidance``: classifier-free guidance on the steering input (``model.sample``)."""
-        self.no_wrist, self.guidance = no_wrist, guidance
+        what the wrist camera adds. ``guidance``: classifier-free guidance on the steering input (``model.sample``).
+        ``q``: the advantage quantile the policy is asked for (``adv_input`` models; e.g. 1.0), with classifier-free
+        ``q_guidance``."""
+        self.no_wrist, self.guidance, self.q, self.q_guidance = no_wrist, guidance, q, q_guidance
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False) if isinstance(checkpoint, str) else checkpoint
         self.dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.cfg = WAMConfig(**ck["model_cfg"])
@@ -137,6 +140,11 @@ class NativeWAM:
         z = self.encode([o["frames"] for o in obs])
         return [self._push(s, zi, c, o["state"], np.asarray(o["frames"][0])) for s, zi, c, o in zip(states, chunks, obs, )]
 
+    def _adv(self, B):
+        if self.q is None or not self.cfg.adv_input:
+            return {}
+        return {"adv": torch.tensor([[self.q, 1.0]] * B, device=self.dev), "adv_guidance": self.q_guidance}
+
     def _batch(self, states):
         hist = torch.stack([s["z"] for s in states])
         if self.no_wrist and hist.dim() == 6:
@@ -194,18 +202,19 @@ class NativeWAM:
         noise = (torch.randn((B, *cams, cfg.latent_channels, cfg.latent_size, cfg.latent_size), device=self.dev,
                              generator=self.gen), torch.randn((B, cfg.state_dim), device=self.dev, generator=self.gen))
         kw = dict(target=t3, target2d=t2)
+        q = self._adv(B)
         _, _, _, a0 = sample(self.model, self.ab, steps, "policy", text, hist, past, st, generator=self.gen,
-                             guidance=self.guidance, obs_noise=noise, **kw)
+                             guidance=self.guidance, obs_noise=noise, **kw, **q)
         disp = np.asarray(disp_cm, np.float64) / 100.0
         n = steps_for(np.linalg.norm(disp, axis=1), SPEED, self.H)
         ref = torch.as_tensor(straight_env(disp, n, self.H, GAIN)[..., :3], device=self.dev)
         xyz = lambda x: torch.cat([(ref - self.a_mean[:3]) / self.a_std[:3], x[..., 3:]], -1).to(x.dtype)
         abar = xyz(a0)                                     # the path's xyz; the model's orientation and grip
         z = invert(self.model, self.ab, steps, abar, text, hist, past, st, noise,
-                   exact_iters=0 if kind == "flowsoft" else 3, **kw)
+                   exact_iters=0 if kind == "flowsoft" else 3, adv=q.get("adv"), **kw)
         _, _, _, a = sample(self.model, self.ab, steps, "policy", text, hist, past, st, generator=self.gen,
                             guidance=self.guidance, obs_noise=noise, action_init=z,
-                            x0_fn=xyz if kind == "flowhold" else None, **kw)
+                            x0_fn=xyz if kind == "flowhold" else None, **kw, **q)
         if grip is not None:                               # the commanded grip where there is one (0: the model's)
             g = torch.as_tensor(np.asarray(grip, np.float32), device=self.dev)
             raw = a * self.a_std + self.a_mean
@@ -243,7 +252,8 @@ class NativeWAM:
             if project is not None:
                 fn = self._projector(d, g, radius_cm if project == "trust" else None, seg)
             _, _, _, a = sample(self.model, self.ab, k, "policy", text, hist, past, st,
-                                generator=self.gen, target=t3, target2d=t2, guidance=self.guidance, x0_fn=fn)
+                                generator=self.gen, target=t3, target2d=t2, guidance=self.guidance, x0_fn=fn,
+                                **self._adv(len(ss)))
             out.append((a * self.a_std + self.a_mean).cpu().numpy())
         a = np.concatenate(out).astype(np.float32)
         a[..., :6] = np.clip(a[..., :6], -1, 1)
@@ -335,13 +345,13 @@ class NativeWAMRuntime:
 
     def __init__(self, checkpoint: str | None, device: str | None = None, policy_steps: int = 10, seed: int = 0,
                  horizon: int | None = None, size: int | None = None, no_wrist: bool = False, guidance: float = 1.0,
-                 trust_base: str = "none"):
+                 trust_base: str = "none", q: float | None = None, q_guidance: float = 1.0):
         """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``.
         ``trust_base``: the policy the ``wamtrust`` / ``wamproject`` methods project (``none``: unsteered; ``3d``:
         steered toward the command too)."""
         self.trust_base = trust_base
         self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed, no_wrist=no_wrist,
-                             guidance=guidance) if checkpoint else None
+                             guidance=guidance, q=q, q_guidance=q_guidance) if checkpoint else None
         self.horizon = self.wam.H if self.wam else int(horizon)
         self.size = self.wam.size if self.wam else int(size)
 
