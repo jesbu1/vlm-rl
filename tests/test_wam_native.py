@@ -250,6 +250,7 @@ def test_native_probe_summarizes_sensitivity_and_rankings():
 
     def row(move, succ, moves, value, herr, hother):
         return {"state": "s", "task": "t", "move": move, "truth_success": succ, "truth_neg_moves": -moves,
+                "truth_neg_ref_dist": -herr * 3,
                 "hand_err": herr, "hand_err_other": hother, "obj_err": 1.0, "obj_err_other": 2.0,
                 "obj_moved_real": 0.0, "hand_moved_real": 5.0, "chunks": 2,
                 "wam/value_reach": (0.0, value, -3.0, -1.0), "wam/value": (value,), "wam/obj_reach": (0.0, -3.0, -1.0),
@@ -258,6 +259,7 @@ def test_native_probe_summarizes_sensitivity_and_rankings():
                      row("random", 0.0, float("inf"), 0.1, 6.0, 3.0)])
     r = s["rank_vs_success_then_moves"]
     assert r["wam/value"] == {"accuracy": 1.0, "pairs": 3} and r["wam/obj_reach"]["accuracy"] == 0.5
+    assert s["rank_vs_reference_distance"]["wam/value"]["pairs"] == 3
     assert s["hand_closer_to_own"] == 2 / 3 and s["moved_object"]["moves"] == 0
 
 

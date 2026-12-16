@@ -8,7 +8,9 @@ a demonstration retargeted to them; zero-shot). From each, several commands (the
 * **real**: in the simulator, by the WAM policy steered toward the command (``--method``: ``wamtrust`` = its chunks
   projected onto a 3 cm ball around the remaining displacement, Flex-π's recipe; ``wam`` = its learned steering; a
   closed loop of chunks), then the waypoint expert finishing the task with the same executor (``--finish-moves`` at
-  most): the truth is **success, then fewer moves to success**;
+  most; ``--finish straight``: the straight-line controller, a stronger finisher than a weak executor): the truth is
+  **success, then fewer moves to success**; the second truth is the outcome's distance (hand + goal objects, cm) to
+  where the expert's own move lands;
 * **imagined**: the same loop with the world mode supplying the next observation (``imagine_moves``, ``--imagine``
   the same steering), from the same observation.
 
@@ -44,7 +46,8 @@ from libero_wam_probe import MOVES, action_align, perturb, prefer_keys  # noqa: 
 
 REWARDS = {"wam/value_reach": (1.0, 0.005, 1.0, 1.0), "wam/value": (0.0,), "wam/obj_reach": (1.0, 1.0, 1.0),
            "real/obj_reach": (1.0, 1.0, 1.0), "action_align": (0.0,)}
-TRUTH = (("truth_success", "truth_neg_moves"), (0.5, 1.0))
+TRUTHS = {"success_then_moves": (("truth_success", "truth_neg_moves"), (0.5, 1.0)),
+          "reference_distance": (("truth_neg_ref_dist",), (2.0,))}
 
 
 def keys(success, value, hand, obj, target) -> dict:
@@ -181,6 +184,7 @@ def run_task(job):
         end, info = imagine_moves(w, st0, tg, [libero_grip(m) for m in moves.values()],
                                   a["trust_base"] if proj else "3d", a["tol_cm"], a["max_chunks"], project=proj)
         objs0 = ent()
+        ref_out = real["expert"]                           # the second truth: distance to the expert move's outcome
         for j, kind in enumerate(moves):
             rr, e = real[kind], end[j]["state"]
             ih, io, it = e[0:3], e[8:11], e[11:14]
@@ -191,6 +195,8 @@ def run_task(job):
             rows.append({
                 "state": f"{suite}:{tid}#{si}", "task": f"{suite}:{tid}", "move": kind,
                 "truth_success": float(rr["success"]), "truth_neg_moves": -float(rr["moves"]),
+                "truth_neg_ref_dist": -float(np.linalg.norm(rr["hand"] - ref_out["hand"])
+                                             + np.nansum(np.linalg.norm(rr["objs"] - ref_out["objs"], axis=-1))),
                 "hand_err": float(np.linalg.norm(ih - rr["hand"])),
                 "hand_err_other": float(np.mean([np.linalg.norm(ih - real[k]["hand"]) for k in others])),
                 "obj_err": float(np.linalg.norm(io - rr["objs"][0])),
@@ -234,23 +240,26 @@ def summarize(rows: list[dict]) -> dict:
     by: dict = {}
     for r in rows:
         by.setdefault(r["state"], {})[r["move"]] = r
-    tk = lambda r: tuple(r[k] for k in TRUTH[0])
-    res = {}
-    for rname, rm in REWARDS.items():
-        hits = []
-        for mv in by.values():
-            ks = list(mv)
-            for i, x in enumerate(ks):
-                for y in ks[i + 1:]:
-                    t = prefer_keys(tk(mv[x]), tk(mv[y]), TRUTH[1])
-                    if t == 0.5:
-                        continue
-                    kx = mv[x][rname] if isinstance(mv[x][rname], (list, tuple)) else (mv[x][rname],)
-                    ky = mv[y][rname] if isinstance(mv[y][rname], (list, tuple)) else (mv[y][rname],)
-                    w = prefer_keys(kx, ky, rm)
-                    hits.append(1.0 if w == t else 0.5 if w == 0.5 else 0.0)
-        res[rname] = {"accuracy": round(float(np.mean(hits)), 3) if hits else None, "pairs": len(hits)}
-    out["rank_vs_success_then_moves"] = res
+    for tname, (tkeys, tm) in TRUTHS.items():
+        if rows and tkeys[0] not in rows[0]:
+            continue
+        tk = lambda r: tuple(r[k] for k in tkeys)
+        res = {}
+        for rname, rm in REWARDS.items():
+            hits = []
+            for mv in by.values():
+                ks = list(mv)
+                for i, x in enumerate(ks):
+                    for y in ks[i + 1:]:
+                        t = prefer_keys(tk(mv[x]), tk(mv[y]), tm)
+                        if t == 0.5:
+                            continue
+                        kx = mv[x][rname] if isinstance(mv[x][rname], (list, tuple)) else (mv[x][rname],)
+                        ky = mv[y][rname] if isinstance(mv[y][rname], (list, tuple)) else (mv[y][rname],)
+                        w = prefer_keys(kx, ky, rm)
+                        hits.append(1.0 if w == t else 0.5 if w == 0.5 else 0.0)
+            res[rname] = {"accuracy": round(float(np.mean(hits)), 3) if hits else None, "pairs": len(hits)}
+        out[f"rank_vs_{tname}"] = res
     out["truth_success_after_finish"] = m("truth_success")
     return out
 
@@ -265,7 +274,7 @@ def main():
     p.add_argument("--tasks", nargs="+", required=True)
     p.add_argument("--states", type=int, default=6)
     p.add_argument("--demos", default="45-49")
-    p.add_argument("--finish", choices=["wam", "straight"], default="wam",
+    p.add_argument("--finish", choices=["wam", "straight"], default="straight",
                    help="the finishing expert's executor: the probed one (wam) or the straight line")
     p.add_argument("--method", default="wamtrust", help="the real executor: wamtrust | wamproject | wam")
     p.add_argument("--imagine", default="trust", help="imagination's steering: trust | project | none (learned)")
