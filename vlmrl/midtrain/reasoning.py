@@ -263,6 +263,29 @@ def seed_of(*parts) -> int:
     return zlib.crc32("|".join(map(str, parts)).encode())
 
 
+def locate_target(facts: dict, move, gripper_closed: bool) -> dict | None:
+    """The goal entity the move heads for (``reason=locate``'s point): the object until it is held, then its target;
+    the entity of an ``open`` / ``close`` / ``turnon`` / ``turnoff`` goal; None when the task is done."""
+    p, ph, _ = phase(facts, np.asarray(move, float), gripper_closed)
+    if p is None or ph == "done":
+        return None
+    if p["pred"] in _PLACE:
+        held = ph in ("lift", "carry", "lower", "release", "retreat")
+        return _ent(facts, p["args"][1] if held else p["args"][0])
+    return _ent(facts, p["args"][0])
+
+
+def locate_reply(move, facts: dict, gripper_closed: bool) -> str | None:
+    """``{"point_2d": [x, y], "label": ...}`` (Qwen-VL's 0-1000 image coordinates) of ``locate_target``, or None
+    when it is out of view or there is none."""
+    import json
+    e = locate_target(facts, move, gripper_closed)
+    if e is None or not e.get("px"):
+        return None
+    x, y = (int(round(float(np.clip(v, 0, 1)) * 1000)) for v in e["px"])
+    return json.dumps({"point_2d": [x, y], "label": e["name"] if e["kind"] != "region" else e["phrase"]})
+
+
 def subgoal(facts: dict, move, gripper_closed: bool) -> str:
     """The next subgoal in words (M2's perception target), from the same phase logic: 'pick up the black bowl',
     'put the black bowl on the plate', 'open the top drawer of the wooden cabinet', 'the task is done'."""

@@ -297,6 +297,36 @@ def goal_estimate_error(trajs, interface, prefix: str, per_task: bool = True) ->
     return m
 
 
+def point_error(trajs, interface, prefix: str) -> dict:
+    """For interfaces whose replies point at the next goal entity (``interface.states_point``; LIBERO
+    ``reason=locate``) on observations with scene facts: ``{prefix}/point_err``, the median distance between the
+    stated and the true image point (fraction of the image side), ``{prefix}/point_in_box`` (the stated point inside
+    the entity's box) and ``{prefix}/point_missing_frac``. ``{}`` otherwise."""
+    if not getattr(interface, "states_point", False):
+        return {}
+    errs, inbox, n, missing = [], [], 0, 0
+    for t in trajs:
+        for turn in t.turns:
+            e = interface.point_truth(turn.obs) if turn.obs is not None else None
+            if e is None or not e.get("px"):
+                continue
+            n += 1
+            p = interface.point_estimate(turn.response)
+            if p is None:
+                missing += 1
+                continue
+            errs.append(float(np.hypot(p[0] - e["px"][0], p[1] - e["px"][1])))
+            b = e.get("box")
+            inbox.append(bool(b and b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]))
+    if not n:
+        return {}
+    m = {f"{prefix}/point_missing_frac": missing / n}
+    if errs:
+        m[f"{prefix}/point_err"] = float(np.median(errs))
+        m[f"{prefix}/point_in_box"] = float(np.mean(inbox))
+    return m
+
+
 def adaptive_task_weights(success: dict, names, floor: float) -> dict:
     """Sampling weight per task: p(1-p) of its estimated success p (0.25, the maximum, for tasks not seen yet), so tasks
     the policy always or never solves are drawn less; mixed with ``floor`` of uniform so none is starved."""
@@ -608,6 +638,7 @@ class Trainer:
             m.update(self.eval_metrics(trajs, name))
             m.update(per_task_success(trajs, name))
             m.update(goal_estimate_error(trajs, es["bundle"].interface, name))
+            m.update(point_error(trajs, es["bundle"].interface, name))
             m.update(grip_change_frac(trajs, name))
             m.update(reasoning_stats(trajs, name))
             m.update(per_task_reasoning(trajs, name))

@@ -411,6 +411,35 @@ def test_fold_system_for_templates_without_a_system_role():
     assert fold_system(m[1:]) == m[1:]
 
 
+def test_locate_mode_points_at_the_next_goal_entity():
+    from vlmrl.trainer import point_error
+    from vlmrl.types import Trajectory, Turn
+    itf = LiberoTextInterface(reason="locate")
+    assert "point_2d" in itf.system_prompt({"instruction": "x"}) and itf.states_point
+    free = pick_place_facts([10, 0, 20], BOWL, PLATE)
+    free["entities"][0]["px"], free["entities"][1]["px"] = [0.25, 0.5], [0.75, 0.6]
+    obs = Obs(image=np.zeros((4, 4, 3), np.uint8), state=np.array([10, 0, 20, 1.0]),
+              extras={"facts": free, "grip": -1.0})
+    reply = itf.expert_reply(np.array([0, 0, -8, 1.0]), obs)
+    first, move = reply.split("\n")
+    assert json.loads(first) == {"point_2d": [250, 500], "label": "bowl"}           # the object, not yet held
+    assert np.allclose(itf.parse_action(reply), [0, 0, -8, 1]) and itf.point_estimate(reply) == (0.25, 0.5)
+    held = pick_place_facts([10, 0, 12], [10, 0, 10], PLATE, held=True, lift=8)
+    held["entities"][1]["px"] = [0.75, 0.6]
+    hobs = Obs(image=obs.image, state=np.array([10, 0, 12, 0.3]), extras={"facts": held, "grip": 1.0})
+    assert json.loads(itf.expert_reply(np.array([-15, 0, 0, -1.0]), hobs).split("\n")[0])["label"] == "plate"
+    assert itf.expert_reply(np.array([0, 0, -8, 1.0]), Obs(image=obs.image, state=obs.state, extras={})) == \
+        '{"dx": 0.0, "dy": 0.0, "dz": -8.0, "grip": "open"}'               # no facts: the bare move
+    res = StepResult(obs=obs, reward=0.0, terminated=True, info={})
+    tr = Trajectory(group_id=0, start_state={}, turns=[
+        Turn(obs=obs, response='{"point_2d": [260, 520]}\n{"dx": 0}', action=None, result=res),
+        Turn(obs=hobs, response='{"dx": 0}', action=None, result=res)])
+    m = point_error([tr], itf, "eval")
+    assert m["eval/point_missing_frac"] == 0.5 and m["eval/point_err"] == pytest.approx(np.hypot(0.01, 0.02))
+    assert m["eval/point_in_box"] == 0.0                                     # the synthetic box is elsewhere
+    assert point_error([tr], LiberoTextInterface(), "eval") == {}
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})

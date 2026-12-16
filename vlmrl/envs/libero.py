@@ -21,7 +21,7 @@ from vlmrl.envs.base import EnvBundle
 from vlmrl.envs.metaworld import _COMPACT_GRIP, _COMPACT_REL
 
 
-REASON = ("none", "always", "when_needed", "motion")
+REASON = ("none", "always", "when_needed", "motion", "locate")
 SCENE_NOTES = (" To pick something up: open the gripper, move above it, lower until the fingers are around it, close "
                "the gripper, then lift. To put it somewhere: carry it above the place, lower it, then open the gripper.")
 
@@ -62,6 +62,10 @@ class LiberoTextInterface:
                "motion": "Each turn, first write three short sentences: what the gripper holds or touches and where "
                          "the task's objects are relative to it, what the next move has to change for the task, and "
                          "how the hand moves to do it. Then, on the last line, give how far to move the gripper, in "
+                         "centimeters, as JSON, for example ",
+               "locate": "Each turn, first point to what the gripper goes for next in the image (the task's object "
+                         "until it is held, then where it has to go), as JSON {\"point_2d\": [x, y], \"label\": ...} "
+                         "with x and y from 0 to 1000. Then, on the last line, give how far to move the gripper, in "
                          "centimeters, as JSON, for example "}[self.reason]
         when = (" When it helps (at the start, before closing or opening the gripper, or when the last move made no "
                 "progress), first write one or two short sentences: where the gripper and the task's objects are, and "
@@ -123,10 +127,35 @@ class LiberoTextInterface:
         return motion_rationale(a, ex["facts"], closed, seed_of(ex.get("instruction"), ex.get("steps"),
                                                                  np.round(np.asarray(a, float), 1).tolist()))
 
+    @property
+    def states_point(self) -> bool:
+        return self.reason == "locate"
+
+    def point_estimate(self, text):
+        """``reason=locate``: the (x, y) point a reply states, as fractions of the image (None if unreadable)."""
+        import re
+        m = re.search(r'"point_2d"\s*:\s*\[\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\]', text or "")
+        return (float(m.group(1)) / 1000.0, float(m.group(2)) / 1000.0) if m else None
+
+    def point_truth(self, obs):
+        """The goal entity a ``locate`` reply should point to at ``obs`` (its scene facts needed), or None."""
+        from vlmrl.midtrain.reasoning import locate_target
+        ex = obs.extras or {}
+        if not ex.get("facts"):
+            return None
+        closed = float(ex["grip"]) > 0 if ex.get("grip") is not None else False
+        return locate_target(ex["facts"], np.r_[0.0, 0.0, 0.0, -1.0 if closed else 1.0], closed)
+
     def expert_reply(self, a, obs) -> str:
         move = self.format_action(a)
         if self.reason == "motion":
             return self.motion_rationale(a, obs) + "\n" + move
+        if self.reason == "locate":
+            from vlmrl.midtrain.reasoning import locate_reply
+            ex = obs.extras or {}
+            closed = float(ex["grip"]) > 0 if ex.get("grip") is not None else False
+            pt = locate_reply(a, ex["facts"], closed) if ex.get("facts") else None
+            return (pt + "\n" + move) if pt else move
         if self.reason == "always" or (self.reason == "when_needed" and self.needs_reason(np.asarray(a, float), obs)):
             return self.rationale(a, obs) + "\n" + move
         return move
