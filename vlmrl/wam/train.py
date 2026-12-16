@@ -607,8 +607,9 @@ def _to_np(stats):
 def train_wam(cfg: WAMTrainConfig) -> str:
     dev = _device(cfg.device)
     if cfg.max_gpu_gb and dev.type == "cuda":
-        total = torch.cuda.get_device_properties(dev).total_memory / 1e9
-        torch.cuda.set_per_process_memory_fraction(min(1.0, cfg.max_gpu_gb / total), dev)
+        i = dev.index if dev.index is not None else torch.cuda.current_device()
+        total = torch.cuda.get_device_properties(i).total_memory / 1e9
+        torch.cuda.set_per_process_memory_fraction(min(1.0, cfg.max_gpu_gb / total), i)
     torch.manual_seed(cfg.seed)
     os.makedirs(cfg.out, exist_ok=True)
     log = os.path.join(cfg.out, "log.jsonl")
