@@ -437,6 +437,52 @@ meanwhile, the same one-step recipe with the simulator as a perfect world model 
 the outcome scored by `demo_patch`), which would separate the reward and the one-move design from the world model's
 fidelity.
 
+## Flex-π as the world model of its own steered execution
+
+The goal: one model that is both the steerable low-level policy (`trust` steering) and an imaginer of what its steered
+execution of a command does, so a VLM can be RL-trained inside it and deployed with it. The LoRA action conditioning
+above did not learn to read a 32-step chunk. Two other routes, both from the command rather than the actions:
+
+1. **Imagine, then act** (`vlmrl/flexpi/imagine.py`): in Flex-π's joint regimes the action tokens attend to the whole
+   visual future (trained with `p_jv = p_jd = p_jp = 0.5` and an independent noise level per stream), so the action
+   expert is, in principle, a noise-aware inverse-dynamics model (IDM) of the future it is shown. Steer the imagined
+   future toward the command (classifier guidance with the action expert as the classifier: its posterior-mean
+   chunk at action noise 1, read out as a hand displacement, and a gradient step on the visual latents), then let
+   the action expert act on that future. No new conditioning to learn, if the IDM reads the future.
+2. **Command-conditioned imagination** (`vlmrl/flexpi/cond.py`): add the command (the hand's displacement per future
+   latent frame, and the gripper; 8 numbers per frame) to the timestep embedding of every future-frame token of the
+   video, DINO and pointmap streams, through a new MLP whose last layer starts at zero (how DiTs take class labels:
+   the sum drives every block's AdaLN shift / scale / gate). Trained on `trust`-steered executions of varied
+   commands (`flexpi_collect.py --branch K --branch-controller trust`, which records each branch's commands; labels:
+   the commanded path, `cond.moves_command`), it imagines the outcome of the deployed controller's execution of a
+   command; the execution itself stays `trust`, the policy that already works.
+
+Commands can also be image-space targets (`vlmrl/flexpi/command.py`): a point or box in the agentview image (Qwen-style
+0–1000 coordinates) resolves to the 3D point seen there (the simulator's depth when executing, the imagined pointmap's
+when imagining), optionally `dz` above it, so every controller takes the same world-frame targets.
+
+### Does the action expert read the future? (inverse dynamics)
+
+`scripts/flexpi_imagine_act.py idm`: from counterfactual branch groups (one recorded state, up to six different
+straight-line moves), the action expert acts on each branch's *real* 32-step future (its recorded frames encoded as
+Flex-π's video / DINOv3 / pointmap latents), held at noise level s, in the joint regime. If it reads the future, the
+acted chunk's displacement matches its own branch's real one.
+
+| future noise s | acted move closer to its own branch's real move than to the others' | cos(acted, real displacement) | error, median (cm) |
+|---|---|---|---|
+| 0 (the clean real future) | 0.63 | 0.25 | 10.5 |
+| 0.3 | 0.64 | 0.28 | 10.0 |
+| 0.6 | 0.58 | 0.23 | 10.1 |
+| 0.9 | 0.49 | 0.07 | 14.1 |
+| 1 (no future: its policy) | 0.51 | 0.04 | 14.5 |
+
+34 windows per level (10 branch groups; moves median 11 cm). **The action expert reads the future, but weakly**:
+shown the real future it moves the right way more often than its policy does (0.63 vs 0.51), yet misses by about
+10 cm on 11 cm moves. Flex-π's training put the video stream mostly at high noise (shift 6), so its action expert
+mostly acts from the first frame and the instruction. Steering the imagination would therefore barely steer the
+actions, and imagination and execution would not agree: route 1 needs an action expert trained to act on clean
+futures (an IDM LoRA, `flexpi_cond_train.py --action-rank --p-idm`, switched off in the action-only path).
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
