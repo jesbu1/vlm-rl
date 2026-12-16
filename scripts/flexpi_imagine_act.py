@@ -328,7 +328,24 @@ def summarize(path, by: str):
         print(f"{by}={v} n={len(rs)} " + " ".join(stats), flush=True)
 
 
+def limit_memory():
+    """On a shared machine: ``FP3_MEM_GB`` caps this process's GPU memory (it fails instead of crowding out others);
+    ``FP3_MMAP=1`` memory-maps large checkpoints instead of reading them into RAM (lower peak host memory)."""
+    if os.environ.get("FP3_MEM_GB") and torch.cuda.is_available():
+        gb = float(os.environ["FP3_MEM_GB"])
+        torch.cuda.set_per_process_memory_fraction(min(1.0, gb * 2 ** 30 / torch.cuda.get_device_properties(0).total_memory))
+    if os.environ.get("FP3_MMAP") == "1":
+        load = torch.load
+
+        def mmap_load(f, *args, **kw):
+            if isinstance(f, (str, os.PathLike)) and os.path.getsize(f) > 2 ** 30:
+                kw.setdefault("mmap", True)
+            return load(f, *args, **kw)
+        torch.load = mmap_load
+
+
 def main():
+    limit_memory()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("idm", "steer"):

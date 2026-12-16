@@ -140,6 +140,7 @@ class Guide:
     keys: tuple = VIS
     until: float = 0.0
     gain: np.ndarray = None
+    checkpoint: bool = True            # recompute Flex-π's blocks in the backward (a few GB instead of ~15 per sample)
 
     def __post_init__(self):
         self.gain = GAIN.copy() if self.gain is None else np.asarray(self.gain)
@@ -195,8 +196,7 @@ def imagine(fp, anc: dict, steps: int = 8, guide: Guide | None = None, x_init: d
 
 def guide_step(fp, x: dict, s: dict, anc: dict, eps_a: torch.Tensor, g: Guide, log: list | None = None,
                micro: int = 1) -> dict:
-    """One guidance step on the visual latents ``g.keys`` (see ``Guide``), ``micro`` samples per backward (the
-    backward through the 6B MoT holds about 15 GB of activations per sample)."""
+    """One guidance step on the visual latents ``g.keys`` (see ``Guide``), ``micro`` samples per backward."""
     m = fp.model
     B = x["v"].shape[0]
     target = torch.as_tensor(np.asarray(g.disp, np.float32).reshape(-1, 3), device=fp.device)
@@ -206,11 +206,16 @@ def guide_step(fp, x: dict, s: dict, anc: dict, eps_a: torch.Tensor, g: Guide, l
         sl = slice(b, b + micro)
         xs = {k: x[k][sl].detach().float().requires_grad_(k in g.keys) for k in VIS}
         sub = {k: (v[sl] if torch.is_tensor(v) and v.shape[0] == B else v) for k, v in anc.items()}
-        with torch.enable_grad(), joint(m):
-            _, _, _, pa = forward(fp, {**{k: v.to(torch.bfloat16) for k, v in xs.items()}, "a": eps_a[sl]}, s, sub)
-            a0 = eps_a[sl].float() - pa.float()                           # x0 = x - s v at s = 1
-            err = idm_displacement(fp, a0, n[sl]) - target[sl]            # [b, 3] m
-            gr = torch.autograd.grad(0.5 * (err ** 2).sum(), [xs[k] for k in g.keys], allow_unused=True)
+        was = m.mot.training
+        m.mot.train(g.checkpoint)                                         # Flex-π checkpoints its blocks in train mode
+        try:
+            with torch.enable_grad(), joint(m):
+                _, _, _, pa = forward(fp, {**{k: v.to(torch.bfloat16) for k, v in xs.items()}, "a": eps_a[sl]}, s, sub)
+                a0 = eps_a[sl].float() - pa.float()                       # x0 = x - s v at s = 1
+                err = idm_displacement(fp, a0, n[sl]) - target[sl]        # [b, 3] m
+                gr = torch.autograd.grad(0.5 * (err ** 2).sum(), [xs[k] for k in g.keys], allow_unused=True)
+        finally:
+            m.mot.train(was)
         errs.append(err.detach())
         for k, v in zip(g.keys, gr):
             grads[k].append(torch.zeros_like(xs[k]) if v is None else v)

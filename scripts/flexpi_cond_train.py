@@ -38,20 +38,39 @@ def shifted(u: torch.Tensor, shift: float) -> torch.Tensor:
     return shift * u / (1 + (shift - 1) * u)
 
 
-def losses(fp, sample: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3.0, action: bool = True,
-           gen: torch.Generator | None = None) -> dict:
-    """Flow-matching losses of one window (batch 1) in the joint regime, conditioned on ``cmd`` [1, F, DIN] (None:
-    unconditioned). ``t_vis``: a fixed visual noise level (validation) instead of a sampled one."""
+class Encoded:
+    """Windows' encoded inputs (``FlexPi.build_inputs``: VAE / DINOv3 / pointmap latents, context), the ``size``
+    most recent kept on the CPU."""
+
+    def __init__(self, fp, windows, size: int = 0):
+        self.fp, self.W, self.size, self.cache = fp, windows, size, {}
+
+    def __call__(self, k: int) -> dict:
+        if k in self.cache:
+            return {n: (v.to(self.fp.device) if torch.is_tensor(v) else v) for n, v in self.cache[k].items()}
+        with torch.no_grad():
+            inp = self.fp.model.build_inputs(self.W.sample(k))
+        if self.size:
+            if len(self.cache) >= self.size:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[k] = {n: (v.cpu() if torch.is_tensor(v) else v) for n, v in inp.items()}
+        return inp
+
+
+def losses(fp, inp: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3.0, action: bool = True,
+           gen: torch.Generator | None = None, idm: bool = False) -> dict:
+    """Flow-matching losses of one encoded window (``Encoded``, batch 1) in the joint regime, conditioned on ``cmd``
+    [1, F, DIN] (None: unconditioned). ``t_vis``: a fixed visual noise level (validation) instead of a sampled one."""
     from flexpi.models.flexpi import _action_mse_per_step
 
     from vlmrl.flexpi.imagine import joint
     m = fp.model
-    with torch.no_grad():
-        inp = m.build_inputs(sample)
     x0 = {"v": inp["input_latents"], "d": inp["dino_features"], "p": inp["pointmap_raw"],
           "a": m._zero_padded_action(inp["action"].to(fp.device, torch.bfloat16))}
     dev = fp.device
     rnd = lambda shape: torch.rand(shape, generator=gen).to(dev) if gen is not None else torch.rand(shape, device=dev)
+    if idm and t_vis is None:                       # an inverse-dynamics sample: a nearly clean future (all streams)
+        t_vis = float(0.3 * rnd((1,)))
     s = {k: (torch.full((1,), float(t_vis), device=dev) if t_vis is not None else shifted(rnd((1,)), shift))
          for k in ("v", "d", "p")}
     s["a"] = rnd((1,))
@@ -105,10 +124,16 @@ def main():
     p.add_argument("--val-every", type=int, default=100)
     p.add_argument("--save-every", type=int, default=500)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--cache", type=int, default=0, help="encoded windows kept on the CPU (0: encode every time)")
+    p.add_argument("--action-rank", type=int, default=0, help="LoRA rank on the action expert (0: as released)")
+    p.add_argument("--p-idm", type=float, default=0.0, help="share of samples with a nearly clean future (noise "
+                                                              "< 0.3): the action expert learns to act on it")
     a = p.parse_args()
 
-    from vlmrl.flexpi import cond
+    from vlmrl.flexpi import cond, imagine
     from vlmrl.flexpi.runtime import FlexPi
+    from vlmrl.flexpi.steer import GAIN
+    _load_script("flexpi_imagine_act").limit_memory()          # FP3_MEM_GB / FP3_MMAP on a shared machine
     world, rank = int(os.environ.get("WORLD_SIZE", 1)), int(os.environ.get("RANK", 0))
     if world > 1:
         import datetime
@@ -122,10 +147,12 @@ def main():
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, device=f"cuda:{int(os.environ.get('LOCAL_RANK', 0))}")
     m = fp.model
     cond.enable_command_conditioning(m)
-    if a.rank > 0 and not a.init:
+    if (a.rank > 0 or a.action_rank > 0) and not a.init:
         from flexpi.models.lora import LoRASpec, inject_lora
-        inject_lora(m, LoRASpec(rank=a.rank, alpha=a.rank, target_modules={
-            "video": r"blocks\.\d+\.((self_attn|cross_attn)\.[qkvo]|ffn\.[02])"}), seed=a.seed)
+        lin = r"blocks\.\d+\.((self_attn|cross_attn)\.[qkvo]|ffn\.[02])"
+        tm = {**({"video": lin} if a.rank > 0 else {}), **({"action": lin} if a.action_rank > 0 else {})}
+        inject_lora(m, LoRASpec(rank=max(a.rank, a.action_rank), alpha=max(a.rank, a.action_rank), target_modules=tm),
+                    seed=a.seed)
     if a.init:
         cond.load(m, a.init)
     m.requires_grad_(False)
@@ -142,9 +169,9 @@ def main():
     log(f"trainable: embedding {sum(q.numel() for q in emb) / 1e6:.1f}M, adapters {sum(q.numel() for q in rest) / 1e6:.1f}M "
         f"on {world} GPU(s)", flush=True)
 
-    act = _load_script("flexpi_imagine_act")
+    act_mod = _load_script("flexpi_imagine_act")
     Windows = _load_script("flexpi_wm_train").Windows
-    gs = act.groups([p_ for d in a.branches for p_ in glob.glob(os.path.join(d, "*.npz"))]) if a.branches else []
+    gs = act_mod.groups([p_ for d in a.branches for p_ in glob.glob(os.path.join(d, "*.npz"))]) if a.branches else []
     if a.overfit:
         train_g = val_g = gs[:a.overfit]
     else:
@@ -152,6 +179,7 @@ def main():
     ep_paths = sorted(p_ for d in a.episodes for p_ in glob.glob(os.path.join(d, "*.npz")))
     W = Windows(fp, [p_ for g in train_g for p_ in g] + ep_paths)
     V = Windows(fp, [p_ for g in val_g for p_ in g])
+    enc_w, enc_v = Encoded(fp, W, a.cache), Encoded(fp, V, a.cache)
     by_file = {}
     for k, (i, f) in enumerate(W.index):
         by_file.setdefault(W.paths[i], []).append(k)
@@ -180,13 +208,28 @@ def main():
             for j in range(rank, len(vgroups), world):
                 ks = vgroups[j]
                 for r, k in enumerate(ks):
-                    s = V.sample(k)
+                    s = enc_v(k)
                     own, other = features(V, k), features(V, ks[(r + 1) % len(ks)])
                     for lv in levels:
                         for c, acc in ((own, res[lv][0]), (other, res[lv][1])):
                             gen = torch.Generator().manual_seed(1000 * j + r)
                             with torch.autocast("cuda", dtype=torch.bfloat16):
                                 acc.append(float(losses(fp, s, c.to(fp.device), t_vis=lv, action=False, gen=gen)["video"]))
+            idm = []                                   # the action expert acting on each branch's real future
+            for j in range(rank, len(vgroups), world):
+                ks = vgroups[j]
+                inps = [enc_v(k) for k in ks]
+                fut = {"v": torch.cat([i["input_latents"] for i in inps]), "d": torch.cat([i["dino_features"] for i in inps]),
+                       "p": torch.cat([i["pointmap_raw"] for i in inps])}
+                anc = {k_: v[:, :, 0:1] for k_, v in fut.items()}
+                anc.update(context=torch.cat([i["context"] for i in inps]), cmask=torch.cat([i["context_mask"] for i in inps]),
+                           cmd=torch.cat([features(V, k) for k in ks]).to(fp.device))
+                ch = imagine.act(fp, anc, fut, 0.0, gen=torch.Generator().manual_seed(j))
+                pred = (ch[:, :, :3].astype(np.float64) * GAIN).sum(1)
+                real = np.stack([V._episode(V.index[k][0])["state"][8, :3] - V._episode(V.index[k][0])["state"][0, :3]
+                                 for k in ks])
+                idm += act_mod.own_closer(pred, real)
+            res["idm_own_closer"] = (idm, idm)
         m.mot.train()
         out = {}
         for lv, (own, other) in res.items():
@@ -195,7 +238,9 @@ def main():
                 dist.all_gather_object(parts, (own, other))
                 own, other = sum((q[0] for q in parts), []), sum((q[1] for q in parts), [])
             own, other = np.array(own), np.array(other)
-            if len(own):
+            if lv == "idm_own_closer":
+                out[lv] = round(float(np.nanmean(own)), 3) if len(own) else None
+            elif len(own):
                 out[lv] = {"own": round(float(own.mean()), 5), "other": round(float(other.mean()), 5),
                            "rel_gap": round(float((other.mean() - own.mean()) / other.mean()), 4),
                            "own_lower": round(float(np.mean(own < other)), 3)}
@@ -214,7 +259,7 @@ def main():
         for k in ks:
             c = None if rng.random() < a.p_uncond else features(W, k).to(fp.device)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                ls = losses(fp, W.sample(k), c, shift=a.shift, action=a.action_weight > 0)
+                ls = losses(fp, enc_w(k), c, shift=a.shift, action=a.action_weight > 0, idm=bool(rng.random() < a.p_idm))
             if "action" in ls:
                 ls["action"] = ls["action"] * a.action_weight
             (sum(ls.values()) / len(ks)).backward()

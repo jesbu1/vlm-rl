@@ -41,6 +41,7 @@ class ToyFP:
                             infer_video_scheduler=_Sched(6.0), infer_dino_scheduler=_Sched(6.0),
                             infer_pointmap_scheduler=_Sched(6.0), infer_action_scheduler=_Sched(1.0))
         m._zero_padded_action = lambda z: z
+        m.mot = torch.nn.Linear(1, 1)
         self.model = m
         self.seen_joint = []
 
