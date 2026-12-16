@@ -482,6 +482,31 @@ shown the real future it moves the right way more often than its policy does (0.
 mostly acts from the first frame and the instruction. Steering the imagination would therefore barely steer the
 actions, and imagination and execution would not agree: route 1 needs an action expert trained to act on clean
 futures (an IDM LoRA, `flexpi_cond_train.py --action-rank --p-idm`, switched off in the action-only path).
+Route 2 keeps `trust` as the executor and needs no IDM.
+
+### Running it
+
+```bash
+# inverse dynamics and guided imagination on counterfactual branches (no simulator)
+python scripts/flexpi_imagine_act.py idm $FP --data <branches> --groups 30 --every 26 --out idm.jsonl
+python scripts/flexpi_imagine_act.py steer $FP --data <branches> --scales 0 0.1 0.3 --readout ee_readout.pt --out steer.jsonl
+# trust-steered branches (the deployed controller's executions of varied commands, the commands recorded)
+python scripts/flexpi_collect.py --url http://localhost:8790 --tasks libero_spatial:0-6 libero_object:0-6 \
+    --episodes 2400 --branch 6 --branch-controller trust --demos 45 --out <trust branches>
+# command-conditioned imagination: learnability (overfit a few groups), then the run
+python scripts/flexpi_cond_train.py $FP --branches <branches> --overfit 8 --steps 300 --rank 0 --cache 64 --out of.pt
+torchrun --standalone --nproc-per-node 8 scripts/flexpi_cond_train.py $FP --branches <trust branches> <branches> \
+    --episodes <episodes> --steps 6000 --accum 3 --rank 32 --out cond.pt
+# consistency in the simulator: the conditioned imagination of a command vs trust's real execution of it
+python scripts/flexpi_imagine_act.py sim $FP --cond cond.pt --libero-root <LIBERO-PRO> --readout ee_readout.pt \
+    --suites libero_spatial libero_object libero_spatial_swap --tasks 0 3 8 --methods cond_trust trust_mover --out sim.jsonl
+# the world model for offline VLM-RL (several imagined moves per episode)
+python -m vlmrl.flexpi.wam $FP --cond cond.pt --starts <starts> --value value.pt --port 8791
+```
+
+On a shared machine, `FLEXPI_MEM_GB` caps a Flex-π process's GPU memory and `FLEXPI_MMAP=1` memory-maps the
+checkpoint (`vlmrl.flexpi.runtime.limit_memory`); the simulator workers' EGL renderers are outside that cap (about 1 GB
+each).
 
 ## The server and the LIBERO env
 
