@@ -206,10 +206,12 @@ def cmd_steer(a):
     summarize(a.out, "scale")
 
 
-def _mover_exec(env, state, text, fp, target, grip: float, radius: float = 0.03, stride: int = 4, frames: int = 9):
+def _mover_exec(env, state, text, fp, target, grip: float, radius: float = 0.03, stride: int = 4, frames: int = 9,
+                grip_after: float | None = None, final: bool = False):
     """Execute a move with the deployed controller (``trust`` steering, closed loop, ``Mover``) from a saved state,
-    the gripper kept as it is (``grip``, LIBERO's sign: +1 closed); returns the observations every ``stride`` steps
-    (padded with the last to ``frames``) and the hand path."""
+    the gripper as it is (``grip``, LIBERO's sign: +1 closed), then set to ``grip_after`` (None: kept); returns the
+    observations every ``stride`` steps (padded with the last to ``frames``) and the hand path (``final``: and the
+    observation where the move ended)."""
     from vlmrl.flexpi.libero_sim import Mover, eef, restore
     obs = restore(env, state)
     mover = Mover(env, text, "trust", fp, radius=radius)
@@ -225,10 +227,177 @@ def _mover_exec(env, state, text, fp, target, grip: float, radius: float = 0.03,
     mover._step = recording
     from vlmrl.flexpi.cond import lora_off
     with lora_off(fp.model):                          # the deployed policy: Flex-π as released (adapters are imagination's)
-        mover.move(obs, target)
+        mover.move(obs, target, grip_after)
     obs_list = seen[::stride][:frames]
     obs_list += [seen[-1]] * (frames - len(obs_list))
-    return obs_list, np.stack([eef(o) for o in seen])
+    path = np.stack([eef(o) for o in seen])
+    return (obs_list, path, seen[-1]) if final else (obs_list, path)
+
+
+def composite_point(fp, cam: dict, p: np.ndarray):
+    """Where a world point appears in the agentview part of Flex-π's composite ([row, col] of the 448x512 composite):
+    a blob drawn at its projection, composited as the cameras are; None if the camera does not see it."""
+    from vlmrl.flexpi.command import project
+    from vlmrl.flexpi.cond import gaussian, to_stored
+    S = int(cam["size"])
+    if (np.linalg.inv(cam["cam_to_world"]) @ np.r_[p, 1.0])[2] <= 0:
+        return None
+    blob = gaussian(S, to_stored(project(np.asarray(p, np.float64)[None], cam["K"], cam["cam_to_world"])[0], S), 3.0)
+    img = (np.stack([blob, 0 * blob, 0 * blob], -1) * 255).astype(np.uint8)
+    z = np.zeros((S, S), np.uint16)
+    comp = fp.inputs_from_frames(img, np.zeros_like(img), np.zeros(8, np.float32), z, z)["image"][0, 0].float().cpu().numpy()
+    region = comp[288:, :256]
+    if region.max() <= -0.9:                          # off the image
+        return None
+    r, c = np.unravel_index(np.argmax(region), region.shape)
+    return np.array([288 + r, c], np.float64)
+
+
+def locate(template: np.ndarray, frame: np.ndarray, center: np.ndarray, radius: int = 56) -> np.ndarray:
+    """Where ``template`` (grayscale) best matches ``frame`` (composite RGB uint8) near ``center`` [row, col] (normalized
+    cross-correlation), as the template's centre [row, col]."""
+    import cv2
+    g = cv2.cvtColor(np.ascontiguousarray(frame), cv2.COLOR_RGB2GRAY)
+    h = template.shape[0] // 2
+    r0, c0 = (int(max(288, center[0] - radius - h)), int(max(0, center[1] - radius - h)))
+    r1, c1 = (int(min(448, center[0] + radius + h + 1)), int(min(256, center[1] + radius + h + 1)))
+    win = g[r0:r1, c0:c1]
+    if win.shape[0] <= template.shape[0] or win.shape[1] <= template.shape[1]:
+        return np.array(center, np.float64)
+    res = cv2.matchTemplate(win, template, cv2.TM_CCOEFF_NORMED)
+    r, c = np.unravel_index(np.argmax(res), res.shape)
+    return np.array([r0 + r + h, c0 + c + h], np.float64)
+
+
+def cmd_contact(a):
+    """Contact moves in the simulator. Along a scripted pick-and-place of each task's first BDDL goal
+    (``libero_sim.pick_place_moves``: above the object, down and close, lift, over the target, down and open, lift),
+    from each state two moves: the scripted one (A) and the same turned 90-180 degrees about the vertical (B, same
+    length and grip; a vertical move is pushed sideways instead). Both are executed by the deployed controller
+    (``trust``, closed loop, Flex-π as released) from the same state and imagined by the command-conditioned model
+    (``--cond``); the episode continues along A. Per move: the hand (readout) and the goal OBJECT (located by template
+    matching in the composite's agentview, the same locator on real and imagined frames) imagined vs real, at the
+    window's end (step 32) and where the move really ended, in cm; and sensitivity (closer to its own move's real
+    outcome than to the other's). Moves where the object really moved over 2 cm are contact moves."""
+    from robosuite.utils.transform_utils import quat2axisangle
+
+    from vlmrl.flexpi.cond import command_features, load_cameras, make_cmd
+    from vlmrl.flexpi.imagine import imagine
+    from vlmrl.flexpi.libero_sim import eef, entity_pos, libero_task, pick_place_goals, pick_place_moves, settle, snapshot
+    from vlmrl.flexpi.runtime import FlexPi
+    from vlmrl.flexpi.steer import steps_for
+    probe = _load_script("flexpi_imagine_probe")
+    cams = load_cameras(a.cameras)
+    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, seed=a.seed, libero_root=a.libero_root)
+    from vlmrl.flexpi import cond
+    cond.load(fp.model, a.cond)
+    readout = probe.Readout().cuda().eval()
+    readout.load_state_dict(torch.load(a.readout, map_location="cuda"))
+    ro = lambda fr: readout(torch.as_tensor(np.asarray(fr)).cuda()).detach().cpu().numpy().astype(np.float64)
+    rng = np.random.default_rng(a.seed)
+    H = fp.horizon
+    for suite in a.suites:
+        cam = cams[suite] if suite in cams else cams["_".join(suite.split("_")[:2])]
+        for task_id in a.tasks:
+            env, text, inits = libero_task(suite, task_id, a.seed)
+            prompt = fp.prompt(text)
+            for k in range(a.states):
+                env.reset()
+                obs = settle(env, env.set_init_state(inits[k % len(inits)]), 30)
+                goals = pick_place_goals(env)
+                if not goals:
+                    continue
+                obj = goals[0][0]
+                grip = -1.0
+                for i, (target, g) in enumerate(pick_place_moves(env)[:6]):
+                    state, start = snapshot(env), eef(obs)
+                    inp = fp.inputs_from_libero(obs, env)
+                    dA = np.asarray(target, np.float64) - start
+                    th = rng.uniform(np.pi / 2, np.pi) * rng.choice([-1, 1])
+                    if np.linalg.norm(dA[:2]) > 0.02:
+                        c_, s_ = np.cos(th), np.sin(th)
+                        dB = np.array([c_ * dA[0] - s_ * dA[1], s_ * dA[0] + c_ * dA[1], dA[2]])
+                    else:                                                       # vertical: push sideways instead
+                        dB = dA + np.r_[0.06 * np.cos(th), 0.06 * np.sin(th), 0.0]
+                    disp = np.stack([dA, dB])
+                    st0 = np.r_[start, quat2axisangle(obs["robot0_eef_quat"]), obs["robot0_gripper_qpos"]]
+                    n_cmd = steps_for(np.linalg.norm(disp, axis=1), horizon=H)
+                    anc = fp.anchors([inp], [prompt], samples=2)
+                    anc["cmd"] = make_cmd(fp, command_features(fp, disp, n_cmd, np.array([g, g])), a.cond_mode, cams,
+                                          [suite, suite], np.stack([st0, st0]))
+                    t0 = time.time()
+                    with torch.no_grad():
+                        frames = fp.decode(imagine(fp, anc, steps=a.steps, cfg=a.cfg)["v"])
+                    sec = time.time() - t0
+                    obj0 = entity_pos(env, obj)
+                    c0 = composite_point(fp, cam, obj0)
+                    start_comp = composite(fp, inp)
+                    import cv2
+                    tmpl = None
+                    if c0 is not None:
+                        gs_ = cv2.cvtColor(start_comp, cv2.COLOR_RGB2GRAY)
+                        r_, c_ = int(c0[0]), int(c0[1])
+                        if 300 <= r_ < 436 and 12 <= c_ < 244:
+                            tmpl = gs_[r_ - 10:r_ + 11, c_ - 10:c_ + 11]
+                    px_cm = None
+                    if c0 is not None:
+                        dx, dy = composite_point(fp, cam, obj0 + [0.05, 0, 0]), composite_point(fp, cam, obj0 + [0, 0.05, 0])
+                        if dx is not None and dy is not None:
+                            px_cm = (np.linalg.norm(dx - c0) + np.linalg.norm(dy - c0)) / 10.0
+                    real = {}
+                    for j in (1, 0):                                            # B, then A (the episode continues)
+                        obs_list, path, last = _mover_exec(env, state, text, fp, start + disp[j], grip, a.radius,
+                                                           grip_after=g, final=True)
+                        comps = [composite(fp, fp.inputs_from_libero(o, env)) for o in obs_list]
+                        end_comp = composite(fp, fp.inputs_from_libero(last, env))
+                        real[j] = {"frames": np.stack(comps), "end_comp": end_comp, "hand32": eef(obs_list[-1]),
+                                   "hand_end": eef(last), "obj_end": entity_pos(env, obj), "steps": len(path) - 1}
+                        if j == 0:
+                            obs = last
+                    grip = g
+                    hand_im = ro(frames[:, -1])
+                    loc = lambda fr: locate(tmpl, fr, c0) if tmpl is not None else None
+                    obj_im = [loc(frames[j, -1]) for j in range(2)]
+                    obj_re32 = [loc(real[j]["frames"][-1]) for j in range(2)]
+                    obj_reE = [loc(real[j]["end_comp"]) for j in range(2)]
+                    obj_true = [composite_point(fp, cam, real[j]["obj_end"]) for j in range(2)]
+                    for j, name in enumerate("AB"):
+                        o = 1 - j
+                        rec = {"suite": suite, "task": task_id, "state": k, "move": name, "script": i,
+                               "grip": float(g), "sec": sec / 2, "cmd_cm": 100 * float(np.linalg.norm(disp[j])),
+                               "steps": real[j]["steps"],
+                               "follow_err_cm": 100 * float(np.linalg.norm(real[j]["hand_end"] - (start + disp[j]))),
+                               "hand_err32_cm": 100 * float(np.linalg.norm(hand_im[j] - real[j]["hand32"])),
+                               "hand_err_end_cm": 100 * float(np.linalg.norm(hand_im[j] - real[j]["hand_end"])),
+                               "hand_own_closer": float(np.linalg.norm(hand_im[j] - real[j]["hand_end"])
+                                                        < np.linalg.norm(hand_im[j] - real[o]["hand_end"])),
+                               "obj_moved_cm": 100 * float(np.linalg.norm(real[j]["obj_end"] - obj0)),
+                               "obj_sep_cm": 100 * float(np.linalg.norm(real[j]["obj_end"] - real[o]["obj_end"])),
+                               "psnr_agentview_own": float(np.mean([psnr(frames[j, t, 288:, :256], real[j]["frames"][t][288:, :256]) for t in range(1, 9)])),
+                               "psnr_agentview_other": float(np.mean([psnr(frames[j, t, 288:, :256], real[o]["frames"][t][288:, :256]) for t in range(1, 9)]))}
+                        if px_cm and obj_im[j] is not None:
+                            rec["obj_err32_cm"] = float(np.linalg.norm(obj_im[j] - obj_re32[j]) / px_cm)
+                            rec["obj_err_end_cm"] = float(np.linalg.norm(obj_im[j] - obj_reE[j]) / px_cm)
+                            rec["obj_own_closer"] = float(np.linalg.norm(obj_im[j] - obj_reE[j]) <
+                                                          np.linalg.norm(obj_im[j] - obj_reE[o]))
+                            if obj_true[j] is not None:                         # the locator itself, on the real frame
+                                rec["obj_locator_err_cm"] = float(np.linalg.norm(obj_reE[j] - obj_true[j]) / px_cm)
+                        _write(a.out, rec)
+                        print(json.dumps(rec), flush=True)
+            env.close()
+    rows = [json.loads(l) for l in open(a.out)]
+    for name, sel in (("all", lambda r: True), ("contact", lambda r: r["obj_moved_cm"] > 2.0),
+                      ("contact, objects apart", lambda r: r["obj_moved_cm"] > 2.0 and r["obj_sep_cm"] > 2.0)):
+        rs = [r for r in rows if sel(r)]
+        if not rs:
+            continue
+        med = lambda k: np.nanmedian([r[k] for r in rs if r.get(k) is not None]) if any(r.get(k) is not None for r in rs) else float("nan")
+        mean = lambda k: np.nanmean([r[k] for r in rs if r.get(k) is not None]) if any(r.get(k) is not None for r in rs) else float("nan")
+        print(f"{name}: n={len(rs)} hand err end {med('hand_err_end_cm'):.1f} cm (at 32 steps {med('hand_err32_cm'):.1f}), "
+              f"hand own-closer {mean('hand_own_closer'):.2f}; object err end {med('obj_err_end_cm'):.1f} cm "
+              f"(at 32 {med('obj_err32_cm'):.1f}; locator on real frames {med('obj_locator_err_cm'):.1f}), "
+              f"object own-closer {mean('obj_own_closer'):.2f}; agentview PSNR own {mean('psnr_agentview_own'):.2f} "
+              f"other {mean('psnr_agentview_other'):.2f}", flush=True)
 
 
 def cmd_sim(a):
@@ -402,13 +571,25 @@ def main():
     m.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
     m.add_argument("--radius", type=float, default=0.03)
     m.add_argument("--seed", type=int, default=0)
+    c = sub.add_parser("contact")
+    for k in ("--repo", "--ckpt", "--intrinsics", "--out", "--readout", "--cond", "--cameras"):
+        c.add_argument(k, required=True)
+    c.add_argument("--libero-root", default=None)
+    c.add_argument("--suites", nargs="+", default=["libero_spatial"])
+    c.add_argument("--tasks", type=int, nargs="+", default=[0, 1])
+    c.add_argument("--states", type=int, default=2)
+    c.add_argument("--cond-mode", default="both", choices=["feat", "maps", "both"])
+    c.add_argument("--cfg", type=float, default=1.0)
+    c.add_argument("--steps", type=int, default=8)
+    c.add_argument("--radius", type=float, default=0.03)
+    c.add_argument("--seed", type=int, default=0)
     s = sub.add_parser("summarize")
     s.add_argument("path")
     s.add_argument("--by", default="level")
     a = p.parse_args()
     if a.cmd == "summarize":
         return summarize(a.path, a.by)
-    {"idm": cmd_idm, "steer": cmd_steer, "sim": cmd_sim}[a.cmd](a)
+    {"idm": cmd_idm, "steer": cmd_steer, "sim": cmd_sim, "contact": cmd_contact}[a.cmd](a)
 
 
 if __name__ == "__main__":
