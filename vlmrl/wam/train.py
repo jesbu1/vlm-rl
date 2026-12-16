@@ -203,6 +203,9 @@ class WAMTrainConfig:
     steer_label_kinds: list = field(default_factory=lambda: ["straight", "play"])   # traces whose chunks label
                                                   # steered policy samples only: hindsight-consistent (they went where
                                                   # the target says) but not the task's behaviour (never unsteered)
+    unsteered_kinds: list | None = None           # only these traces' chunks label unsteered samples (None: every
+                                                  # policy-label trace); the other policy-label traces label steered
+                                                  # samples only (e.g. Flex-π's exploratory episodes and branches)
     latents_on_cpu: bool = False                  # keep the frame latents in host memory (a GPU shared with others)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
@@ -375,6 +378,8 @@ class ChunkTransitions:
         pol = np.asarray(data.eps["policy_ok"], np.float32)[ep[rows]] if "policy_ok" in data.eps else np.ones(len(rows))
         kinds = np.asarray(data.eps["kind"]) if "kind" in data.eps else np.full(data.n_episodes, "demo")
         steer = np.maximum(pol, np.isin(kinds[ep[rows]], list(cfg.steer_label_kinds)).astype(np.float32))
+        if cfg.unsteered_kinds is not None:
+            pol = pol * np.isin(kinds[ep[rows]], list(cfg.unsteered_kinds))
         self.label_ok, self.steer_ok = T(pol), T(steer)
         self.success = T(s["success"][rows + R])
         if mcfg.value_head:                          # discounted chunks to the first success, from the next row

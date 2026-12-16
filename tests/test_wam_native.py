@@ -140,6 +140,9 @@ def test_native_wam_trains_on_traces(native_shards, native_ckpt):
     b = tr2.batch(torch.arange(30))
     steered = (b["target"][:, -1] > 0) | (b["target2d"][:, -1] > 0)
     assert (b["goal_ok"][steered] == 1).all() and torch.equal(b["goal_ok"][~steered], b["label_ok"][~steered])
+    cfg2.unsteered_kinds = ["noised"]             # demos: no longer unsteered labels (still steered ones)
+    tr3 = ChunkTransitions(data, WAMConfig(**mc), cfg2, compute_native_stats(data, cfg2), ck["text_table"], "cpu")
+    assert tr3.label_ok.max() == 0 and tr3.steer_ok.min() == 1
 
 
 def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
