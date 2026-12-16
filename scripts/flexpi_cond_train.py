@@ -270,7 +270,9 @@ def main():
                 ls = losses(fp, enc_w(k), c, shift=a.shift, action=a.action_weight > 0, idm=bool(rng.random() < a.p_idm))
             if "action" in ls:
                 ls["action"] = ls["action"] * a.action_weight
-            (sum(ls.values()) / len(ks)).backward()
+            loss = sum(ls.values()) / len(ks)
+            if loss.requires_grad:                          # an unconditioned sample trains nothing without adapters
+                loss.backward()
             for kk, v in ls.items():
                 tot.setdefault(kk, []).append(float(v))
         if world > 1:
