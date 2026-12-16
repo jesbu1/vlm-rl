@@ -1,0 +1,48 @@
+# Flex-π image: Flex-π's environment (its uv recipe, frozen: Python 3.10, torch 2.7.1+cu128, LIBERO, robosuite 1.4,
+# MuJoCo 3.3.2), Flex-π's repo, a LIBERO-PRO tree and this repo on PYTHONPATH. Weights and data come from object
+# storage at run time (s5cmd). Build context (docker/build_flexpi.sh assembles it):
+#   requirements-flexpi.txt   `uv pip freeze` of a working Flex-π environment, minus its editable line
+#   flex-pi/                   the Flex-π repo with its LIBERO submodule (no .venv)
+#   LIBERO-PRO/                a LIBERO-PRO tree (its bddl / init files copied in)
+#   hf/                        a Hugging Face cache with timm's DINOv3 ViT-B/16 (Flex-π's frozen DINO encoder)
+#   vlmrl/                     this repo
+FROM nvidia/cuda:12.8.1-base-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
+# EGL / OSMesa: headless MuJoCo rendering; ffmpeg: torchcodec (dataset videos); gcc: Triton's launcher stubs
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libgl1 libglib2.0-0 \
+    libegl1 libgles2 libosmesa6 libglvnd0 ffmpeg gcc libc6-dev procps \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+RUN curl -sL https://github.com/peak/s5cmd/releases/download/v2.3.0/s5cmd_2.3.0_Linux-64bit.tar.gz \
+    | tar xz -C /usr/local/bin s5cmd
+RUN uv venv --managed-python --python 3.12 /opt/venv-aws \
+    && uv pip install --python /opt/venv-aws/bin/python "awscli>=1.36,<2" \
+    && ln -s /opt/venv-aws/bin/aws /usr/local/bin/aws
+
+COPY requirements-flexpi.txt /tmp/requirements-flexpi.txt
+RUN uv venv --managed-python --python 3.10 /opt/venv-flexpi \
+    && UV_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu128 uv pip install --python /opt/venv-flexpi/bin/python \
+       --index-strategy unsafe-best-match -r /tmp/requirements-flexpi.txt \
+    && uv pip install --python /opt/venv-flexpi/bin/python --reinstall --no-deps --index-url https://pypi.org/simple \
+       torchcodec==0.5
+
+COPY flex-pi /opt/flex-pi
+RUN uv pip install --python /opt/venv-flexpi/bin/python --no-deps -e /opt/flex-pi
+COPY LIBERO-PRO /opt/LIBERO-PRO
+COPY hf /root/.cache/huggingface
+COPY vlmrl /opt/vlmrl
+
+ENV PATH=/opt/venv-flexpi/bin:$PATH \
+    PY=/opt/venv-flexpi/bin/python \
+    PYTHONPATH=/opt/vlmrl \
+    PYTHONNOUSERSITE=1 \
+    PYTHONUNBUFFERED=1 \
+    MUJOCO_GL=egl \
+    PYOPENGL_PLATFORM=egl \
+    DIFFSYNTH_SKIP_DOWNLOAD=true \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
+WORKDIR /opt/vlmrl
