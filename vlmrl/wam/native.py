@@ -28,6 +28,7 @@ ep_policy_ok       (E,) i8                 1: the trace's actions are policy lab
                                            0: world-model data only
 ep_demo, ep_start  (E,) i64                the demonstration it starts from (-1: none) and that start's step
 ep_noise           (E,) f32                the perturbation's scale (-1: none)
+ep_env_seed        (E,) i64                the env's seed (it places the fixtures; -1: not recorded)
 frame              (3, 3) f32              columns: the VLM's move axes in world coordinates (``VLM_TO_WORLD``)
 =================  ======================  ===================================================================
 """
@@ -46,7 +47,7 @@ CAMERAS = ("agentview", "wrist")
 NATIVE_STEP = {"eef": np.float32, "eef_px": np.float32, "rot": np.float32, "fingers": np.float32, "objects": np.float32,
                "actions": np.float32, "success": bool, "t": np.int32}
 NATIVE_EP_STR = ("env_name", "instruction", "kind")
-NATIVE_EP_NUM = {"policy_ok": np.int8, "demo": np.int64, "start": np.int64, "noise": np.float32}
+NATIVE_EP_NUM = {"policy_ok": np.int8, "demo": np.int64, "start": np.int64, "noise": np.float32, "env_seed": np.int64}
 
 
 def encode_jpeg(img: np.ndarray, quality: int = 95) -> bytes:

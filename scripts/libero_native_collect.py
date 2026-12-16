@@ -395,8 +395,33 @@ def run_job(job):
         traces, drift = run_rerender(job)
     else:
         traces = {"demos": run_demos, "branch": run_branch, "play": run_play}[job["source"]](job)
+    for t in traces:
+        t.meta.setdefault("env_seed", job["seed"])
     save_native(path, traces, np.asarray(VLM_TO_WORLD, np.float32))
     return path, len(traces), time.time() - t0, drift
+
+
+def collection_jobs(source: str, a, demo_ids, common) -> list[dict]:
+    """The jobs of a collection, in order (a job's index sets its env seed: ``rerender --like`` rebuilds them from
+    the source collection's arguments to re-render each shard with the seed it was collected with)."""
+    jobs = []
+    if source == "flexpi":
+        by_task: dict = {}
+        for g in a.traces.split(","):
+            for f in sorted(glob.glob(os.path.expanduser(g.strip()))):
+                z = np.load(f)
+                by_task.setdefault((str(z["suite"]), int(z["task_id"])), []).append(f)
+        for (s, t), fs in sorted(by_task.items()):
+            for i in range(0, len(fs), a.per_shard):
+                jobs.append({**common, "suite": s, "task_id": t, "traces": fs[i:i + a.per_shard],
+                             "path": os.path.join(a.out, f"{s}_{t:02d}_{i // a.per_shard:03d}.npz")})
+    else:
+        from vlmrl.envs.libero import parse_tasks
+        for s, t in parse_tasks(a.tasks):
+            for i in range(0, len(demo_ids), a.per_shard):
+                jobs.append({**common, "suite": s, "task_id": t, "demos": demo_ids[i:i + a.per_shard],
+                             "path": os.path.join(a.out, f"{s}_{t:02d}_{i // a.per_shard:03d}.npz")})
+    return jobs
 
 
 def main():
@@ -404,6 +429,9 @@ def main():
     p.add_argument("--source", choices=["demos", "flexpi", "branch", "play", "rerender"], required=True)
     p.add_argument("--domain", default=None, help="render in this visual domain (vlmrl.flexpi.domain: R)")
     p.add_argument("--from", dest="source_glob", default="", help="rerender: the native shards to re-render")
+    p.add_argument("--like", default="demos", choices=["demos", "flexpi", "branch", "play"],
+                   help="rerender: the source collection, whose other arguments (--tasks, --demos, --per-shard, "
+                        "--traces, --seed) are repeated to give every shard the env seed it was collected with")
     p.add_argument("--repo", default=os.path.expanduser("~/projects/flexpi_dev/flex-pi"))
     p.add_argument("--libero-root", required=True)
     p.add_argument("--hdf5-dir", required=True)
@@ -421,40 +449,28 @@ def main():
     p.add_argument("--gpus", default="0", help="renderers' GPUs (cycled); 'none' for the physics-only flexpi source")
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
-    from vlmrl.envs.libero import parse_tasks
+    import re
     lo, _, hi = a.demos.partition("-")
     demo_ids = list(range(int(lo), int(hi or lo) + 1))
     gpus = [None] if a.gpus == "none" else [int(g) for g in a.gpus.split(",")]
     common = {"repo": a.repo, "libero_root": a.libero_root, "hdf5_dir": a.hdf5_dir, "source": a.source,
               "max_drift": a.max_drift, "branches": a.branches, "branch_steps": a.branch_steps,
               "play_moves": a.play_moves, "play_steps": a.play_steps, "domain": a.domain}
-    jobs = []
+    jobs = collection_jobs(a.source if a.source != "rerender" else a.like, a, demo_ids, common)
+    for i, j in enumerate(jobs):
+        j["seed"] = a.seed * 100003 + i            # the env's seed (it places the fixtures): kept by a re-render
     if a.source == "rerender":
-        import re
         assert a.domain, "rerender needs --domain (S re-renders the source exactly)"
+        seeds = {os.path.basename(j["path"]): j["seed"] for j in jobs}
+        jobs = []
         for f in sorted(glob.glob(os.path.expanduser(a.source_glob))):
             if not f.endswith(".npz") or ".latents-" in f or f.endswith(".tmp.npz"):
                 continue
             m = re.match(r"(.+)_(\d+)_\d+\.npz$", os.path.basename(f))
             jobs.append({**common, "suite": m.group(1), "task_id": int(m.group(2)), "source_path": f,
-                         "path": os.path.join(a.out, os.path.basename(f))})
-    elif a.source == "flexpi":
-        by_task: dict = {}
-        for g in a.traces.split(","):
-            for f in sorted(glob.glob(os.path.expanduser(g.strip()))):
-                z = np.load(f)
-                by_task.setdefault((str(z["suite"]), int(z["task_id"])), []).append(f)
-        for (s, t), fs in sorted(by_task.items()):
-            for i in range(0, len(fs), a.per_shard):
-                jobs.append({**common, "suite": s, "task_id": t, "traces": fs[i:i + a.per_shard],
-                             "path": os.path.join(a.out, f"{s}_{t:02d}_{i // a.per_shard:03d}.npz")})
-    else:
-        for s, t in parse_tasks(a.tasks):
-            for i in range(0, len(demo_ids), a.per_shard):
-                jobs.append({**common, "suite": s, "task_id": t, "demos": demo_ids[i:i + a.per_shard],
-                             "path": os.path.join(a.out, f"{s}_{t:02d}_{i // a.per_shard:03d}.npz")})
+                         "seed": seeds[os.path.basename(f)], "path": os.path.join(a.out, os.path.basename(f))})
     for i, j in enumerate(jobs):
-        j.update(gpu=gpus[i % len(gpus)], seed=a.seed * 100003 + i)
+        j["gpu"] = gpus[i % len(gpus)]
     os.makedirs(a.out, exist_ok=True)
     t0, n, drifts = time.time(), 0, []
     with mp.get_context("spawn").Pool(min(a.workers, len(jobs)), maxtasksperchild=4) as pool:
