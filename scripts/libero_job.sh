@@ -8,7 +8,8 @@
 # plus (96 LIBERO-PLUS episodes, two halves), main_R (the main set rendered in the visual domain R). An adapter is a
 # local dir or an s3:// prefix; "base" evaluates the base model. Per run: <out>/<tag>_<set>/metrics.jsonl, summarized
 # by scripts/libero_eval_summary.py.
-# Env: GPU (vLLM + trainer, default 0), RENDER_GPUS (default 1), WORKERS (30), PORT (8795), VLLM_PORT (8011),
+# Env: GPU (vLLM + trainer, default 0), RENDER_GPUS (default 1), WORKERS (30), PORT (8795), VLLM_PORT (8011) or
+#      PORT_BASE (PORT_BASE and PORT_BASE + 1: jobs sharing a host need their own),
 #      MODEL (Qwen/Qwen3.5-4B), REASON (env_kwargs.reason, default none), MAX_NEW (max_new_tokens; 256 with a
 #      reason, else 64), EXTRA (more Hydra overrides for every eval), FLEXPI_PY / FLEXPI_REPO / FLEXPI_RUN /
 #      LIBERO_PRO / LIBERO_PLUS (set by the image), HDF5 (demonstrations; not needed for evaluation), WANDB_PROJECT
@@ -16,7 +17,9 @@
 set -uo pipefail
 OUT=$1; SETS=$2; shift 2
 CODE=$(cd "$(dirname "$0")/.." && pwd)
-GPU=${GPU:-0}; RENDER_GPUS=${RENDER_GPUS:-1}; WORKERS=${WORKERS:-30}; PORT=${PORT:-8795}; VLLM_PORT=${VLLM_PORT:-8011}
+GPU=${GPU:-0}; RENDER_GPUS=${RENDER_GPUS:-1}; WORKERS=${WORKERS:-30}
+# cloud jobs can share a host (and its network): PORT_BASE (e.g. random per job) moves both ports
+PORT=${PORT:-$(( ${PORT_BASE:-0} > 0 ? PORT_BASE : 8795 ))}; VLLM_PORT=${VLLM_PORT:-$(( ${PORT_BASE:-0} > 0 ? PORT_BASE + 1 : 8011 ))}
 MODEL=${MODEL:-Qwen/Qwen3.5-4B}; REASON=${REASON:-none}
 MAX_NEW=${MAX_NEW:-$([ "$REASON" = none ] && echo 64 || echo 256)}
 TRAIN_PY=${TRAIN_PY:-python}
@@ -54,7 +57,7 @@ half() {             # LIBERO-PLUS's 96 tasks in two halves of 48 (a worker hold
 }
 vlm_eval() {         # $1 tag, $2 adapter, $3 name, $4 episodes, $5 eval tasks ("" = the main set), $6 domain
   local extra=(eval_episodes="$4" env_kwargs.url="http://localhost:$PORT" vllm_url="http://localhost:$VLLM_PORT"
-               env_kwargs.reason="$REASON" max_new_tokens="$MAX_NEW" env_kwargs.domain="$6")
+               ++env_kwargs.reason="$REASON" max_new_tokens="$MAX_NEW" ++env_kwargs.domain="$6")
   [ -n "$5" ] && extra+=("env_kwargs.eval_tasks=[$5]")
   [ "$2" != base ] && extra+=("init_adapter='$2'")
   # shellcheck disable=SC2086
