@@ -156,6 +156,51 @@ def _post(url: str, path: str, body: dict, timeout: float = 600.0) -> dict:
     return json.loads(raw) if raw.strip().startswith(b"{") else {}
 
 
+def prompt_text(r: dict) -> str:
+    suffix = LETTER if r["bench"] == "cvbench" else (YESNO if r["task"] != "context" else "")
+    return (r["prompt"] + ("" if suffix in r["prompt"] else " " + suffix)).strip()
+
+
+def evaluate_hf(bench_dir: str, model: str, adapters: dict, out: str, limit: int = 0, max_tokens: int = 384,
+                policy_kwargs: dict | None = None, batch: int = 16):
+    """``evaluate`` with the trainer's HF policy instead of a vLLM server (models vLLM cannot serve here, e.g.
+    Molmo3); adapters load into the policy's LoRA (``policy_kwargs``: its rank, alpha, targets, system_in_user)."""
+    from PIL import Image
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from vlmrl.midtrain.corpus import load_shards
+    from vlmrl.policy import HFPolicy
+    shards = load_shards([bench_dir])
+    items = [(sh, r) for sh in shards for r in (sh.records[:limit] if limit else sh.records)]
+    results = json.load(open(out)) if os.path.exists(out) else {}
+    cache = os.environ.get("VLMRL_S3_CACHE") or os.path.expanduser("~/.cache/vlmrl_adapters")
+    pol = HFPolicy(model, **(policy_kwargs or {}))
+    init = {k: v.detach().clone() for k, v in pol.model.named_parameters() if v.requires_grad}
+    for tag, path in adapters.items():
+        if tag in results:
+            continue
+        if path == "base":                                   # the LoRA at its initialization is the base model
+            for k, v in pol.model.named_parameters():
+                if k in init:
+                    v.data.copy_(init[k])
+        else:
+            pol.load_adapter_weights(_fetch(path, cache))
+        rows = []
+        for i in range(0, len(items), batch):
+            chunk = items[i:i + batch]
+            convs = [[{"role": "user", "content": [{"type": "image", "image": Image.fromarray(sh.frame(r["frame"]))},
+                                                   {"type": "text", "text": prompt_text(r)}]}] for sh, r in chunk]
+            for (sh, r), text in zip(chunk, pol.generate(convs, max_tokens, 0.0, 1.0, batch)):
+                mask = np.asarray(Image.fromarray(sh.frame(r["mask"]))) if "mask" in r else None
+                rows.append({"bench": r["bench"], "task": r["task"], "type": r.get("type"), "source": r.get("source"),
+                             "ok": score(r, text, mask), "reply": text[:300]})
+        results[tag] = {"adapter": path, **summarize(rows), "replies": rows}
+        print(tag, json.dumps({k: round(v, 3) for k, v in results[tag].items() if isinstance(v, float)}), flush=True)
+        with open(out + ".tmp", "w") as f:
+            json.dump(results, f, indent=1)
+        os.replace(out + ".tmp", out)
+    return results
+
+
 def evaluate(bench_dir: str, url: str, model: str, adapters: dict, out: str, limit: int = 0, workers: int = 32,
              max_tokens: int = 384):
     from PIL import Image
@@ -168,10 +213,8 @@ def evaluate(bench_dir: str, url: str, model: str, adapters: dict, out: str, lim
 
     def ask(name, sh, r):
         img = base64.b64encode(_jpeg(Image.fromarray(sh.frame(r["frame"])))).decode()
-        suffix = LETTER if r["bench"] == "cvbench" else (YESNO if r["task"] != "context" else "")
         msg = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img}"}},
-                                            {"type": "text", "text": (r["prompt"] + ("" if suffix in r["prompt"]
-                                                                                     else " " + suffix)).strip()}]}]
+                                            {"type": "text", "text": prompt_text(r)}]}]
         rep = _post(url, "/v1/chat/completions", {"model": name, "messages": msg, "temperature": 0.0,
                                                   "max_tokens": max_tokens,
                                                   "chat_template_kwargs": {"enable_thinking": False}})
@@ -212,9 +255,15 @@ def main():
     e.add_argument("--adapters", nargs="+", required=True, help="tag=<dir | s3:// | base>")
     e.add_argument("--out", required=True)
     e.add_argument("--limit", type=int, default=0, help="questions per benchmark (0 = all)")
+    e.add_argument("--hf", action="store_true", help="the trainer's HF policy instead of the vLLM server")
+    e.add_argument("--policy_kwargs", default='{"lora_rank": 64, "lora_alpha": 128, '
+                   '"lora_targets": ".*language_model.*\\\\.(gate_proj|up_proj|down_proj)"}', help="--hf: JSON")
     args = p.parse_args()
     if args.cmd == "prepare":
         prepare(args.out)
+    elif args.hf:
+        evaluate_hf(args.bench, args.model, dict(x.split("=", 1) for x in args.adapters), args.out, args.limit,
+                    policy_kwargs=json.loads(args.policy_kwargs))
     else:
         evaluate(args.bench, args.url, args.model, dict(x.split("=", 1) for x in args.adapters), args.out, args.limit)
 
