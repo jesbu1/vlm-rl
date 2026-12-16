@@ -205,6 +205,7 @@ class WAMTrainConfig:
                                                   # the target says) but not the task's behaviour (never unsteered)
     latents_on_cpu: bool = False                  # keep the frame latents in host memory (a GPU shared with others)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
+    val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
     eval_every: int = 2500
     sample_steps: int = 20
     text_model: str | None = DEFAULT_TEXT_MODEL   # None: hashed stand-in embeddings (tests)
@@ -634,7 +635,7 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     val_idx = torch.nonzero(is_val).squeeze(1)
     if len(val_idx) == 0:
         val_idx = train_idx[:256]
-    val_idx = val_idx[torch.randperm(len(val_idx), generator=torch.Generator().manual_seed(0))[:512].to(dev)]
+    val_idx = val_idx[torch.randperm(len(val_idx), generator=torch.Generator().manual_seed(0))[:cfg.val_rows].to(dev)]
 
     model = WAMDiT(mcfg).to(dev)
     if init:
