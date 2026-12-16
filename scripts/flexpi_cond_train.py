@@ -34,6 +34,9 @@ def _load_script(name):
     return mod
 
 
+VIS_MIN = 0.0          # the visual streams' lowest training noise level (--vis-min)
+
+
 def shifted(u: torch.Tensor, shift: float) -> torch.Tensor:
     return shift * u / (1 + (shift - 1) * u)
 
@@ -63,8 +66,8 @@ def draw(fp, inp: dict, t_vis=None, shift: float = 3.0, gen: torch.Generator | N
     rnd = lambda shape: torch.rand(shape, generator=gen).to(dev) if gen is not None else torch.rand(shape, device=dev)
     if idm and t_vis is None:                       # an inverse-dynamics sample: a nearly clean future (all streams)
         t_vis = float(0.3 * rnd((1,)))
-    s = {k: (torch.full((1,), float(t_vis), device=dev) if t_vis is not None else shifted(rnd((1,)), shift))
-         for k in ("v", "d", "p")}
+    s = {k: (torch.full((1,), float(t_vis), device=dev) if t_vis is not None
+             else VIS_MIN + (1 - VIS_MIN) * shifted(rnd((1,)), shift)) for k in ("v", "d", "p")}
     s["a"] = rnd((1,))
     shapes = {"v": inp["input_latents"], "d": inp["dino_features"], "p": inp["pointmap_raw"], "a": inp["action"]}
     noise = {k: (torch.randn(v.shape, generator=gen).to(dev, torch.bfloat16) if gen is not None
@@ -127,6 +130,10 @@ def main():
     p.add_argument("--embed-lr", type=float, default=1e-3)
     p.add_argument("--rank", type=int, default=32, help="LoRA rank on the video expert (0: the embedding only)")
     p.add_argument("--shift", type=float, default=3.0)
+    p.add_argument("--vis-min", type=float, default=0.0, help="the visual noise level is drawn in [vis_min, 1] (high: "
+                                                               "the future must come from the command, not the frames)")
+    p.add_argument("--val-levels", type=float, nargs="+", default=[0.5, 0.8, 0.9])
+    p.add_argument("--keep", action="store_true", help="also keep every saved checkpoint (<out>_s<step>.pt)")
     p.add_argument("--p-uncond", type=float, default=0.1)
     p.add_argument("--p-branch", type=float, default=0.7, help="share of steps that take a whole branch group")
     p.add_argument("--accum", type=int, default=6, help="samples per GPU per step (a branch group: its size)")
@@ -237,7 +244,10 @@ def main():
         if len(ks) > 1:
             vgroups.append(ks)
 
-    def validate(levels=(0.5, 0.8)):
+    global VIS_MIN
+    VIS_MIN = a.vis_min
+
+    def validate(levels=tuple(a.val_levels)):
         """Video loss with each held-out branch's own command vs the next branch's (same noise), per noise level."""
         m.mot.eval()
         res = {lv: ([], []) for lv in levels}
@@ -359,6 +369,9 @@ def main():
             log(f"val step {step}", validate(), flush=True)
         if (step % a.save_every == 0 or step == a.steps) and rank == 0:
             cond.save(m, a.out, step=step, args=vars(a))
+            if a.keep:
+                import shutil
+                shutil.copyfile(a.out, os.path.splitext(a.out)[0] + f"_s{step}.pt")
             log(f"saved {a.out} at step {step}", flush=True)
 
 
