@@ -94,6 +94,23 @@ def fold_system(messages: list[dict]) -> list[dict]:
     return rest
 
 
+def close_last_reply(messages: list[dict], suffix: str) -> list[dict]:
+    """The conversation with ``suffix`` (the end-of-turn token's text) after its last assistant message's text, for
+    chat templates that leave the final assistant turn open (``HFPolicy.close_reply``)."""
+    if not suffix or not messages or messages[-1]["role"] != "assistant":
+        return messages
+    last = dict(messages[-1])
+    content = list(last["content"])
+    i = max(j for j, c in enumerate(content) if c.get("type") == "text") if any(
+        c.get("type") == "text" for c in content) else None
+    if i is None:
+        content.append({"type": "text", "text": suffix})
+    else:
+        content[i] = {**content[i], "text": content[i]["text"] + suffix}
+    last["content"] = content
+    return messages[:-1] + [last]
+
+
 class HFPolicy:
     def __init__(self, model_name: str, device: str | None = None, dtype: str = "auto",
                  attn_implementation: str | None = None, gradient_checkpointing: bool = True,
@@ -164,6 +181,7 @@ class HFPolicy:
         self.system_in_user = system_in_user      # fold the system prompt into the first user turn (fold_system)
         self._prefix_checked = False
         self.stop_ids = self._stop_token_ids()
+        self.close_reply = self._unclosed_reply_suffix()   # end-of-turn text a final reply needs (Molmo3)
         self.media_ids = self._media_token_ids()
 
     # Placeholder tokens the model's forward pass counts as image / video slots.
@@ -187,6 +205,30 @@ class HFPolicy:
                 if isinstance(v, int) and v >= 0:
                     ids.add(v)
         return ids
+
+    def _unclosed_reply_suffix(self) -> str:
+        """The end-of-turn token's text when the chat template does not close the conversation's last assistant
+        message (Molmo3's writes '<|im_end|>' only when the next user turn opens), else ''. Training then appends it
+        to the trained reply: the model must learn to end its turn, or it never stops generating. Closed means a
+        stop token (``stop_ids``) follows the reply's text in the rendered conversation."""
+        if not self.stop_ids:
+            return ""
+        conv = [{"role": "user", "content": [{"type": "text", "text": "x"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "y"}]}]
+        try:
+            text = self.processor.apply_chat_template(conv, add_generation_prompt=False, tokenize=False,
+                                                      **self.chat_template_kwargs)
+        except Exception:  # noqa: BLE001 - a processor that cannot render text: leave the template as it is
+            return ""
+        if not isinstance(text, str) or "y" not in text:
+            return ""
+        after = self.tokenizer(text[text.rfind("y") + 1:], add_special_tokens=False)["input_ids"]
+        if any(int(t) in self.stop_ids for t in after):
+            return ""
+        gc = getattr(self.model, "generation_config", None)
+        eos = getattr(gc, "eos_token_id", None)
+        eos = (eos[0] if isinstance(eos, (list, tuple)) else eos) if eos is not None else self.tokenizer.eos_token_id
+        return self.tokenizer.decode([int(eos)]) if eos is not None else ""
 
     def _stop_token_ids(self) -> set[int]:
         """Token ids generation stops at (generation_config eos ids + the tokenizer's eos). The model's reply ends
@@ -266,6 +308,8 @@ class HFPolicy:
             pk["return_tensors"] = top["return_tensors"] = "pt"
         if getattr(self, "system_in_user", False):
             convs = [fold_system(c) for c in convs]
+        if getattr(self, "close_reply", "") and not add_generation_prompt:
+            convs = [close_last_reply(c, self.close_reply) for c in convs]
         return self.processor.apply_chat_template(
             convs, add_generation_prompt=add_generation_prompt, tokenize=True, return_dict=True,
             processor_kwargs=pk, **top, **self.chat_template_kwargs)
@@ -327,9 +371,11 @@ class HFPolicy:
         if s.train_msg_idx != [len(s.messages) - 1]:
             return None
         tpl, kw = self.processor.apply_chat_template, self.chat_template_kwargs
+        msgs = fold_system(s.messages) if getattr(self, "system_in_user", False) else s.messages
+        closed = close_last_reply(msgs, self.close_reply) if getattr(self, "close_reply", "") else msgs
         try:
-            full = tpl(s.messages, add_generation_prompt=False, tokenize=False, **kw)
-            prompt = tpl(s.messages[:-1], add_generation_prompt=True, tokenize=False, **kw)
+            full = tpl(closed, add_generation_prompt=False, tokenize=False, **kw)
+            prompt = tpl(msgs[:-1], add_generation_prompt=True, tokenize=False, **kw)
         except Exception:  # noqa: BLE001 - processors without text-only rendering fall back
             return None
         if not (isinstance(full, str) and isinstance(prompt, str) and full.startswith(prompt)):

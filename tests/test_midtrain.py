@@ -440,6 +440,43 @@ def test_locate_mode_points_at_the_next_goal_entity():
     assert point_error([tr], LiberoTextInterface(), "eval") == {}
 
 
+def test_an_unclosed_final_reply_gets_the_end_of_turn_token():
+    """Molmo3's chat template writes '<|im_end|>' only when the next user turn opens: a trained final reply must get
+    it appended, or the model never learns to stop. Templates that close the turn are left alone."""
+    import types
+    from vlmrl.policy import HFPolicy, close_last_reply
+
+    class Tok:
+        eos_token_id = 7
+
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": [7 if w == "<end>" else 1 for w in text.replace("<end>", " <end> ").split()]}
+
+        def decode(self, ids):
+            return "<end>" if list(ids) == [7] else "?"
+
+    def fake(closes):
+        def tpl(conv, add_generation_prompt=False, tokenize=False, **kw):
+            out = ""
+            for i, m in enumerate(conv):
+                t = "".join(c["text"] for c in m["content"] if c.get("type") == "text")
+                if m["role"] == "user":
+                    out += (" <end> " if i else "") + "U " + t
+                else:
+                    out += " A " + t + (" <end> " if closes else "")
+            return out
+        return types.SimpleNamespace(processor=types.SimpleNamespace(apply_chat_template=tpl), tokenizer=Tok(),
+                                     chat_template_kwargs={}, stop_ids={7},
+                                     model=types.SimpleNamespace(generation_config=None))
+    assert HFPolicy._unclosed_reply_suffix(fake(True)) == ""
+    assert HFPolicy._unclosed_reply_suffix(fake(False)) == "<end>"
+    m = [{"role": "user", "content": [{"type": "text", "text": "go"}]},
+         {"role": "assistant", "content": [{"type": "text", "text": "{}"}, {"type": "image", "image": None}]}]
+    c = close_last_reply(m, "<end>")
+    assert c[-1]["content"][0]["text"] == "{}<end>" and m[-1]["content"][0]["text"] == "{}"
+    assert close_last_reply(m[:1], "<end>") == m[:1] and close_last_reply(m, "") is m
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})
