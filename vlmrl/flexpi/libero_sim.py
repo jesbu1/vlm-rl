@@ -328,6 +328,25 @@ def expert_step(ee: np.ndarray, grip: np.ndarray, t: int, max_move: float = 0.15
     return np.asarray(p - ee[t], np.float64), float(g), int(i)
 
 
+def demo_plan(ee: np.ndarray, grip: np.ndarray, max_move: float = 0.15, tol: float = 0.02) -> list[tuple]:
+    """The waypoint expert's turns along a recorded demonstration (``expert_step`` from each turn's arrival):
+    ``[(t, displacement m, grip, t_next)]``: turn k starts at step ``t`` (the demonstration's state there) and moves
+    to where the demonstration is at ``t_next``, where the next turn starts; the last turn ends at the demonstration's
+    end. Mid-training transcripts from recorded states (``scripts/midtrain_collect.py --source demos``) render each
+    turn's start state."""
+    out, t, T = [], 0, len(ee)
+    while t < T - 1:
+        _, g, i = expert_step(ee, grip, t, np.inf, tol)          # the next waypoint
+        far = np.nonzero(np.linalg.norm(ee[t:i + 1] - ee[t], axis=1) > max_move)[0]
+        if len(far):                                              # beyond reach: the last point within it
+            i = t + max(1, int(far[0]) - 1)
+        if i <= t:
+            break
+        out.append((t, np.asarray(ee[i] - ee[t], np.float64), g, i))
+        t = i
+    return out
+
+
 def goal_entities(env) -> tuple[str | None, str | None]:
     """The BDDL goal's first object and its target (``(On|In obj target)``; a one-argument predicate, e.g. ``(Open
     drawer)``: that object and no target)."""

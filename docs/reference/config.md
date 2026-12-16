@@ -83,6 +83,17 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | `bc_rationale` | `bool` | `False` | prefix each expert reply with a reason written by the rollout model |
 | `bc_rationale_tokens` | `int` | `64` |  |
 | `bc_rationale_temperature` | `float` | `0.3` |  |
+
+## behaviour cloning and RL, on fresh runs. Saves ckpt_sft; resumable (resume_sft/)
+
+| field | type | default | notes |
+|---|---|---|---|
+| `sft` | `dict` | `{}` |  |
+| `sft_steps` | `int` | `0` | optimizer steps (0 = off; -1 = one pass over the corpus) |
+| `sft_batch` | `int` | `64` | samples per step |
+| `sft_lr` | `float` | `0.0` | lr during SFT (0 = lr); warmup: lr_warmup_steps |
+| `sft_lr_end` | `float` | `1.0` | the lr decays linearly to this fraction of it by the last step |
+| `sft_save_every` | `int` | `0` | also keep ckpt_sft_step<N> every N steps (0 = only the end) |
 | `micro_batch_size` | `int` | `1` | sequences per forward/backward |
 | `device_map` | `str \| None` | `null` | e.g. "balanced": split the model over the visible GPUs (27B+) |
 | `device_max_memory` | `dict` | `{}` | with device_map: weights per GPU, e.g. {0: 20GiB, 1: 44GiB} |

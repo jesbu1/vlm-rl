@@ -21,7 +21,7 @@ from vlmrl.envs.base import EnvBundle
 from vlmrl.envs.metaworld import _COMPACT_GRIP, _COMPACT_REL
 
 
-REASON = ("none", "always", "when_needed")
+REASON = ("none", "always", "when_needed", "motion")
 SCENE_NOTES = (" To pick something up: open the gripper, move above it, lower until the fingers are around it, close "
                "the gripper, then lift. To put it somewhere: carry it above the place, lower it, then open the gripper.")
 
@@ -45,7 +45,9 @@ class LiberoTextInterface:
         before every move; ``when_needed`` (think when needed) a bare move, or a short reason first when it helps (the
         start, a grip change, a move that made no progress). Expert replies (behaviour cloning) carry templated
         reasons from the goal objects' offsets and the gripper (``expert_reply``; no per-task text). ``scene_notes``:
-        how picking and placing go."""
+        how picking and placing go. ``motion``: EgoLAP-style motion-level reasoning before every move (what the gripper
+        holds or touches and where the objects are, the change the move must make, the hand motion in words;
+        ``vlmrl.midtrain.reasoning``), its expert replies templated from the server's scene facts (``facts``)."""
         assert reason in REASON, reason
         self.max_delta, self.include_state, self.object_text = max_delta, include_state, object_text
         self.reason, self.scene_notes = reason, scene_notes
@@ -56,7 +58,11 @@ class LiberoTextInterface:
                          "are, and what the gripper should do next. Then, on the last line, give how far to move the "
                          "gripper, in centimeters, as JSON, for example ",
                "when_needed": "Each turn, reply with how far to move the gripper, in centimeters, as JSON, for "
-                              "example "}[self.reason]
+                              "example ",
+               "motion": "Each turn, first write three short sentences: what the gripper holds or touches and where "
+                         "the task's objects are relative to it, what the next move has to change for the task, and "
+                         "how the hand moves to do it. Then, on the last line, give how far to move the gripper, in "
+                         "centimeters, as JSON, for example "}[self.reason]
         when = (" When it helps (at the start, before closing or opening the gripper, or when the last move made no "
                 "progress), first write one or two short sentences: where the gripper and the task's objects are, and "
                 "what the gripper should do next; then the JSON on the last line."
@@ -105,8 +111,22 @@ class LiberoTextInterface:
             return True
         return float(np.linalg.norm(np.asarray(m, float))) < 1.0
 
+    def motion_rationale(self, a, obs) -> str:
+        """``reason=motion``'s templated reason for the expert's move from the scene facts (``extras["facts"]``; the
+        ``always`` reason without them). The gripper's state is the commanded one (``extras["grip"]``: an object held
+        between the fingers can leave them more than half open)."""
+        from vlmrl.midtrain.reasoning import motion_rationale, seed_of
+        ex = obs.extras or {}
+        if not ex.get("facts"):
+            return self.rationale(a, obs)
+        closed = float(ex["grip"]) > 0 if ex.get("grip") is not None else not (obs.state is None or obs.state[3] > 0.5)
+        return motion_rationale(a, ex["facts"], closed, seed_of(ex.get("instruction"), ex.get("steps"),
+                                                                 np.round(np.asarray(a, float), 1).tolist()))
+
     def expert_reply(self, a, obs) -> str:
         move = self.format_action(a)
+        if self.reason == "motion":
+            return self.motion_rationale(a, obs) + "\n" + move
         if self.reason == "always" or (self.reason == "when_needed" and self.needs_reason(np.asarray(a, float), obs)):
             return self.rationale(a, obs) + "\n" + move
         return move
@@ -163,12 +183,14 @@ class TaskStarts:
     start states (``n`` per task)."""
 
     def __init__(self, tasks: Sequence[tuple[str, int]], instructions: dict, mode: str = "init", n: int = 50,
-                 controller: str | None = None, balanced: bool = False):
-        """``controller``: execute these episodes' moves with another controller than the server's (e.g.
-        ``straight`` for cheap expert episodes). ``balanced``: the tasks in turn (the same number of episodes each, for
-        evaluation) instead of at random."""
+                 controller: str | None = None, balanced: bool = False, extra: dict | None = None):
+        """``n``: start states per task (``demo``: demonstrations 0..n-1; the probes keep 45-49 out of training, so
+        training samplers use ``LiberoConfig.train_demos``). ``controller``: execute these episodes' moves with another
+        controller than the server's (e.g. ``straight`` for cheap expert episodes). ``balanced``: the tasks in turn (the
+        same number of episodes each, for evaluation) instead of at random. ``extra``: more start-state keys (the
+        server's options, e.g. ``all_goals``, ``facts``)."""
         self.tasks, self.instructions, self.mode, self.n, self.controller = list(tasks), instructions, mode, n, controller
-        self.balanced = balanced
+        self.balanced, self.extra = balanced, dict(extra or {})
         self.env_names = [f"{s}:{t}" for s, t in self.tasks]
         self.weights: dict[str, float] | None = None
 
@@ -183,7 +205,7 @@ class TaskStarts:
             suite, tid = self.tasks[int(i)]
             out.append({"suite": suite, "task_id": tid, self.mode: int(rng.integers(self.n)),
                         "env_name": f"{suite}:{tid}", "instruction": self.instructions[f"{suite}:{tid}"],
-                        **({"controller": self.controller} if self.controller else {})})
+                        **({"controller": self.controller} if self.controller else {}), **self.extra})
         return out
 
 
@@ -205,6 +227,12 @@ class LiberoConfig:
     scene_notes: bool = False          # how picking and placing go, in the system prompt
     bc_controller: str | None = "straight"   # behaviour cloning's expert episodes: LIBERO's controller straight at the
                                              # waypoints (no Flex-π calls); None = the server's controller
+    train_demos: int = 45              # training starts (train_start=demo, behaviour cloning) use demonstrations
+                                       # 0..train_demos-1 only: 45-49 stay held out for the probes
+    all_goal_objects: bool = False     # object lines for every goal entity (also a drawer's region, the stove: only
+                                       # tasks with open / close / turnon goals change), as the mid-training data has
+    facts: bool = False                # ask the server for exact scene facts (extras["facts"]; reason=motion's expert
+                                       # replies need them; never shown to the policy)
 
 
 def make_libero(role: str = "train", **kwargs) -> EnvBundle:
@@ -236,10 +264,13 @@ def make_libero(role: str = "train", **kwargs) -> EnvBundle:
             return self._moves[k]
 
     eval_tasks = held if cfg.eval_split == "test" else train
+    extra = {**({"all_goals": True} if cfg.all_goal_objects else {}), **({"facts": True} if cfg.facts else {})}
+    n_train = cfg.train_demos if cfg.train_start == "demo" else 50
     return EnvBundle(make_vec_env=lambda: Env(cfg.url, group=cfg.server_group),
                      interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text, cfg.reason,
                                                    cfg.scene_notes),
-                     train_sampler=TaskStarts(train, instr, cfg.train_start),
-                     eval_sampler=TaskStarts(eval_tasks, instr, "init", balanced=True), max_turns=cfg.max_turns,
-                     expert=lambda env, k: env.expert_move(k),
-                     bc_sampler=TaskStarts(train, instr, "demo", controller=cfg.bc_controller))
+                     train_sampler=TaskStarts(train, instr, cfg.train_start, n=n_train, extra=extra),
+                     eval_sampler=TaskStarts(eval_tasks, instr, "init", balanced=True, extra=extra),
+                     max_turns=cfg.max_turns, expert=lambda env, k: env.expert_move(k),
+                     bc_sampler=TaskStarts(train, instr, "demo", n=cfg.train_demos, controller=cfg.bc_controller,
+                                           extra=extra))

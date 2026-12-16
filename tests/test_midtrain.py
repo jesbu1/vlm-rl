@@ -1,0 +1,364 @@
+"""Mid-training (docs/training/midtraining.md): data rules, motion rationales, perception targets, the dataset-SFT
+corpus (protocol samples identical to behaviour cloning's), the demonstration turn plan and the trainer's SFT mode."""
+import importlib.util
+import json
+import os
+import re
+
+import numpy as np
+import pytest
+
+from conftest import ROOT, FakePolicy, random_generate
+from vlmrl.envs.libero import LiberoConfig, LiberoTextInterface, TaskStarts
+from vlmrl.midtrain import perception, reasoning
+from vlmrl.midtrain.tasks import HELD_OUT, NEAR_DUPLICATES, check_allowed, training_tasks
+from vlmrl.types import Obs, StepResult
+
+
+def _collector():
+    spec = importlib.util.spec_from_file_location("midtrain_collect", os.path.join(ROOT, "scripts",
+                                                                                   "midtrain_collect.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ----------------------------------------------------------------------------- synthetic scenes
+def _ent(key, name, pos, hand, kind="object", contact=False, grasped=False, lift=0.0, phrase=None):
+    return {"key": key, "name": name, "phrase": phrase or name, "kind": kind, "pos": list(pos),
+            "offset": list(np.asarray(pos, float) - hand), "px": [0.5, 0.6], "box": [0.4, 0.5, 0.6, 0.7],
+            "contact": contact, "grasped": grasped, "lift": lift}
+
+
+def pick_place_facts(hand, bowl, plate, held=False, contact=None, ok=False, lift=0.0):
+    hand = np.asarray(hand, float)
+    return {"hand": list(hand), "hand_px": [0.5, 0.3], "fingers": 2.0 if held else 8.0,
+            "held": "bowl_1" if held else None,
+            "entities": [_ent("bowl_1", "bowl", bowl, hand, contact=held if contact is None else contact,
+                              grasped=held, lift=lift),
+                         _ent("plate_1", "plate", plate, hand)],
+            "predicates": [{"pred": "on", "args": ["bowl_1", "plate_1"], "ok": ok}], "success": ok}
+
+
+def drawer_facts(hand, drawer, contact=False, ok=False):
+    hand = np.asarray(hand, float)
+    return {"hand": list(hand), "hand_px": [0.5, 0.3], "fingers": 8.0, "held": None,
+            "entities": [_ent("cabinet_1_top_region", "cabinet", drawer, hand, kind="region", contact=contact,
+                              phrase="top drawer of the cabinet")],
+            "predicates": [{"pred": "open", "args": ["cabinet_1_top_region"], "ok": ok}], "success": ok}
+
+
+BOWL, PLATE = np.array([10.0, 0.0, 0.0]), np.array([-10.0, 0.0, 0.0])
+
+
+# ----------------------------------------------------------------------------- data rules
+def test_training_tasks_and_data_rules():
+    tasks = training_tasks()
+    assert len(tasks) == 122 and not set(tasks) & (HELD_OUT | NEAR_DUPLICATES)
+    assert ("libero_90", 52) not in tasks and ("libero_spatial", 6) in tasks and ("libero_object", 7) not in tasks
+    check_allowed("libero_90", 0, 44)
+    for bad in [("libero_object", 8, 0), ("libero_spatial", 7, None), ("libero_90", 53, 0), ("libero_spatial", 0, 45),
+                ("libero_spatial_swap", 0, 0), ("libero_goal", 1, 49)]:
+        with pytest.raises(ValueError):
+            check_allowed(*bad)
+
+
+def test_training_samplers_never_draw_demos_45_to_49():
+    assert LiberoConfig().train_demos == 45
+    ts = TaskStarts([("libero_spatial", 0)], {"libero_spatial:0": "x"}, "demo", n=45, extra={"facts": True})
+    draws = ts.sample(2000, np.random.default_rng(0))
+    assert max(d["demo"] for d in draws) == 44 and all(d["facts"] for d in draws)
+
+
+# ----------------------------------------------------------------------------- motion rationales
+@pytest.mark.parametrize("hand,move,closed,kw,phase", [
+    ([10, 0, 20], [-15, 0, 0, 1], False, {}, "approach"),         # far from the bowl: get above it
+    ([22, 0, 15], [-6, 0, -2, 1], False, {}, "approach"),         # still 6 cm off the bowl after the move
+    ([22, 0, 15], [-12, 0, -2, 1], False, {}, "descend"),          # ends over the bowl, going down
+    ([10, 0, 10], [0, 0, -8, 1], False, {}, "descend"),            # over it, going down
+    ([10, 0, 2], [0, 0, 0, -1], False, {}, "grasp"),
+    ([10, 0, 2], [0, 0, 10, -1], True, {"held": True}, "lift"),
+    ([10, 0, 12], [-15, 0, 0, -1], True, {"held": True, "lift": 10}, "carry"),
+    ([-10, 0, 12], [0, 0, -8, -1], True, {"held": True, "lift": 10}, "lower"),
+    ([-10, 0, 4], [0, 0, 0, 1], True, {"held": True, "lift": 3}, "release"),
+    ([-10, 0, 4], [0, 0, 8, 1], False, {"ok": True}, "done"),
+])
+def test_pick_and_place_phases(hand, move, closed, kw, phase):
+    bowl = BOWL if not kw.get("held") else np.asarray(hand, float) - [0, 0, 2]
+    f = pick_place_facts(hand, bowl, PLATE, **kw)
+    assert reasoning.phase(f, np.asarray(move, float), closed)[1] == phase
+
+
+def test_articulated_phases_and_wording():
+    f = drawer_facts([0, 0, 20], [0, 20, 0])
+    assert reasoning.phase(f, np.array([0, 10, -5, 1.0]), False)[1] == "reach"
+    assert reasoning.phase(drawer_facts([0, 18, 2], [0, 20, 0], contact=True), np.array([0, 0, 0, -1.0]),
+                           False)[1] == "grip"
+    assert reasoning.phase(drawer_facts([0, 18, 2], [0, 20, 0], contact=True), np.array([0, -10, 0, -1.0]),
+                           True)[1] == "actuate"
+    text = reasoning.motion_rationale(np.array([0, -10, 0, -1.0]), drawer_facts([0, 18, 2], [0, 20, 0], True), True)
+    assert "top drawer of the cabinet" in text and "pull" in text.lower() and "toward the camera" in text
+
+
+def test_motion_words_name_directions_not_magnitudes():
+    rng = np.random.default_rng(0)
+    w = reasoning.motion_words([0.2, 0.1, -9.0, 1], closes=False, opens=False, holding=False, rng=rng)
+    assert "down" in w and not re.search(r"\d", w)
+    w = reasoning.motion_words([8.0, 1.5, 0.0, -1], closes=True, opens=False, holding=False, rng=rng)
+    assert w.startswith("Move the hand mostly right, a little away from the camera") and "close" in w
+    w = reasoning.motion_words([5.0, -4.0, 0.0, -1], closes=False, opens=False, holding=True, rng=rng)
+    assert "right and toward the camera" in w and ("closed" in w or "holding" in w)
+    assert "Keep the hand" in reasoning.motion_words([0.3, 0, 0, 1], False, True, True, rng) or \
+        "Hold the hand" in reasoning.motion_words([0.3, 0, 0, 1], False, True, True, rng)
+
+
+def test_rationale_is_three_sentences_deterministic_and_grounded():
+    f = pick_place_facts([10, 0, 12], BOWL, PLATE)
+    a = np.array([0, 0, -9, 1.0])
+    t1 = reasoning.motion_rationale(a, f, False, seed=3)
+    assert t1 == reasoning.motion_rationale(a, f, False, seed=3)
+    assert len(re.findall(r"[.!?](?=\s|$)", t1)) == 3 and "bowl" in t1 and "{" not in t1
+    texts = {reasoning.motion_rationale(a, f, False, seed=s) for s in range(20)}
+    assert len(texts) > 1                                            # several phrasings
+    assert reasoning.relation([12, 0, -5]) == "about 13 cm away: to the right and below"
+    assert reasoning.relation([0.5, 0, 0]) == "right at the gripper"
+
+
+def test_subgoals():
+    assert reasoning.subgoal(pick_place_facts([10, 0, 20], BOWL, PLATE), [0, 0, -5, 1], False) == "pick up the bowl"
+    held = pick_place_facts([10, 0, 12], [10, 0, 10], PLATE, held=True, lift=10)
+    assert reasoning.subgoal(held, [-15, 0, 0, -1], True) == "put the bowl on the plate"
+    assert reasoning.subgoal(drawer_facts([0, 0, 20], [0, 20, 0]), [0, 5, 0, 1], False) == \
+        "open the top drawer of the cabinet"
+    assert reasoning.subgoal(pick_place_facts([0, 0, 9], PLATE, PLATE, ok=True), [0, 0, 5, 1], False) == \
+        "the task is done"
+
+
+def test_interface_motion_reason_mode():
+    itf = LiberoTextInterface(object_text=True, reason="motion")
+    assert "three short sentences" in itf.system_prompt({"instruction": "put the bowl on the plate"})
+    f = pick_place_facts([10, 0, 12], BOWL, PLATE)
+    obs = Obs(image=np.zeros((4, 4, 3), np.uint8), state=np.array([10, 0, 12, 1.0]),
+              extras={"facts": f, "grip": -1.0, "instruction": "x", "steps": 3, "objects": []})
+    reply = itf.expert_reply(np.array([0, 0, -9, 1.0]), obs)
+    assert reply.split("\n")[-1] == '{"dx": 0.0, "dy": 0.0, "dz": -9.0, "grip": "open"}'
+    assert np.allclose(itf.parse_action(reply), [0, 0, -9, 1])
+    no_facts = Obs(image=obs.image, state=obs.state, extras={"objects": []})
+    assert itf.expert_reply(np.array([0, 0, -9, 1.0]), no_facts).startswith("The gripper is open")
+
+
+# ----------------------------------------------------------------------------- perception
+def test_perception_questions():
+    rng = np.random.default_rng(0)
+    f = pick_place_facts([10, 0, 12], [10, 0, 10], PLATE, held=True, lift=8)
+    q, a = perception.question("point", f, "put the bowl on the plate", None, True, rng)
+    p = json.loads(a)[0]
+    assert "point_2d" in p and all(0 <= v <= 1000 for v in p["point_2d"]) and p["label"] in ("bowl", "plate")
+    q, a = perception.question("box", f, "x", None, True, rng)
+    b = json.loads(a)[0]["bbox_2d"]
+    assert b == [400, 500, 600, 700]
+    assert json.loads(perception.question("gripper", f, "x", None, True, rng)[1])[0]["point_2d"] == [500, 300]
+    answers = {perception.question("holding", f, "x", None, True, np.random.default_rng(s))[1] for s in range(20)}
+    assert answers == {"Yes.", "No."}                                       # balanced when both exist
+    q, a = perception.question("relation", f, "x", None, True, rng)
+    assert q.startswith("Is the bowl on the plate?") and a == "No."
+    assert perception.question("subgoal", f, "x", [-15, 0, 0, -1], True, rng)[1] == "Put the bowl on the plate."
+    assert perception.question("subgoal", f, "x", None, True, rng) is None   # a final frame has no next move
+    assert perception.question("success", f, "x", None, True, rng)[1] == "No."
+
+
+# ----------------------------------------------------------------------------- the demonstration turn plan
+def test_demo_plan_follows_the_recorded_path():
+    from vlmrl.flexpi.libero_sim import demo_plan
+    T = 120
+    ee = np.zeros((T, 3))
+    ee[:60, 0] = np.linspace(0, 0.30, 60)                     # 30 cm right, then down 10 cm with the gripper closed
+    ee[60:, 0] = 0.30
+    ee[60:, 2] = -np.linspace(0, 0.10, 60)
+    g = np.where(np.arange(T) >= 60, 1.0, -1.0)
+    pl = demo_plan(ee, g)
+    assert pl[0][0] == 0 and all(a[3] == b[0] for a, b in zip(pl[:-1], pl[1:]))   # each turn starts where one ends
+    assert all(np.linalg.norm(d) <= 0.15 + 1e-9 for _, d, _, _ in pl)
+    assert np.allclose(sum(d for _, d, _, _ in pl), ee[pl[-1][3]] - ee[0])
+    assert pl[-1][3] >= T - 2
+    assert [q for _, _, q, i in pl if i <= 60] and all(q == 1.0 for _, _, q, i in pl if i > 60)
+
+
+# ----------------------------------------------------------------------------- corpus: identical to behaviour cloning
+class _ScriptedEnv:
+    """Replays fixed observations (one list per slot) whatever the actions."""
+
+    def __init__(self, eps):
+        self.eps = eps
+
+    def reset(self, starts):
+        self.t = [0] * len(starts)
+        return [self.eps[i][0] for i in range(len(starts))]
+
+    def step(self, ids, actions):
+        out = []
+        for i in ids:
+            self.t[i] += 1
+            last = self.t[i] == len(self.eps[i]) - 1
+            out.append(StepResult(obs=self.eps[i][self.t[i]], reward=float(last), terminated=last,
+                                  info={"success": last}))
+        return out
+
+    def close(self):
+        pass
+
+
+def _episode(rng, n=4):
+    """A pick-and-place episode's observations (with facts) and the expert's moves."""
+    hands = [np.array([10, 0, 20.0]), np.array([10, 0, 4.0]), np.array([10, 0, 4.0]), np.array([10, 0, 14.0]),
+             np.array([-10, 0, 14.0])][:n + 1]
+    moves = [np.r_[hands[i + 1] - hands[i], -1.0 if i >= 1 else 1.0] for i in range(n)]
+    obs = []
+    for i, h in enumerate(hands):
+        held = i >= 2
+        bowl = h - [0, 0, 2] if held else BOWL
+        ex = {"moved": (h - hands[i - 1]).tolist() if i else [0.0, 0, 0], "grip": 1.0 if held else -1.0,
+              "instruction": "put the bowl on the plate", "steps": 10 * i,
+              "objects": [{"name": "bowl", "offset": list(bowl - h)}, {"name": "plate", "offset": list(PLATE - h)}],
+              "facts": pick_place_facts(h, bowl, PLATE, held=held, lift=max(0.0, bowl[2]))}
+        obs.append(Obs(image=rng.integers(0, 255, (8, 8, 3), dtype=np.uint8), state=np.r_[h, 0.2 if held else 1.0],
+                       extras=ex))
+    return obs, moves
+
+
+def _write_shard(tmp_path, eps, name="libero_spatial_0", source="straight", task=("libero_spatial", 0), success=True):
+    col = _collector()
+    frames, recs = [], []
+    for k, (obs, moves) in enumerate(eps):
+        cur = [col.obs_record(o, frames) for o in obs]
+        recs.append({"source": source, "start": {"suite": task[0], "task_id": task[1], "demo": k,
+                                                 "env_name": f"{task[0]}:{task[1]}",
+                                                 "instruction": "put the bowl on the plate"},
+                     "turns": [{**cur[j], "action": list(moves[j]), "reward": 0.0, "info": {}}
+                               for j in range(len(moves))], "final": cur[-1], "success": success,
+                     "end": "success"})
+    os.makedirs(tmp_path, exist_ok=True)
+    col.save(str(tmp_path), name, recs, frames)
+    return recs
+
+
+def _flat(msgs):
+    out = []
+    for m in msgs:
+        for c in m["content"]:
+            out.append((m["role"], c["type"], c.get("text") if c["type"] == "text" else np.asarray(c["image"]).tobytes()))
+    return out
+
+
+@pytest.mark.parametrize("reason", ["motion", "none"])
+def test_corpus_protocol_samples_equal_behaviour_cloning_samples(tmp_path, reason):
+    from vlmrl.midtrain.corpus import Corpus
+    from vlmrl.rollout import expert_rollout, to_samples
+    rng = np.random.default_rng(0)
+    eps = [_episode(rng), _episode(rng)]
+    _write_shard(tmp_path / "eps", eps)
+    itf = LiberoTextInterface(object_text=True, reason=reason)
+    moves = [m for _, m in eps]
+    starts = [{"instruction": "put the bowl on the plate", "env_name": "libero_spatial:0"}] * 2
+    env = _ScriptedEnv([o for o, _ in eps])
+    trajs = expert_rollout(env, itf, lambda env_, k: moves[k][env_.t[k]], starts, [0, 1], max_turns=10,
+                           max_images=1)
+    ref = to_samples(trajs, max_images=1)
+    corpus = Corpus({"episodes": [str(tmp_path / "eps")], "reason": reason})
+    got = corpus.build(range(len(corpus)))
+    assert len(got) == len(ref) == 8 and corpus.stats["protocol/straight/libero_spatial"] == 8
+    for a, b in zip(got, ref):
+        assert _flat(a.messages) == _flat(b.messages) and a.train_msg_idx == b.train_msg_idx == [len(a.messages) - 1]
+        assert a.advantage == 1.0
+    last = got[-1].messages[-1]["content"][0]["text"]
+    assert (len(last.split("\n")) == 2) == (reason == "motion")
+
+
+def test_corpus_mixes_perception_and_replay_and_enforces_rules(tmp_path):
+    from vlmrl.midtrain.corpus import Corpus
+    rng = np.random.default_rng(1)
+    _write_shard(tmp_path / "eps", [_episode(rng), _episode(rng)])
+    _write_shard(tmp_path / "eps", [_episode(rng)], name="libero_goal_0", task=("libero_goal", 0), success=False)
+    col = _collector()
+    frames = []
+    col.obs_record(Obs(image=rng.integers(0, 255, (8, 8, 3), dtype=np.uint8)), frames)
+    os.makedirs(tmp_path / "replay")
+    col.save(str(tmp_path / "replay"), "vqa", [{"messages": [
+        {"role": "user", "content": [{"type": "image", "frame": 0}, {"type": "text", "text": "What color?"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Red."}]}]}], frames)
+    c = Corpus({"episodes": [str(tmp_path / "eps")], "perception": 1.0, "replay": [str(tmp_path / "replay")],
+                "replay_frac": 0.2, "seed": 0})
+    kinds = [it[0] for it in c.items]
+    assert kinds.count("protocol") == 8                             # the failed libero_goal episode: no transcript
+    assert kinds.count("perception") == 8 and kinds.count("replay") == 4     # 0.2 of the whole corpus
+    assert c.stats["episodes/straight"] == 3 and c.stats["episodes_used/straight"] == 2
+    samples = c.build(range(len(c)), np.random.default_rng(0))
+    per = [s for s in samples if s.meta["kind"] == "perception"]
+    assert per and all(s.messages[0]["role"] == "user" and s.messages[0]["content"][0]["type"] == "image"
+                       for s in per)
+    rep = [s for s in samples if s.meta["kind"] == "replay"]
+    assert rep[0].messages[-1]["content"][0]["text"] == "Red."
+    only = Corpus({"episodes": [str(tmp_path / "eps")], "tasks": ["libero_goal:0"], "success_only": False})
+    assert len(only) == 4 and {it[2] for it in only.items} == {0}
+    _write_shard(tmp_path / "bad", [_episode(rng)], name="libero_object_8", task=("libero_object", 8))
+    with pytest.raises(ValueError):                                  # a held-out task in the data is refused
+        Corpus({"episodes": [str(tmp_path / "bad")]})
+
+
+# ----------------------------------------------------------------------------- the trainer's dataset-SFT mode
+class _SFTPolicy(FakePolicy):
+    loaded = None
+
+    def load_adapter_weights(self, path):
+        self.loaded = path
+
+
+def test_dataset_sft_runs_one_pass_logs_saves_and_resumes(tmp_path):
+    from vlmrl.trainer import TrainConfig, Trainer, make_env_bundle
+    rng = np.random.default_rng(2)
+    _write_shard(tmp_path / "eps", [_episode(rng) for _ in range(8)])          # 32 protocol samples
+    sft = {"episodes": [str(tmp_path / "eps")], "perception": 0.5}
+    cfg = TrainConfig(env="none", out_dir=str(tmp_path / "run"), steps=0, eval_every=0, log_samples_every=0,
+                      save_every=0, lr=0.1, sft=sft, sft_steps=-1, sft_batch=8, sft_lr=0.05, sft_lr_end=0.1)
+    tr = Trainer(cfg, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {}))
+    tr.train()
+    rows = [json.loads(line) for line in open(tmp_path / "run" / "sft_metrics.jsonl")]
+    assert [r["step"] for r in rows] == [1, 2, 3, 4, 5, 6]                     # 48 items / 8: one pass
+    assert rows[0]["sft/lr"] == pytest.approx(0.05) and rows[-1]["sft/lr"] == pytest.approx(0.005)
+    assert 0 < rows[0]["sft/frac_perception"] < 1
+    assert tr.policy.saved == [f"{tmp_path}/run/ckpt_sft"] and tr._lr_base is None
+    data = json.load(open(tmp_path / "run" / "sft_data.json"))
+    assert data["items"] == 48 and data["protocol/straight/libero_spatial"] == 32
+    # 30 steps: a resume point at 25; a restarted run continues there
+    cfg2 = TrainConfig(**{**cfg.__dict__, "out_dir": str(tmp_path / "run2"), "sft_steps": 30})
+    Trainer(cfg2, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {})).train()
+    Trainer(cfg2, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {})).train()
+    steps = [json.loads(line)["step"] for line in open(tmp_path / "run2" / "sft_metrics.jsonl")]
+    assert steps == list(range(1, 31)) + list(range(26, 31))
+    # a run whose ckpt_sft exists loads it and skips SFT
+    done = tmp_path / "run3" / "ckpt_sft"
+    os.makedirs(done)
+    (done / "adapter_model.safetensors").write_bytes(b"")
+    tr3 = Trainer(TrainConfig(**{**cfg.__dict__, "out_dir": str(tmp_path / "run3")}),
+                  policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {}))
+    assert tr3.dataset_sft() == {} and tr3.policy.loaded == str(done)
+
+
+def test_null_env_refuses_rollouts():
+    from vlmrl.trainer import make_env_bundle
+    b = make_env_bundle("none", {})
+    assert b.eval_sampler.sample(4, None) == []
+    with pytest.raises(RuntimeError):
+        b.make_vec_env().reset([{}])
+
+
+def test_facts_names_and_entity_lines():
+    from vlmrl.flexpi.facts import describe, readable
+    from vlmrl.flexpi.server import entity_objects
+    assert readable("akita_black_bowl_1") == "akita black bowl" and readable("basket_1_contain_region") == "basket"
+    assert describe("wooden_cabinet_1_top_region") == "top drawer of the wooden cabinet"
+    assert describe("flat_stove_1_cook_region") == "flat stove" and describe("microwave_1") == "microwave"
+    lines = entity_objects([("plate_1", np.array([0.1, 0.0, 0.0])), ("plate_1", np.zeros(3)),
+                            ("flat_stove_1", np.array([0.0, 0.0, 0.1]))], np.zeros(3))
+    assert [x["name"] for x in lines] == ["plate", "flat stove"]
+    assert np.allclose(lines[0]["offset"], [0.0, -10.0, 0.0]) and np.allclose(lines[1]["offset"], [0, 0, 10.0])
