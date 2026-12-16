@@ -608,6 +608,45 @@ python scripts/flexpi_reward_probe.py judge --out runs/reward_probe --vllm_url h
 python -m vlmrl.flexpi.wam $FP --adapter wm_lora.pt --starts <starts> --value value.pt --port 8780 &
 python scripts/train.py experiment=libero_flexpi_wam env_kwargs.starts_dir=<starts> init_adapter=<clone> \
     reward=demo_patch eval_every=0 out_dir=runs/libero_flexpi_wam       # evaluate the checkpoints in the simulator after
+
+# our turn-level WAM (straight-line executor): data, VAE, WAM, the go / no-go probe, one-step RL
+python scripts/libero_wam_collect.py --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --out data/libero_wam/train \
+    --tasks libero_90:0-89 libero_spatial:0-6 libero_object:0-6 libero_goal:0-9 libero_10:0-9 --episodes 250 --workers 60
+python scripts/libero_wam_collect.py --meta --out data/libero_wam/tasks.json --tasks ...     # instruction, object, target
+python scripts/wam_train.py vae data='data/libero_wam/train/*.npz' out=runs/libero_wam/vae.pt image_size=256
+python scripts/wam_train.py wam data='data/libero_wam/train/*.npz' vae=runs/libero_wam/vae.pt out=runs/libero_wam/wam \
+    model.d_model=768 model.depth=12 model.heads=12 model.value_head=true max_delta=15
+python scripts/libero_wam_probe.py --wam runs/libero_wam/wam/wam.pt --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> \
+    --set heldout --tasks libero_spatial:7-9 libero_object:7-9 --states 8 --out probe_heldout.json
+python -m vlmrl.flexpi.server $SRV --method straight --workers 28 --render-gpus 0,0,0,1 --port 8765 &
+python scripts/train.py experiment=libero_wam env_kwargs.wam_kwargs.checkpoint=runs/libero_wam/wam/wam.pt \
+    env_kwargs.dataset_kwargs.paths='data/libero_wam/train/libero_spatial_*.npz,...' \
+    env_kwargs.task_meta=data/libero_wam/tasks.json +env_kwargs.server_group=<run> init_adapter=<clone>
+
+# the deployed WAM (native chunks): traces, VAE, WAM, steering evals (go / no-go #1), imagination probe (#2), RL
+python scripts/libero_native_collect.py --source demos --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> \
+    --out data/libero_native/demos --tasks <training tasks> --demos 0-44 --workers 8 --gpus 0
+python scripts/libero_native_collect.py --source flexpi --traces '<episodes>/*.npz,<branches>/*.npz' ... --gpus none
+python scripts/libero_native_collect.py --source branch --branches 3 --branch-steps 48 ...      # world-model data
+python scripts/libero_native_collect.py --source play --demos 0-19 ...                          # world-model data
+python scripts/wam_train.py vae data='data/libero_native/demos/*.npz,data/libero_native/flexpi/*.npz' \
+    out=runs/libero_native/vae.pt vae.image_size=128
+python scripts/wam_train.py wam native=true data='data/libero_native/*/*.npz' vae=runs/libero_native/vae.pt \
+    out=runs/libero_native/wam chunk=16 goal_horizon=4 model.d_model=768 model.depth=12 model.heads=12 \
+    model.value_head=true steps=80000 cam_dropout=0.2 [latents_on_cpu=true max_gpu_gb=14]   # a shared GPU
+python scripts/flexpi_steer_eval.py reach $FP --libero-root <LIBERO-PRO> --wam runs/libero_native/wam/wam.pt \
+    --methods wam wam2d straight --suites libero_spatial libero_goal --tasks 0 1 2 3 4 5 6 --out reach.jsonl
+python scripts/flexpi_steer_eval.py waypoints $FP --wam ... --hdf5-dir <hdf5> --demo-start 45 --demos 2 \
+    --methods wam wam2d wampolicy straight --suite libero_spatial --tasks 0 1 2 3 4 5 6 7 8 9 --out wp.jsonl
+python scripts/flexpi_steer_eval.py scripted $FP --wam ... --source demo --suite libero_spatial_swap ...
+python scripts/libero_native_probe.py --wam runs/libero_native/wam/wam.pt --libero-root <LIBERO-PRO> \
+    --hdf5-dir <hdf5> --set heldout --tasks libero_spatial:7-9 libero_object:7-9 --states 6 --out probe.json
+python scripts/train.py experiment=libero_flexpi env_kwargs.reason=always env_kwargs.scene_notes=true \
+    max_new_tokens=256 bc_steps=60 steps=0 out_dir=runs/clone_reason_always           # arm A's clone (B: when_needed)
+python -m vlmrl.flexpi.server $SRV --method wam --wam runs/libero_native/wam/wam.pt --port 8766 &
+python scripts/train.py experiment=libero_native_wam env_kwargs.wam_kwargs.checkpoint=runs/libero_native/wam/wam.pt \
+    env_kwargs.dataset_kwargs.paths='data/libero_native/demos/*.npz' env_kwargs.task_meta=data/libero_wam/tasks.json \
+    env_kwargs.url=http://localhost:8766 env_kwargs.reason=always init_adapter=runs/clone_reason_always/ckpt_bc
 ```
 
 LIBERO-PRO: clone it and copy its Hugging Face `bddl_files` / `init_files` into `libero/libero/` (its README); pass the
