@@ -22,15 +22,20 @@ from vlmrl.envs.metaworld import _COMPACT_GRIP, _COMPACT_REL
 
 
 class LiberoTextInterface:
-    def __init__(self, max_delta: float = 15.0, include_state: bool = True, object_text: bool = False):
+    def __init__(self, max_delta: float = 15.0, include_state: bool = True, object_text: bool = False,
+                 reason: bool = False):
         """``object_text``: every turn, where the task's goal objects are relative to the hand (LIBERO's object-state
-        observation, for the objects of the BDDL goal), in the move frame."""
+        observation, for the objects of the BDDL goal), in the move frame. ``reason``: ask for a short reason before
+        each move (the move is the reply's last JSON object)."""
         self.max_delta, self.include_state, self.object_text = max_delta, include_state, object_text
+        self.reason = reason
 
     def system_prompt(self, start_state):
+        how = ("Each turn, first say in a sentence or two what the gripper should do next and why, then give how far "
+               "to move it, in centimeters, as JSON, for example " if self.reason else
+               "Each turn, reply with only how far to move the gripper, in centimeters, as JSON, for example ")
         return ("You control a robot arm with a two-finger gripper above a table, seen from a camera in front of it. "
-                f"Task: {start_state['instruction']}. "
-                "Each turn, reply with only how far to move the gripper, in centimeters, as JSON, for example "
+                f"Task: {start_state['instruction']}. " + how +
                 '{"dx": 3.0, "dy": -2.0, "dz": -1.0, "grip": "open"}. These are changes, not positions: in the image, '
                 "+dx moves the gripper to the right, +dy away from the camera, +dz up. "
                 f"At most {self.max_delta:g} cm per turn. "
@@ -127,6 +132,7 @@ class LiberoConfig:
     max_delta: float = 15.0
     include_state: bool = True
     object_text: bool = False          # the task's goal objects relative to the hand every turn
+    reason: bool = False               # a short reason before each move (the trainer logs reason_frac / reason_chars)
     bc_controller: str | None = "straight"   # behaviour cloning's expert episodes: LIBERO's controller straight at the
                                              # waypoints (no Flex-π calls); None = the server's controller
 
@@ -161,7 +167,7 @@ def make_libero(role: str = "train", **kwargs) -> EnvBundle:
 
     eval_tasks = held if cfg.eval_split == "test" else train
     return EnvBundle(make_vec_env=lambda: Env(cfg.url, group=cfg.server_group),
-                     interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text),
+                     interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text, cfg.reason),
                      train_sampler=TaskStarts(train, instr, cfg.train_start),
                      eval_sampler=TaskStarts(eval_tasks, instr, "init", balanced=True), max_turns=cfg.max_turns,
                      expert=lambda env, k: env.expert_move(k),
