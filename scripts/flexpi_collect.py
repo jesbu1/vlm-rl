@@ -133,14 +133,20 @@ def branches(a, env, expert, tasks, rng, n):
         env.reset(starts)
         ids = list(range(len(starts)))
         ex = expert(ids)
-        env.step(ids, [_branch_move(j % a.branch, e, rng) for j, e in zip(ids, ex)])
-        env.step(ids, [_branch_move(1, e, rng) for e in expert(ids)])          # then a random move
+        m1 = [_branch_move(j % a.branch, e, rng) for j, e in zip(ids, ex)]
+        r1 = env.step(ids, m1)
+        m2 = [_branch_move(1, e, rng) for e in expert(ids)]                    # then a random move
+        r2 = env.step(ids, m2)
         traces = env.client.call("/env/trace", {"ids": ids, "session": env.session})["traces"]
         for j, (st, tr) in enumerate(zip(starts, traces)):
             arrays = {key: np.asarray(v) for key, v in tr.items() if key not in ("start", "instruction")}
+            # the commands (VLM frame: dx, dy, dz cm, grip) and the executed steps after each (cumulative)
+            steps = [int((r.info or {}).get("steps", -1)) for r in (r1[j], r2[j])]
             np.savez_compressed(os.path.join(a.out, f"br{n:05d}.npz"), kind="branch", branch=j % a.branch,
                                 group=n - j % a.branch, suite=st["suite"], task_id=st["task_id"], demo=st["demo"],
-                                t=st["t"], instruction=tr["instruction"], **arrays)
+                                t=st["t"], instruction=tr["instruction"], controller=a.branch_controller,
+                                moves=np.stack([m1[j], m2[j]]).astype(np.float32), move_steps=np.array(steps),
+                                **arrays)
             n += 1
         print(f"{n}/{a.episodes} branches, {time.time() - t0:.0f}s", flush=True)
 

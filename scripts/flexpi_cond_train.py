@@ -133,7 +133,8 @@ def main():
     from vlmrl.flexpi import cond, imagine
     from vlmrl.flexpi.runtime import FlexPi
     from vlmrl.flexpi.steer import GAIN
-    _load_script("flexpi_imagine_act").limit_memory()          # FP3_MEM_GB / FP3_MMAP on a shared machine
+    from vlmrl.flexpi.runtime import limit_memory
+    limit_memory()                                             # FLEXPI_MEM_GB / FLEXPI_MMAP on a shared machine
     world, rank = int(os.environ.get("WORLD_SIZE", 1)), int(os.environ.get("RANK", 0))
     if world > 1:
         import datetime
@@ -189,8 +190,15 @@ def main():
         f"{len(val_g)} groups", flush=True)
 
     def features(Wx, k):
+        """A window's command: the commanded moves where they were recorded (a branch's window from its start),
+        the hand's realized displacement in hindsight otherwise."""
         i, f = Wx.index[k]
-        return torch.as_tensor(cond.window_command(fp, Wx._episode(i)["state"], f0=f), dtype=torch.float32)[None]
+        d = Wx._episode(i)
+        if "moves" in d and f == 0 and int(d["move_steps"][0]) > 0:
+            c = cond.moves_command(fp, d["state"], d["frame_t"], d["moves"], d["move_steps"])
+        else:
+            c = cond.window_command(fp, d["state"], f0=f)
+        return torch.as_tensor(c, dtype=torch.float32)[None]
 
     opt = torch.optim.AdamW([{"params": rest, "lr": a.lr}, {"params": emb, "lr": a.embed_lr}], weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 100))

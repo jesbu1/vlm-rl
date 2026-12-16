@@ -76,6 +76,34 @@ def window_command(fp, state: np.ndarray, f0: int = 0, stride: int = 4) -> np.nd
     return features(cum, grip, steps, H)[0]
 
 
+def moves_command(fp, state: np.ndarray, frame_t: np.ndarray, moves_vlm: np.ndarray, move_steps: np.ndarray,
+                  stride: int = 4) -> np.ndarray:
+    """Features [F, DIN] of a recorded window that starts with a commanded move (``flexpi_collect.py --branch``
+    files: ``moves`` [M, 4] in the VLM's frame, cm and grip; ``move_steps``: executed steps after each, cumulative):
+    the commanded path, each move covered at a constant pace (``steps_for``) from where the hand was when it began
+    (the realized position, interpolated between recorded frames), and the commanded gripper. A single move is
+    exactly ``command_features`` of its displacement, as commanded at inference."""
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    from vlmrl.flexpi.steer import steps_for
+    steps, H = frame_steps(fp)
+    pos = lambda t: np.array([np.interp(t, frame_t, state[:, c]) for c in range(3)])
+    closed0 = bool(state[0, 6] < 0.02)
+    starts = np.r_[0, np.asarray(move_steps[:-1], np.float64)]
+    cum, grip = [], []
+    for t in steps:
+        i = int(np.searchsorted(starts, t, side="right") - 1)                   # the move in progress at step t
+        d = VLM_TO_WORLD @ (np.asarray(moves_vlm[i][:3], np.float64) / 100.0)
+        n = float(steps_for(np.linalg.norm(d), horizon=H))
+        p0 = pos(starts[i]) - state[0, :3]
+        cum.append(p0 + d * min(1.0, (t - starts[i]) / n))
+        closed = closed0
+        for j in range(i + 1):                                                  # the grip as commanded so far
+            gj = float(moves_vlm[j][3])                                         # VLM: < 0 close, > 0 open, 0 keep
+            closed = closed if abs(gj) < 1e-6 else gj < 0
+        grip.append(float(closed))
+    return features(np.stack(cum)[None], np.array(grip)[None], steps, H)[0]
+
+
 def enable_command_conditioning(model, device=None):
     """Add ``video_expert.cmd_embed`` and route its output into the timestep embeddings of future-frame tokens
     whenever ``_predict_joint_noise_unified_impl`` gets ``cmd=`` ([B, F, DIN] features, F = future latent frames)."""

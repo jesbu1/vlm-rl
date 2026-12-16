@@ -569,7 +569,8 @@ def main():
     p.add_argument("--port", type=int, default=8765)
     a = p.parse_args()
     from vlmrl.envs.remote import serve
-    from vlmrl.flexpi.runtime import FlexPi
+    from vlmrl.flexpi.runtime import FlexPi, limit_memory
+    limit_memory()
     fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
                 load_model=a.method != "straight")
     cfg = {"repo": a.repo, "ckpt": a.ckpt, "intrinsics": a.intrinsics, "libero_root": a.libero_root,

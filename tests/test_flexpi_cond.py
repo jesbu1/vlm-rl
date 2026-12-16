@@ -72,3 +72,23 @@ def test_lora_off_restores_scaling():
     with cond.lora_off(m):
         assert m.lora_scaling == 0.0
     assert m.lora_scaling == 2.0
+
+
+def test_moves_command_matches_command_features_for_one_move():
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    fp = _fp()
+    T = np.arange(10) * 4
+    st = np.zeros((10, 8))
+    st[:, 6] = 0.039                                       # open
+    moves = np.array([[6.0, 0.0, 0.0, -1.0], [0.0, 3.0, 0.0, 0.0]])
+    one = cond.moves_command(fp, st, T, moves, np.array([40, 80]))          # the first move lasts the whole window
+    disp = VLM_TO_WORLD @ np.array([0.06, 0.0, 0.0])
+    from vlmrl.flexpi.steer import steps_for
+    ref = cond.command_features(fp, disp[None], [steps_for(0.06)], [1.0])[0]
+    assert np.allclose(one, ref, atol=1e-5)
+    st[:, 1] = np.arange(10) * 0.005                       # the hand really moved +y 0.5 cm per frame
+    two = cond.moves_command(fp, st, T, moves, np.array([20, 60]))          # the second move starts at step 20
+    d2 = VLM_TO_WORLD @ np.array([0.0, 0.03, 0.0])
+    want = np.array([0.0, 20 / 4 * 0.005, 0.0]) + d2 * min(1.0, 12 / steps_for(0.03))
+    assert np.allclose(two[1, :3] * cond.SCALE, want, atol=1e-5)
+    assert np.allclose(two[:, 6], [1.0, 1.0])              # closed by the first move, kept by the second

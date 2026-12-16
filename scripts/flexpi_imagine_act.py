@@ -67,11 +67,12 @@ class Group:
         self.fut = {k: torch.cat([f[k] for f in futs]) for k in futs[0]}
         self.disp_exec, self.disp_real, self.end, self.frames, self.meta, self.cmd = [], [], [], [], [], []
         T = horizon // 4
-        from vlmrl.flexpi.cond import window_command
+        from vlmrl.flexpi.cond import moves_command, window_command
         for k in idx:
             i, _ = W.index[k]
             d = W._episode(i)
-            self.cmd.append(window_command(fp, d["state"]))
+            self.cmd.append(moves_command(fp, d["state"], d["frame_t"], d["moves"], d["move_steps"]) if "moves" in d
+                            else window_command(fp, d["state"]))           # as commanded / in hindsight
             self.disp_exec.append((d["action"][:horizon, :3].astype(np.float64) * GAIN).sum(0))
             self.disp_real.append(d["state"][T, :3] - d["state"][0, :3])
             self.end.append(d["state"][T, :3].astype(np.float64))
@@ -328,23 +329,8 @@ def summarize(path, by: str):
         print(f"{by}={v} n={len(rs)} " + " ".join(stats), flush=True)
 
 
-def limit_memory():
-    """On a shared machine: ``FP3_MEM_GB`` caps this process's GPU memory (it fails instead of crowding out others);
-    ``FP3_MMAP=1`` memory-maps large checkpoints instead of reading them into RAM (lower peak host memory)."""
-    if os.environ.get("FP3_MEM_GB") and torch.cuda.is_available():
-        gb = float(os.environ["FP3_MEM_GB"])
-        torch.cuda.set_per_process_memory_fraction(min(1.0, gb * 2 ** 30 / torch.cuda.get_device_properties(0).total_memory))
-    if os.environ.get("FP3_MMAP") == "1":
-        load = torch.load
-
-        def mmap_load(f, *args, **kw):
-            if isinstance(f, (str, os.PathLike)) and os.path.getsize(f) > 2 ** 30:
-                kw.setdefault("mmap", True)
-            return load(f, *args, **kw)
-        torch.load = mmap_load
-
-
 def main():
+    from vlmrl.flexpi.runtime import limit_memory
     limit_memory()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
