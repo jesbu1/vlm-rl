@@ -583,6 +583,13 @@ def test_reasoning_stats_counts_replies_with_a_reason_before_the_move():
     m = reasoning_stats([t], "eval/all")
     assert m["eval/all/reason_frac"] == pytest.approx(1 / 3) and m["eval/all/reason_chars"] == len("The bowl is left.")
     assert m["eval/all/reply_tokens"] == 10 and reasoning_stats([make_traj()], "x") == {}
+    from vlmrl.trainer import per_task_reasoning
+    u = make_traj(n_turns=1)
+    u.turns[0].response = '{"dx": 1}'
+    t.start_state, u.start_state = {"env_name": "libero_spatial:0"}, {"env_name": "libero_object:7"}
+    pt = per_task_reasoning([t, u], "eval/all")
+    assert pt == {"eval/all/task/libero_spatial:0/reason_frac": pytest.approx(1 / 3),
+                  "eval/all/task/libero_object:7/reason_frac": 0.0}
 
 
 def test_libero_interface_reasons_always_or_when_needed():

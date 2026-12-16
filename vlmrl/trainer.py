@@ -221,6 +221,23 @@ def reasoning_stats(trajs, prefix: str, min_chars: int = 10) -> dict:
     return out
 
 
+def per_task_reasoning(trajs, prefix: str) -> dict:
+    """``{prefix}/task/<env_name>/reason_frac`` (``reasoning_stats`` per task, for eval sets over many tasks), so a
+    category's success can be read against how much the policy reasons there."""
+    by: dict[str, list] = {}
+    for t in trajs:
+        name = (t.start_state or {}).get("env_name") if isinstance(t.start_state, dict) else None
+        if name is not None:
+            by.setdefault(str(name), []).append(t)
+    if len(by) < 2:
+        return {}
+    out = {}
+    for k, ts in sorted(by.items()):
+        r = reasoning_stats(ts, f"{prefix}/task/{k}")
+        out.update({key: v for key, v in r.items() if key.endswith("reason_frac")})
+    return out
+
+
 def per_task_success(trajs, prefix: str) -> dict:
     """``{prefix}/task/<env_name>/success`` for eval sets that span several tasks (Metaworld ML10 / ML45), so a benchmark
     score can be read task by task (which tasks the policy solves, which it never does)."""
@@ -573,6 +590,7 @@ class Trainer:
             m.update(goal_estimate_error(trajs, es["bundle"].interface, name))
             m.update(grip_change_frac(trajs, name))
             m.update(reasoning_stats(trajs, name))
+            m.update(per_task_reasoning(trajs, name))
         if self.cfg.eval_sets:
             per = [self.eval_metrics(trajs, "eval") for trajs in by_set.values()]
             m.update({k: float(np.mean([p[k] for p in per])) for k in per[0]})
