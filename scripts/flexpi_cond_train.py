@@ -57,16 +57,8 @@ class Encoded:
         return inp
 
 
-def losses(fp, inp: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3.0, action: bool = True,
-           gen: torch.Generator | None = None, idm: bool = False) -> dict:
-    """Flow-matching losses of one encoded window (``Encoded``, batch 1) in the joint regime, conditioned on ``cmd``
-    [1, F, DIN] (None: unconditioned). ``t_vis``: a fixed visual noise level (validation) instead of a sampled one."""
-    from flexpi.models.flexpi import _action_mse_per_step
-
-    from vlmrl.flexpi.imagine import joint
-    m = fp.model
-    x0 = {"v": inp["input_latents"], "d": inp["dino_features"], "p": inp["pointmap_raw"],
-          "a": m._zero_padded_action(inp["action"].to(fp.device, torch.bfloat16))}
+def draw(fp, inp: dict, t_vis=None, shift: float = 3.0, gen: torch.Generator | None = None, idm: bool = False):
+    """Noise levels {v, d, p, a} [1] and noise for an encoded window (shared by the two branches of a pair)."""
     dev = fp.device
     rnd = lambda shape: torch.rand(shape, generator=gen).to(dev) if gen is not None else torch.rand(shape, device=dev)
     if idm and t_vis is None:                       # an inverse-dynamics sample: a nearly clean future (all streams)
@@ -74,8 +66,26 @@ def losses(fp, inp: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3
     s = {k: (torch.full((1,), float(t_vis), device=dev) if t_vis is not None else shifted(rnd((1,)), shift))
          for k in ("v", "d", "p")}
     s["a"] = rnd((1,))
-    noise = {k: (torch.randn(v.shape, generator=gen).to(dev, v.dtype) if gen is not None else torch.randn_like(v))
-             for k, v in x0.items()}
+    shapes = {"v": inp["input_latents"], "d": inp["dino_features"], "p": inp["pointmap_raw"], "a": inp["action"]}
+    noise = {k: (torch.randn(v.shape, generator=gen).to(dev, torch.bfloat16) if gen is not None
+                 else torch.randn(v.shape, device=dev, dtype=torch.bfloat16)) for k, v in shapes.items()}
+    return s, noise
+
+
+def losses(fp, inp: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3.0, action: bool = True,
+           gen: torch.Generator | None = None, idm: bool = False, drawn=None, preds: dict | None = None) -> dict:
+    """Flow-matching losses of one encoded window (``Encoded``, batch 1) in the joint regime, conditioned on ``cmd``
+    [1, F, DIN] (None: unconditioned). ``t_vis``: a fixed visual noise level (validation) instead of a sampled one;
+    ``drawn``: ``draw``'s noise levels and noise to use; ``preds``: filled with the visual predictions and targets."""
+    from flexpi.models.flexpi import _action_mse_per_step
+
+    from vlmrl.flexpi.imagine import joint
+    m = fp.model
+    x0 = {"v": inp["input_latents"], "d": inp["dino_features"], "p": inp["pointmap_raw"],
+          "a": m._zero_padded_action(inp["action"].to(fp.device, torch.bfloat16))}
+    dev = fp.device
+    s, noise = drawn if drawn is not None else draw(fp, inp, t_vis, shift, gen, idm)
+    noise = {k: v.to(x0[k].dtype) for k, v in noise.items()}
     xt = {k: ((1 - s[k].view(-1, *[1] * (x0[k].ndim - 1))) * x0[k].float()
               + s[k].view(-1, *[1] * (x0[k].ndim - 1)) * noise[k].float()).to(torch.bfloat16) for k in x0}
     for k in ("v", "d", "p"):
@@ -90,6 +100,8 @@ def losses(fp, inp: dict, cmd: torch.Tensor | None, t_vis=None, shift: float = 3
             context=inp["context"], context_mask=inp["context_mask"],
             fuse_vae_embedding_in_latents=inp["fuse_vae_embedding_in_latents"], cmd=cmd)
     tgt = {k: noise[k].float() - x0[k].float() for k in x0}
+    if preds is not None:
+        preds.update({k: (pr[:, :, 1:].float(), tgt[k][:, :, 1:]) for k, pr in (("v", pv), ("d", pd), ("p", pp))})
     out = {"video": m.loss_lambda_video * F.mse_loss(pv[:, :, 1:].float(), tgt["v"][:, :, 1:]),
            "dino": m.loss_lambda_dino * F.mse_loss(pd[:, :, 1:].float(), tgt["d"][:, :, 1:]),
            "pointmap": m.loss_lambda_pointmap * F.mse_loss(pp[:, :, 1:].float(), tgt["p"][:, :, 1:])}
@@ -127,6 +139,8 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--cache", type=int, default=0, help="encoded windows kept on the CPU (0: encode every time)")
     p.add_argument("--action-rank", type=int, default=0, help="LoRA rank on the action expert (0: as released)")
+    p.add_argument("--diff-weight", type=float, default=0.0, help="weight of the branch-pair difference loss (the "
+                                                                    "futures' command-dependent part)")
     p.add_argument("--p-idm", type=float, default=0.0, help="share of samples with a nearly clean future (noise "
                                                               "< 0.3): the action expert learns to act on it")
     a = p.parse_args()
@@ -267,6 +281,27 @@ def main():
         else:
             ks = [int(rng.integers(len(W))) for _ in range(a.accum)]
         tot = {}
+        if a.diff_weight > 0 and len(ks) > 1 and all(W.index[k][1] == 0 for k in ks):
+            # branch pairs from the same state, the same noise: also fit the difference of their futures (what the
+            # command decides) -- the shared part, predictable from the observation alone, cancels
+            for k1, k2 in zip(ks[0::2], ks[1::2]):
+                i1, i2 = enc_w(k1), enc_w(k2)
+                drawn = draw(fp, i1, shift=a.shift)
+                p1, p2 = {}, {}
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    l1 = losses(fp, i1, features(W, k1).to(fp.device), drawn=drawn, preds=p1,
+                                action=a.action_weight > 0)
+                    l2 = losses(fp, i2, features(W, k2).to(fp.device), drawn=drawn, preds=p2,
+                                action=a.action_weight > 0)
+                diff = sum(F.mse_loss(p1[q][0] - p2[q][0], p1[q][1] - p2[q][1]) for q in ("v", "d", "p"))
+                for l_ in (l1, l2):
+                    if "action" in l_:
+                        l_["action"] = l_["action"] * a.action_weight
+                loss = (sum(l1.values()) + sum(l2.values()) + 2 * a.diff_weight * diff) / len(ks)
+                loss.backward()
+                for kk, v in list(l1.items()) + list(l2.items()) + [("diff", diff)]:
+                    tot.setdefault(kk, []).append(float(v))
+            ks = ks[2 * (len(ks) // 2):]                  # an odd one out trains alone
         for k in ks:
             c = None if rng.random() < a.p_uncond else features(W, k).to(fp.device)
             with torch.autocast("cuda", dtype=torch.bfloat16):
