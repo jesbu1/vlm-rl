@@ -195,12 +195,14 @@ def cmd_steer(a):
     summarize(a.out, "scale")
 
 
-def _mover_exec(env, state, text, fp, target, radius: float = 0.03, stride: int = 4, frames: int = 9):
-    """Execute a move with the deployed controller (``trust`` steering, closed loop, ``Mover``) from a saved state;
-    returns the observations every ``stride`` steps (padded with the last to ``frames``) and the hand path."""
+def _mover_exec(env, state, text, fp, target, grip: float, radius: float = 0.03, stride: int = 4, frames: int = 9):
+    """Execute a move with the deployed controller (``trust`` steering, closed loop, ``Mover``) from a saved state,
+    the gripper kept as it is (``grip``, LIBERO's sign: +1 closed); returns the observations every ``stride`` steps
+    (padded with the last to ``frames``) and the hand path."""
     from vlmrl.flexpi.libero_sim import Mover, eef, restore
     obs = restore(env, state)
     mover = Mover(env, text, "trust", fp, radius=radius)
+    mover.reset(grip=grip)
     seen = [obs]
     step = mover._step
 
@@ -288,7 +290,7 @@ def cmd_sim(a):
                         if chunks is not None:                          # the chunk open loop
                             obs_list, path = probe._gt_chunk(env, state, chunks[j])
                         else:                                           # the deployed controller: trust, closed loop
-                            obs_list, path = _mover_exec(env, state, text, fp, start + disp[j], a.radius)
+                            obs_list, path = _mover_exec(env, state, text, fp, start + disp[j], grip, a.radius)
                         real.append({"frames": np.stack([composite(fp, fp.inputs_from_libero(o, env)) for o in obs_list]),
                                      "end": path[-1], "path": path})
                     ends = np.stack([r["end"] for r in real])
