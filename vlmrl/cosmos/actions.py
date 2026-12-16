@@ -14,7 +14,8 @@ domain that DROID uses (``droid_lerobot``, id 8, shared with RoboMIND-Franka). I
 
 DROID's poses are of ``panda_link8``; LIBERO's ``robot0_eef_quat`` is robosuite's ``right_hand`` body, which is
 ``panda_hand``: ``panda_link8`` turned -45 degrees about its z axis, so ``frame="link8"`` turns it back
-(``frame="hand"`` keeps it). Numpy only.
+(``frame="hand"`` keeps it; that is also LIBERO's wrist camera's OpenCV frame). Neither is how the model reads
+LIBERO's motion; ``frame="fit"`` is (``FRAMES``). Numpy only.
 """
 from __future__ import annotations
 
@@ -43,8 +44,9 @@ def _orthonormal(M) -> np.ndarray:
 # local-frame post-rotations from robosuite's right_hand to the action frame. ``hand``: the wrist camera's OpenCV
 # frame (x right, y down, z forward; what cosmos-framework's own LIBERO loader uses); ``link8``: DROID's flange
 # convention; ``fit``: the frame Cosmos3-Edge's inverse dynamics reads LIBERO's hand motion in (scripts/cosmos_idcal.py
-# on 14 training-task groups, 1,475 moving frame pairs: R^2 0.71, read at 0.63x the true speed): the wrist camera's
-# frame turned 180 degrees about its optical axis and tilted about 20 degrees.
+# on 14 training-task groups, 1,475 moving frame pairs: R^2 0.71, read at FIT_SCALE x the true speed): the wrist
+# camera's frame turned 180 degrees about its optical axis and tilted about 20 degrees. Forward dynamics follows LIBERO
+# best in it at the true scale (``scale=1``; 0.63 and 1.4 were worse), so FIT_SCALE is a reading, not a setting.
 FIT_SCALE = 0.63
 FRAMES = {"link8": rot_z(45.0) @ TO_OPENCV, "hand": TO_OPENCV,
           "fit": _orthonormal([[-0.036, 0.941, 0.337], [-0.999, -0.025, -0.036], [-0.025, -0.338, 0.941]])}

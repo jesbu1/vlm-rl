@@ -60,7 +60,7 @@ def report(pred_rows: np.ndarray, d_true: np.ndarray, grip_true=None, label: str
 
 
 def run_libero(model, a) -> dict:
-    layout = LAYOUTS["droid"]
+    layout = LAYOUTS[a.layout]
     keys = {s.camera: f"{s.camera}_{s.w}x{s.h}" for s in layout.slots}
     preds, trues, grips, per = [], [], [], []
     for p in sorted(glob.glob(a.groups))[: a.max_groups or None]:
@@ -120,6 +120,7 @@ def main():
     p.add_argument("--droid-root", default=None)
     p.add_argument("--max-groups", type=int, default=0)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--layout", default="droid", choices=sorted(LAYOUTS))
     p.add_argument("--out", required=True)
     a = p.parse_args()
     from vlmrl.cosmos.model import CosmosFD

@@ -52,6 +52,7 @@ def cmd_imagine(a):
     os.makedirs(a.out, exist_ok=True)
     model = CosmosFD(device="cuda", steps=a.steps)
     n_act = CHUNK * a.chunks
+    frame = np.array([float(x) for x in a.frame_matrix.split(",")]).reshape(3, 3) if a.frame_matrix else a.frame
     for p in paths:
         name = os.path.splitext(os.path.basename(p))[0]
         dst = os.path.join(a.out, name + ".npz")
@@ -66,10 +67,11 @@ def cmd_imagine(a):
         rows_all = []
         for j in range(g.K):
             if a.actions == "zero":
-                rows = droid_rows(np.repeat(g["pos"][j][:1], g.steps + 1, 0), np.repeat(g["quat"][j][:1], g.steps + 1, 0),
-                                  np.full(g.steps, g["grip"][j][0]), n_act, a.fps, a.frame, a.open_is, scale=a.scale)
+                still = lambda x: np.repeat(x[:1], g.steps + 1, 0)
+                rows = droid_rows(still(g["pos"][j]), still(g["quat"][j]), np.full(g.steps, g["grip"][j][0]), n_act,
+                                  a.fps, frame, a.open_is, scale=a.scale)
             else:
-                rows = droid_rows(g["pos"][j], g["quat"][j], g["grip"][j], n_act, a.fps, a.frame, a.open_is,
+                rows = droid_rows(g["pos"][j], g["quat"][j], g["grip"][j], n_act, a.fps, frame, a.open_is,
                                   scale=a.scale)
             rows_all.append(rows)
             video = model.rollout(canvas0, chunks(rows), prompt, layout, a.fps, seed=a.seed)
@@ -274,7 +276,8 @@ def summarize(records, frames) -> str:
         for k, v in res.items():
             if isinstance(v, dict) and "own" in v:
                 lines.append(f"  {k:34s} own {v['own']:.2f} (n {v['n']}) top1 {v['top1']:.2f} | contact "
-                             f"{v['own_contact']:.2f} (n {v['n_contact']}) | free {v['own_free']:.2f} (n {v['n_free']})")
+                             f"{v['own_contact']:.2f} (n {v['n_contact']}) | free {v['own_free']:.2f} "
+                             f"(n {v['n_free']})")
             elif isinstance(v, dict):
                 lines.append(f"  {k:34s} " + " ".join(f"{a} {b:.2f}" for a, b in v.items()))
             elif isinstance(v, float):
@@ -289,7 +292,9 @@ def main():
     q.add_argument("--groups", required=True)
     q.add_argument("--layout", default="droid", choices=sorted(LAYOUTS))
     q.add_argument("--frame", default="hand", choices=["link8", "hand", "fit"])
-    q.add_argument("--scale", type=float, default=1.0, help="translation scale (fit: actions.FIT_SCALE)")
+    q.add_argument("--scale", type=float, default=1.0, help="translation scale (1: the best in calibration)")
+    q.add_argument("--frame-matrix", default=None,
+                   help="9 comma-separated numbers, row-major (as --frame-matrix=...): a post-rotation for --frame")
     q.add_argument("--open-is", type=float, default=1.0)
     q.add_argument("--fps", type=float, default=DROID_FPS)
     q.add_argument("--chunks", type=int, default=2)
