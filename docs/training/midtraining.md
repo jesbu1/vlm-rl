@@ -122,7 +122,24 @@ python scripts/midtrain_forgetting.py eval --bench <bench> --adapters base=base 
 ```
 
 On AWS Batch, `docker/Dockerfile.libero` (built by `docker/build_libero.sh`) adds the Flex-π / LIBERO environment and
-a LIBERO-PLUS tree to the training image, so one job runs the server, vLLM and the evaluations.
+a LIBERO-PLUS tree to the training image, so one job runs the server, vLLM and the evaluations. Notes from running
+it:
+
+- The image installs its own copy of the repo; a job running another checkout puts it on `PYTHONPATH` (the trainer
+  environment's editable install would otherwise win).
+- Two 4-GPU jobs can land on one 8-GPU host and share its network: give each job its own ports (`PORT_BASE` in
+  `scripts/libero_job.sh`), or the second server or vLLM fails to bind, or worse, talks to the other job's.
+- Demonstrations for the server (collection, RL starts) come as slim copies (`scripts/libero_slim_hdf5.py`: states,
+  hand positions and actions only, 461 MB for the 122 training tasks instead of 94 GB).
+
+## Molmo3 as a base
+
+Ai2's Molmo3-4B (Qwen3-4B-Instruct-2507 with a SigLIP 2 so400m encoder; strong pointing and spatial perception) is
+the second base-model axis, at matched size. It needs transformers >= 5.26 and vLLM's main branch (vLLM 0.35 has no
+Molmo3), so it runs in a separate image tag (`docker/Dockerfile.molmo3`), leaving the shared image and lockfiles as
+they are. `scripts/check_base_model.py` checks a new base end to end (LoRA targets, the protocol's loss masks, an
+update, vLLM adapter hot-loading and the trainer-vs-vLLM log-prob gap); `scripts/probe_pointing.py` scores raw
+pointing at the goal objects against the simulator's points.
 
 ## Results
 
