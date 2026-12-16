@@ -206,6 +206,8 @@ class WAMTrainConfig:
     latents_on_cpu: bool = False                  # keep the frame latents in host memory (a GPU shared with others)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
+    max_gpu_gb: float | None = None               # hard cap on this process's GPU memory (a GPU shared with others:
+                                                  # past it, this run fails with OOM instead of its neighbours)
     eval_every: int = 2500
     sample_steps: int = 20
     text_model: str | None = DEFAULT_TEXT_MODEL   # None: hashed stand-in embeddings (tests)
@@ -604,6 +606,9 @@ def _to_np(stats):
 
 def train_wam(cfg: WAMTrainConfig) -> str:
     dev = _device(cfg.device)
+    if cfg.max_gpu_gb and dev.type == "cuda":
+        total = torch.cuda.get_device_properties(dev).total_memory / 1e9
+        torch.cuda.set_per_process_memory_fraction(min(1.0, cfg.max_gpu_gb / total), dev)
     torch.manual_seed(cfg.seed)
     os.makedirs(cfg.out, exist_ok=True)
     log = os.path.join(cfg.out, "log.jsonl")
