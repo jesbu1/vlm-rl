@@ -1,0 +1,25 @@
+# @package _global_
+# Offline VLM-RL on LIBERO inside Flex-π (docs/environments/libero.md, "Flex-π as the world model of its own steered
+# execution"): the VLM's moves are imagined by Flex-π's command-conditioned world model (vlmrl.flexpi.wam --cond, on
+# wam_url), several moves per episode from recorded demonstration states of the training tasks; the deployed policy
+# is the same commands executed by Flex-π's trust steering, so evaluation runs in the real simulator
+# (vlmrl.flexpi.server), as libero_flexpi. The VLM reasons briefly before each move and keeps the text of earlier
+# turns. Reward: the world model's value head on the final imagined state, plus a quarter of the goal objects'
+# dead-reckoned progress. Start from libero_flexpi's clone.
+defaults:
+  - libero_flexpi
+env: libero_flexpi_wam
+env_kwargs:
+  wam_url: http://localhost:8791
+  starts_dir: ???
+  demos: "0-44"
+  wam_max_turns: 4
+  reason: true
+eval_sets:
+  all: {role: eval}
+reward: value+0.25*goal_progress
+max_new_tokens: 256          # a short reason, then the move; no length penalty
+groups_per_step: 16
+group_size: 8
+bc_steps: 0
+out_dir: runs/libero_flexpi_cond

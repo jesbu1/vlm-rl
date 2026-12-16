@@ -43,3 +43,12 @@ def test_closing_far_from_objects_grasps_nothing():
     assert e.held is None
     e.update(hand, obj, True, True)                        # closed already: no grasp on arrival
     assert e.held is None and np.allclose(e.pos[0], obj)
+
+
+def test_cond_experiment_composes():
+    from vlmrl.config import compose
+    from vlmrl.rewards import build_reward
+    c = compose(["experiment=libero_flexpi_cond", "env_kwargs.starts_dir=/tmp/x"])
+    assert c.env == "libero_flexpi_wam" and c.env_kwargs["wam_max_turns"] == 4 and c.env_kwargs["reason"] is True
+    assert c.max_new_tokens == 256 and c.bc_steps == 0
+    build_reward(c.reward)
