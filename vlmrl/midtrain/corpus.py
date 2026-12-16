@@ -38,6 +38,8 @@ class CorpusConfig:
     reason: str = "motion"                              # the protocol's reason mode (motion | none | always | ...)
     success_only: bool = True                           # protocol samples from successful episodes only
     max_turn: int = 48                                  # turns per episode used
+    paraphrase: bool = False                            # motion rationales rewritten by an LLM where a check passed
+                                                        # (scripts/midtrain_paraphrase.py's <shard>.para.jsonl)
     perception: float = 0.0                             # perception samples per protocol sample (M2)
     perception_episodes: list | None = None             # their episodes (default: ``episodes``)
     perception_kinds: list = field(default_factory=lambda: list(KINDS))
@@ -75,6 +77,13 @@ class Shard:
         with open(base + ".jsonl") as f:
             self.records = [json.loads(line) for line in f if line.strip()]
         self._png = self._off = None
+        self.para: dict[int, list] = {}                 # record -> per-turn paraphrased rationale (or None)
+        if os.path.exists(base + ".para.jsonl"):
+            with open(base + ".para.jsonl") as f:
+                for line in f:
+                    if line.strip():
+                        d = json.loads(line)
+                        self.para[int(d["record"])] = d["para"]
 
     def frame(self, i: int) -> np.ndarray:
         from PIL import Image
@@ -90,7 +99,8 @@ def load_shards(paths) -> list[Shard]:
     for p in paths or []:
         d = local_dir(p)
         for j in sorted(glob.glob(os.path.join(d, "*.jsonl"))):
-            out.append(Shard(j[:-len(".jsonl")]))
+            if not j.endswith(".para.jsonl"):                # sidecars (paraphrases), not shards
+                out.append(Shard(j[:-len(".jsonl")]))
     return out
 
 
@@ -166,7 +176,7 @@ class Corpus:
         return len(self.items)
 
     # -- samples
-    def protocol_messages(self, sh: Shard, r: dict, t: int) -> list[dict]:
+    def protocol_messages(self, sh: Shard, r: dict, t: int, ri: int | None = None) -> list[dict]:
         from vlmrl.rollout import context_view
         from vlmrl.types import Obs
         itf = self.interface
@@ -176,7 +186,9 @@ class Corpus:
             obs = Obs(image=sh.frame(tu["frame"]) if j == t else _DUMMY, state=np.asarray(tu["state"], np.float32),
                       extras=tu["extras"])
             msgs.append({"role": "user", "content": itf.observation_message(obs, j, None, False)})
-            reply = itf.expert_reply(np.asarray(tu["action"], float), obs)
+            para = (sh.para.get(ri) or [None] * (j + 1))[j] if self.cfg.paraphrase and ri is not None else None
+            reply = (para + "\n" + itf.format_action(np.asarray(tu["action"], float)) if para else
+                     itf.expert_reply(np.asarray(tu["action"], float), obs))
             msgs.append({"role": "assistant", "content": [{"type": "text", "text": reply}]})
         return context_view(msgs[:-1], self.cfg.max_images, self.cfg.max_frames) + [msgs[-1]]
 
@@ -211,7 +223,7 @@ class Corpus:
         sh = self.shards[si]
         r = sh.records[ri]
         if kind == "protocol":
-            return self.protocol_messages(sh, r, t)
+            return self.protocol_messages(sh, r, t, ri)
         if kind == "perception":
             return self.perception_messages(sh, r, t, extra, rng if rng is not None else np.random.default_rng(i))
         return self.replay_messages(sh, r)

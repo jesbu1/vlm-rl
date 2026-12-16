@@ -370,6 +370,35 @@ def test_dataset_sft_on_a_real_vlm(tiny_vlm, tmp_path):
     assert not torch.equal(before, p.detach())
 
 
+def test_paraphrased_rationales_are_checked_and_used(tmp_path):
+    from vlmrl.midtrain.corpus import Corpus
+    spec = importlib.util.spec_from_file_location("midtrain_paraphrase", os.path.join(ROOT, "scripts",
+                                                                                      "midtrain_paraphrase.py"))
+    pp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pp)
+    t = ("The gripper is open and empty; the bowl is about 13 cm away: to the right and below. The bowl has to be "
+         "picked up first. Move the hand right and down, with the gripper open.")
+    good = ("The open, empty gripper has the bowl about 13 cm away, to its right and below. It must pick up the bowl "
+            "first, so the hand goes right and down while the gripper stays open.")
+    assert pp.accept(t, good, ["bowl", "plate"])
+    assert not pp.accept(t, good.replace("bowl", "cup"), ["bowl"])                  # an entity dropped
+    assert not pp.accept(t, good.replace("right and down", "left and down"), ["bowl"])   # a direction changed
+    assert not pp.accept(t, good.replace("13 cm", "15 cm"), ["bowl"])              # a new number
+    assert not pp.accept(t, good + ' {"dx": 1}', ["bowl"])
+    rng = np.random.default_rng(4)
+    _write_shard(tmp_path / "eps", [_episode(rng)])
+    with open(tmp_path / "eps" / "libero_spatial_0.para.jsonl", "w") as f:
+        f.write(json.dumps({"record": 0, "para": [None, "A rewritten note. Second sentence.", None, None]}) + "\n")
+    plain = Corpus({"episodes": [str(tmp_path / "eps")]}).build(range(4))
+    para = Corpus({"episodes": [str(tmp_path / "eps")], "paraphrase": True}).build(range(4))
+    reply = lambda s: s.messages[-1]["content"][0]["text"]
+    assert reply(para[1]).startswith("A rewritten note.") and reply(para[1]) != reply(plain[1])
+    assert reply(para[1]).split("\n")[-1] == reply(plain[1]).split("\n")[-1]       # the same JSON move
+    assert reply(para[0]) == reply(plain[0]) and reply(para[2]) == reply(plain[2])
+    hist = [m["content"][0]["text"] for m in para[3].messages if m["role"] == "assistant"]
+    assert hist[1].startswith("A rewritten note.")                                    # earlier turns use it too
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})
