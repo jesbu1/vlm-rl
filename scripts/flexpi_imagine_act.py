@@ -229,6 +229,7 @@ def cmd_sim(a):
     sensitivity (closer to its own move's real outcome than to the other's)."""
     from vlmrl.flexpi.cond import command_features
     from vlmrl.flexpi.imagine import act, imagine, imagine_then_act
+    from vlmrl.flexpi.steer import steps_for
     from vlmrl.flexpi.libero_sim import Mover, eef, libero_task, settle, snapshot
     from vlmrl.flexpi.runtime import FlexPi, split_views
     from vlmrl.flexpi.steer import Steer
@@ -267,7 +268,8 @@ def cmd_sim(a):
                     t0 = time.time()
                     anc = fp.anchors([inp], [prompt], samples=2)
                     if method.startswith("cond"):
-                        anc["cmd"] = torch.as_tensor(command_features(fp, disp, np.array([H, H]), np.array([grip, grip])),
+                        n_cmd = steps_for(np.linalg.norm(disp, axis=1), horizon=H)      # the controller's pace
+                        anc["cmd"] = torch.as_tensor(command_features(fp, disp, n_cmd, np.array([grip, grip])),
                                                      dtype=torch.float32, device=fp.device)
                     chunks = None
                     if method == "ita":
