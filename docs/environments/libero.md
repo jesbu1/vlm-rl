@@ -613,7 +613,7 @@ python scripts/train.py experiment=libero_flexpi_wam env_kwargs.starts_dir=<star
 python scripts/libero_wam_collect.py --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --out data/libero_wam/train \
     --tasks libero_90:0-89 libero_spatial:0-6 libero_object:0-6 libero_goal:0-9 libero_10:0-9 --episodes 250 --workers 60
 python scripts/libero_wam_collect.py --meta --out data/libero_wam/tasks.json --tasks ...     # instruction, object, target
-python scripts/wam_train.py vae data='data/libero_wam/train/*.npz' out=runs/libero_wam/vae.pt image_size=256
+python scripts/wam_train.py vae data='data/libero_wam/train/*.npz' out=runs/libero_wam/vae.pt vae.image_size=256
 python scripts/wam_train.py wam data='data/libero_wam/train/*.npz' vae=runs/libero_wam/vae.pt out=runs/libero_wam/wam \
     model.d_model=768 model.depth=12 model.heads=12 model.value_head=true max_delta=15
 python scripts/libero_wam_probe.py --wam runs/libero_wam/wam/wam.pt --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> \
