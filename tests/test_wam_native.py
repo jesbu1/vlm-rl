@@ -154,3 +154,26 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     out = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wam2d"))
     assert len(out) == 3 and out[0].shape == (8, 7) and rt.horizon == 8
     assert len(rt.chunks(reqs, ["x"] * 3, None)) == 3                         # unsteered
+
+
+def test_native_probe_summarizes_sensitivity_and_rankings():
+    import importlib.util
+    import os
+    spec = importlib.util.spec_from_file_location("lnp", os.path.join(os.path.dirname(__file__), "..", "scripts",
+                                                                      "libero_native_probe.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    k = m.keys(1.0, 0.4, np.zeros(3), np.array([3.0, 4.0, 0.0]), np.array([3.0, 4.0, 2.0]))
+    assert k["value_reach"] == (1.0, 0.4, -2.0, -5.0) and k["obj_reach"] == (1.0, -2.0, -5.0)
+
+    def row(move, succ, moves, value, herr, hother):
+        return {"state": "s", "task": "t", "move": move, "truth_success": succ, "truth_neg_moves": -moves,
+                "hand_err": herr, "hand_err_other": hother, "obj_err": 1.0, "obj_err_other": 2.0,
+                "obj_moved_real": 0.0, "hand_moved_real": 5.0, "chunks": 2,
+                "wam/value_reach": (0.0, value, -3.0, -1.0), "wam/value": (value,), "wam/obj_reach": (0.0, -3.0, -1.0),
+                "real/obj_reach": (0.0, -3.0, -1.0), "action_align": 1.0 if move == "expert" else 0.1}
+    s = m.summarize([row("expert", 1.0, 3, 0.9, 1.0, 5.0), row("half", 1.0, 5, 0.5, 2.0, 4.0),
+                     row("random", 0.0, float("inf"), 0.1, 6.0, 3.0)])
+    r = s["rank_vs_success_then_moves"]
+    assert r["wam/value"] == {"accuracy": 1.0, "pairs": 3} and r["wam/obj_reach"]["accuracy"] == 0.5
+    assert s["hand_closer_to_own"] == 2 / 3 and s["moved_object"]["moves"] == 0
