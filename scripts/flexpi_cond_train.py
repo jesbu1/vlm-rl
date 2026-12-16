@@ -222,9 +222,20 @@ def main():
     cams = cond.load_cameras(a.cameras) if a.cameras else None
     assert a.cond_mode == "feat" or cams, "--cond-mode maps / both / goal needs --cameras"
 
+    cmd_cache: dict = {}
+
     def features(Wx, k):
         """A window's command (``cond.make_cmd``): the commanded moves where they were recorded (a branch's window
-        from its start), the hand's realized displacement in hindsight otherwise."""
+        from its start), the hand's realized displacement in hindsight otherwise (kept: maps and goal latents cost
+        a composite each)."""
+        key = (id(Wx), k)
+        if key not in cmd_cache:
+            if len(cmd_cache) > 20000:
+                cmd_cache.clear()
+            cmd_cache[key] = _features(Wx, k)
+        return cmd_cache[key]
+
+    def _features(Wx, k):
         i, f = Wx.index[k]
         d = Wx._episode(i)
         if "moves" in d and f == 0 and int(d["move_steps"][0]) > 0:
