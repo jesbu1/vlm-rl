@@ -98,6 +98,39 @@ holds if B beats A and approaches D.**
 - **Baselines:** Flex-π alone, π0.5, OpenVLA-OFT; the clone; simulator RL (arm A); a frontier model steering the same
   WAM zero-shot (the like-for-like frontier comparison); code-as-policy with a frontier model.
 
+## Evidence from recent work, and what it changes
+
+**π1** (Physical Intelligence, Dec 2026; closed weights) is one action-native model (8B, pre-trained from a text-only
+LLM with its own robot-grounded vision encoder) with a generation expert for actions and future video, a value
+expert, and multi-level reasoning: task-level reasoning with a plan and object memory every 1–2 s, motion-level
+reasoning every ~250 ms ("move the right hand left and down, close it on the frame"), and the action expert
+conditioned on the latest motion reasoning. Physical task horizon 6 min 53 s vs 39 s (π0.7), 32 s (GPT-6.2 Astra),
+20 s (Fable 5.2); zero-shot unseen embodiments in simulation 70% with thinking vs 5% (π0.7). Ablations (short-horizon
+successes / hour, 49.9 for the full model): no reasoning 41.7, no video co-training 44.0, no advantage conditioning
+44.8, starting from an off-the-shelf VLM instead of action-native pre-training 36.4 (longer tasks: 9.8 vs 6.5 without
+reasoning, 3.4 from the off-the-shelf VLM).
+
+- **Reasoning, including motion-level reasoning, carries generalization**, the premise of our reasoning arms; its
+  motion-level reasoning is a language steering interface into an action expert (Stage 3's language option).
+- **Action-conditioned video as a training signal:** noisy video tokens attend to the actions (not the reverse) with
+  a heavily noise-skewed video schedule, so the model must use the actions to predict the future: a recipe for our
+  WAMs' world mode and for the Flex-π fine-tune.
+- **Advantage conditioning** (a value and Q expert, the policy conditioned on the advantage quantile) learns from
+  suboptimal data and rollouts without imagination: a cheap way to strengthen our WAM's low-level prior from its
+  noisy and counterfactual data, complementary to RL in imagination.
+- **The single-model counterpoint:** π1 is hierarchical inside one model, not a VLM steering a separate WAM; our
+  case must rest on what imagination-RL adds (transfer through the same deployed model, hard-to-simulate physics).
+
+**Flow-reversal steering** (Tang et al. 2026): composite a reference trajectory on the commanded dimensions with the
+policy's own sample on the rest, invert to noise with the deterministic sampler, and regenerate. The unmasked
+dimensions stay coupled to the prior; strict (exact) reversal tracks the command like inverse kinematics, soft
+reversal stays closer to the prior. A direct candidate for our steering blocker (skill lost when following commands).
+
+**Joint goal conditioning and prediction:** one goal frame in the WAM's visual stream that both the future-video
+tokens and the action expert attend to, given clean half the time (conditioning) and noised and predicted the other
+half. A provided goal then steers the imagined video and the actions coherently: a route to imagination that is
+consistent with steered execution, and to goal-image steering by a VLM.
+
 ## Fallbacks and kill criteria
 
 | If | Then |
