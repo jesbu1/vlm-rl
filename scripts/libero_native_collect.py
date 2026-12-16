@@ -1,0 +1,392 @@
+"""Collect native-action LIBERO traces for the chunk WAM (format: ``vlmrl/wam/native.py``). Runs in an environment
+with LIBERO and robosuite (e.g. Flex-π's), this repo on ``PYTHONPATH``. No per-task code: the goal objects come from
+the task's BDDL goal, the expert from its demonstrations.
+
+Sources (``--source``):
+
+* ``demos``: LIBERO's human demonstrations (the hdf5 files): every ``BLOCK``-th recorded state is rendered (the
+  simulator's physics never steps), with the demonstration's actions between; the last row is the state after the
+  final action (simulated), padded with still actions to a whole block. Policy labels.
+* ``flexpi``: the Flex-π-steered episodes and counterfactual branches recorded by ``vlmrl.flexpi.server`` (frames at
+  256, every 4 steps; ``scripts/flexpi_collect.py``): their frames re-oriented and downsampled; the goal objects,
+  which the traces lack, from re-simulating their actions from the same start (physics only; a trace whose
+  re-simulated hand leaves the recorded one by more than ``--max-drift`` cm is dropped). Policy labels.
+* ``branch``: from demonstration states, ``--branch-steps`` native steps of one of: the demonstration's actions plus
+  noise (``noised``), smooth random actions (``random``), LIBERO's straight-line controller toward a random target
+  (``straight``). World-model data only.
+* ``play``: task-agnostic play from a demonstration's initial scene (``vlmrl.wam.data.PlayPolicy``: carry / push / poke
+  a random scene object, turn-level moves executed by the straight-line controller). World-model data only.
+
+    python scripts/libero_native_collect.py --source demos --libero-root <LIBERO> --hdf5-dir <hdf5> \\
+        --out data/libero_native/demos --tasks libero_90:0-89 libero_spatial:0-6 libero_object:0-6 \\
+        libero_goal:0-9 libero_10:0-9 --demos 0-44 --workers 8 --gpus 0
+    python scripts/libero_native_collect.py --source flexpi --traces 'data/wm_branches/*.npz,data/wm_episodes2/*.npz' ...
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import multiprocessing as mp
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from vlmrl.wam.native import BLOCK  # noqa: E402
+
+STILL = np.array([0, 0, 0, 0, 0, 0, -1.0])          # no arm motion; the gripper command is set per use
+
+
+def native_env(suite: str, tid: int, seed: int = 0, render: bool = True):
+    """A LIBERO env without camera observations (``render``: with an offscreen renderer for ``render_cameras``), its
+    instruction and the benchmark's start states."""
+    import pathlib
+
+    from libero.libero import benchmark, get_libero_path
+    from libero.libero.envs.env_wrapper import ControlEnv
+
+    from vlmrl.flexpi.libero_sim import instruction
+    bench = benchmark.get_benchmark_dict()[suite]()
+    task = bench.get_task(tid)
+    bddl = pathlib.Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
+    env = ControlEnv(bddl_file_name=str(bddl), use_camera_obs=False, has_renderer=False,
+                     has_offscreen_renderer=render, camera_depths=False, hard_reset=False,
+                     camera_heights=256, camera_widths=256)
+    env.seed(seed)
+    text = instruction(suite, task.language, getattr(env, "language_instruction", task.language))
+    return env, text, bench.get_task_init_states(tid)
+
+
+def goal_entities(env) -> tuple[str | None, str | None]:
+    """The BDDL goal's first object and its target (``(On|In obj target)``; a one-argument predicate: no target)."""
+    for g in env.env.parsed_problem["goal_state"]:
+        g = [str(x) for x in g]
+        if len(g) >= 3:
+            return g[1], (g[2] if g[0].lower() in ("on", "in") else None)
+        if len(g) == 2:
+            return g[1], None
+    return None, None
+
+
+class Rows:
+    """Records a ``NativeTrace`` from an env: ``row(obs)`` adds an observation (rendered unless the trace's frames come
+    from elsewhere), ``step(a)`` executes a native action and adds a row after every ``BLOCK`` of them."""
+
+    def __init__(self, env, trace, names, render: bool = True):
+        self.env, self.trace, self.names, self.render = env, trace, names, render
+        self.block, self.t, self.obs = [], 0, None
+
+    def objects(self) -> np.ndarray:
+        from vlmrl.flexpi.libero_sim import entity_pos
+        out = np.full((2, 3), np.nan, np.float32)
+        for i, n in enumerate(self.names):
+            if n:
+                try:
+                    out[i] = np.asarray(entity_pos(self.env, n)) * 100.0
+                except (KeyError, AttributeError):
+                    pass
+        return out
+
+    def row(self, obs, frames=None):
+        from vlmrl.wam.native import project_agentview, proprio, render_cameras
+        hand, aa, fingers = proprio(obs)
+        frames = frames if frames is not None else (render_cameras(self.env) if self.render else [np.zeros((1, 1, 3))] * 2)
+        px = project_agentview(self.env, hand[None] / 100.0)[0]
+        self.trace.add_row(frames, hand, px, aa, fingers, self.objects(), bool(self.env.env._check_success()), self.t)
+        self.obs = obs
+
+    def step(self, a, frames_fn=None):
+        obs, _, _, _ = self.env.step(np.asarray(a, np.float64).tolist())
+        self.block.append(np.asarray(a, np.float32))
+        self.t += 1
+        self.obs = obs
+        if len(self.block) == BLOCK:
+            self.trace.add_actions(self.block)
+            self.block = []
+            self.row(obs, frames_fn() if frames_fn else None)
+        return obs
+
+    def finish(self, grip: float):
+        """Pad the last block with still actions (the gripper held as ``grip``) so the trace ends on a row."""
+        while self.block:
+            self.step(np.r_[STILL[:6], grip])
+
+
+def setup(job):
+    os.environ["MUJOCO_GL"] = "egl"
+    if job.get("gpu") is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = os.environ["MUJOCO_EGL_DEVICE_ID"] = str(job["gpu"])
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ[k] = "1"
+    from vlmrl.flexpi.runtime import add_paths
+    add_paths(job["repo"], job["libero_root"])
+
+
+def demos_of(hdf5_dir, suite, tid, demo_ids):
+    import h5py
+
+    from libero.libero import benchmark
+    task = benchmark.get_benchmark_dict()[suite]().get_task(tid)
+    path = os.path.join(hdf5_dir, suite, f"{task.name}_demo.hdf5")
+    with h5py.File(path) as f:
+        keys = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))
+        return [(k, f["data"][keys[k]]["states"][:], f["data"][keys[k]]["actions"][:].astype(np.float32))
+                for k in demo_ids if k < len(keys)]
+
+
+# ----------------------------------------------------------------------------- sources
+
+def run_demos(job):
+    """A demonstration's recorded states every BLOCK steps, its actions between; the last row simulated."""
+    from vlmrl.flexpi.libero_sim import close_env, restore
+    from vlmrl.wam.native import NativeTrace
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"])
+    names = goal_entities(env)
+    B, traces = BLOCK, []
+    for k, states, acts in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], job["demos"]):
+        tr = NativeTrace(f"{job['suite']}:{job['task_id']}", text, "demo", {"policy_ok": 1, "demo": k, "start": 0})
+        rec = Rows(env, tr, names)
+        T = len(acts)
+        last = (T - 1) // B * B                                  # the last recorded state on the block grid
+        env.reset()
+        for t in range(0, last + 1, B):
+            rec.t = t
+            rec.row(restore(env, states[t], grip=float(acts[t - 1, 6]) if t else None))
+            if t < last:
+                tr.add_actions(acts[t:t + B])
+        rec.t = last                                              # from there the simulator plays the rest
+        for a in acts[last:]:
+            rec.step(a)
+        rec.finish(float(acts[-1, 6]))
+        traces.append(tr)
+    close_env(env)
+    return traces
+
+
+def run_flexpi(job):
+    """Flex-π traces: frames from the trace, goal objects from re-simulating its actions (no renderer). A trace is
+    kept if the re-simulated hand and fingers stay within ``max_drift`` cm of the recorded ones at every frame."""
+    from vlmrl.flexpi.libero_sim import close_env, restore, settle
+    from vlmrl.wam.native import NativeTrace, downsample
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"], render=False)
+    names = goal_entities(env)
+    traces, drift = [], []
+    demos = {k: (s, a) for k, s, a in demos_of(job["hdf5_dir"], job["suite"], job["task_id"],
+                                               sorted({int(np.load(p)["demo"]) for p in job["traces"]}))}
+    rot = lambda im: downsample(np.ascontiguousarray(im[:, ::-1]))          # 180-degree dataset frames -> upright
+    for p in job["traces"]:
+        z = np.load(p)
+        kind, k = str(z["kind"]), int(z["demo"])
+        states, acts = demos[k]
+        env.reset()
+        t0 = min(int(z["t"]), len(states) - 1) if kind == "branch" else 0      # as the server clamps it
+        if t0 > 0:                                               # a recorded demonstration state, fingers as commanded
+            obs = restore(env, states[t0], grip=float(acts[t0 - 1, 6]))
+        else:                                                    # the demonstration's initial scene
+            obs = settle(env, restore(env, states[0], grip=-1.0), 10)
+        frame_at = {int(t): i for i, t in enumerate(z["frame_t"])}
+        rec_state = z["state"]
+        tr = NativeTrace(f"{job['suite']}:{job['task_id']}", str(z["instruction"]) or text, f"flexpi_{kind}",
+                         {"policy_ok": 1, "demo": k, "start": t0})
+        rec = Rows(env, tr, names, render=False)
+        frames = lambda t: [rot(z["agentview"][frame_at[t]]), rot(z["wrist"][frame_at[t]])]
+
+        def err(o, t):
+            r = rec_state[frame_at[t]]
+            return 100.0 * max(np.linalg.norm(np.asarray(o["robot0_eef_pos"]) - r[:3]),
+                               np.abs(np.asarray(o["robot0_gripper_qpos"]) - r[6:8]).max())
+        ok = 0 in frame_at
+        if not ok:
+            continue
+        e = [err(obs, 0)]
+        rec.row(obs, frames(0))
+        for a in z["action"]:
+            if len(rec.block) == BLOCK - 1 and rec.t + 1 not in frame_at:
+                break                                            # a block without a recorded frame after it
+            obs = rec.step(a, frames_fn=lambda: frames(rec.t))
+            if not rec.block:
+                e.append(err(obs, rec.t))
+        rec.block = []                                           # a partial last block: dropped
+        d = float(max(e))
+        drift.append(d)
+        if d <= job["max_drift"] and len(tr) >= 2:
+            traces.append(tr)
+    close_env(env)
+    return traces, drift
+
+
+def run_branch(job):
+    """Perturbed branches from demonstration states (world-model data)."""
+    from vlmrl.flexpi.libero_sim import Mover, close_env, eef, restore
+    from vlmrl.wam.native import NativeTrace
+    rng = np.random.default_rng(job["seed"])
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"])
+    names = goal_entities(env)
+    B, L, traces = BLOCK, job["branch_steps"], []
+    for k, states, acts in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], job["demos"]):
+        T = len(acts)
+        for _ in range(job["branches"]):
+            t0 = int(rng.integers(0, max(1, (T - 8) // B))) * B
+            kind = str(rng.choice(["noised", "random", "straight"], p=[0.4, 0.3, 0.3]))
+            env.reset()
+            obs = restore(env, states[t0], grip=float(acts[t0 - 1, 6]) if t0 > 0 else None)
+            grip = float(acts[t0 - 1, 6]) if t0 > 0 else -1.0
+            noise = float(rng.uniform(0.05, 0.4)) if kind == "noised" else -1.0
+            tr = NativeTrace(f"{job['suite']}:{job['task_id']}", text, kind,
+                             {"policy_ok": 0, "demo": k, "start": t0, "noise": noise})
+            rec = Rows(env, tr, names)
+            rec.t = t0
+            rec.row(obs)
+            if kind == "noised":
+                flip = int(rng.integers(L)) if rng.random() < 0.2 else -1
+                for i in range(L):
+                    a = acts[min(t0 + i, T - 1)].copy()
+                    a[:6] = np.clip(a[:6] + rng.normal(0, noise, 6), -1, 1)
+                    if i >= flip >= 0:
+                        a[6] = -a[6]
+                    obs = rec.step(a)
+            elif kind == "random":
+                while rec.t < t0 + L:
+                    d = rng.normal(size=3)
+                    v = d / max(np.linalg.norm(d), 1e-8) * rng.uniform(0, 1)
+                    if rng.random() < 0.3:
+                        grip = -grip
+                    for _ in range(2 * B):
+                        a = np.r_[np.clip(v + rng.normal(0, 0.1, 3), -1, 1), rng.normal(0, 0.05, 3), grip]
+                        obs = rec.step(a)
+            else:
+                mover = Mover(env, text, "straight", max_steps=L)
+                mover.grip = grip
+                mover._step = lambda a: rec.step(a)
+                while rec.t < t0 + L:
+                    d = rng.normal(size=3) * [1, 1, 0.6]
+                    target = eef(obs) + d / max(np.linalg.norm(d), 1e-8) * rng.uniform(0.02, 0.15)
+                    g = float(rng.choice([-1.0, 1.0])) if rng.random() < 0.4 else None
+                    mover.max_steps = max(1, t0 + L - rec.t)
+                    obs = mover.move(obs, target, g).obs
+                grip = mover.grip
+            rec.finish(grip)
+            traces.append(tr)
+    close_env(env)
+    return traces
+
+
+def run_play(job):
+    """Task-agnostic play from demonstrations' initial scenes (world-model data)."""
+    from types import SimpleNamespace as NS
+
+    from vlmrl.flexpi.libero_sim import Mover, close_env, eef, objects, restore, settle
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    from vlmrl.wam.data import PlayPolicy
+    from vlmrl.wam.native import NativeTrace
+    rng = np.random.default_rng(job["seed"])
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"])
+    names = goal_entities(env)
+    traces = []
+    for k, states, acts in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], job["demos"]):
+        env.reset()
+        obs = settle(env, restore(env, states[0]), 10)
+        scene = sorted(objects(obs))
+        if not scene:
+            continue
+        name = str(rng.choice(scene))
+        tr = NativeTrace(f"{job['suite']}:{job['task_id']}", text, "play", {"policy_ok": 0, "demo": k, "start": 0})
+        rec = Rows(env, tr, names)
+        rec.row(obs)
+        mover = Mover(env, text, "straight", max_steps=48)
+        mover._step = lambda a: rec.step(a)
+        play = PlayPolicy(rng, max_delta=15.0)
+        for _ in range(job["play_moves"]):
+            off = VLM_TO_WORLD.T @ (objects(obs)[name] - eef(obs)) * 100.0
+            m = play.act(NS(extras={"object_offset": off}))
+            g = None if abs(m[3]) < 1e-6 else (1.0 if m[3] < 0 else -1.0)
+            obs = mover.move(obs, eef(obs) + VLM_TO_WORLD @ m[:3] / 100.0, g).obs
+            if rec.t >= job["play_steps"]:
+                break
+        rec.finish(mover.grip)
+        traces.append(tr)
+    close_env(env)
+    return traces
+
+
+def run_job(job):
+    path = job["path"]
+    if os.path.exists(path):
+        return path, 0, 0, []
+    setup(job)
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    from vlmrl.wam.native import save_native
+    t0 = time.time()
+    drift = []
+    if job["source"] == "flexpi":
+        traces, drift = run_flexpi(job)
+    else:
+        traces = {"demos": run_demos, "branch": run_branch, "play": run_play}[job["source"]](job)
+    save_native(path, traces, np.asarray(VLM_TO_WORLD, np.float32))
+    return path, len(traces), time.time() - t0, drift
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--source", choices=["demos", "flexpi", "branch", "play"], required=True)
+    p.add_argument("--repo", default=os.path.expanduser("~/projects/flexpi_dev/flex-pi"))
+    p.add_argument("--libero-root", required=True)
+    p.add_argument("--hdf5-dir", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--tasks", nargs="+", default=[])
+    p.add_argument("--demos", default="0-44", help="demonstrations used (45-49 stay out for the probes)")
+    p.add_argument("--per-shard", type=int, default=15, help="demonstrations (flexpi: traces) per shard")
+    p.add_argument("--traces", default="", help="flexpi: comma-separated globs of the server's traces")
+    p.add_argument("--max-drift", type=float, default=1.0, help="flexpi: cm")
+    p.add_argument("--branches", type=int, default=2, help="branch: per demonstration")
+    p.add_argument("--branch-steps", type=int, default=32)
+    p.add_argument("--play-moves", type=int, default=12)
+    p.add_argument("--play-steps", type=int, default=160)
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--gpus", default="0", help="renderers' GPUs (cycled); 'none' for the physics-only flexpi source")
+    p.add_argument("--seed", type=int, default=0)
+    a = p.parse_args()
+    from vlmrl.envs.libero import parse_tasks
+    lo, _, hi = a.demos.partition("-")
+    demo_ids = list(range(int(lo), int(hi or lo) + 1))
+    gpus = [None] if a.gpus == "none" else [int(g) for g in a.gpus.split(",")]
+    common = {"repo": a.repo, "libero_root": a.libero_root, "hdf5_dir": a.hdf5_dir, "source": a.source,
+              "max_drift": a.max_drift, "branches": a.branches, "branch_steps": a.branch_steps,
+              "play_moves": a.play_moves, "play_steps": a.play_steps}
+    jobs = []
+    if a.source == "flexpi":
+        by_task: dict = {}
+        for g in a.traces.split(","):
+            for f in sorted(glob.glob(os.path.expanduser(g.strip()))):
+                z = np.load(f)
+                by_task.setdefault((str(z["suite"]), int(z["task_id"])), []).append(f)
+        for (s, t), fs in sorted(by_task.items()):
+            for i in range(0, len(fs), a.per_shard):
+                jobs.append({**common, "suite": s, "task_id": t, "traces": fs[i:i + a.per_shard],
+                             "path": os.path.join(a.out, f"{s}_{t:02d}_{i // a.per_shard:03d}.npz")})
+    else:
+        for s, t in parse_tasks(a.tasks):
+            for i in range(0, len(demo_ids), a.per_shard):
+                jobs.append({**common, "suite": s, "task_id": t, "demos": demo_ids[i:i + a.per_shard],
+                             "path": os.path.join(a.out, f"{s}_{t:02d}_{i // a.per_shard:03d}.npz")})
+    for i, j in enumerate(jobs):
+        j.update(gpu=gpus[i % len(gpus)], seed=a.seed * 100003 + i)
+    os.makedirs(a.out, exist_ok=True)
+    t0, n, drifts = time.time(), 0, []
+    with mp.get_context("spawn").Pool(min(a.workers, len(jobs)), maxtasksperchild=4) as pool:
+        for k, (path, nt, sec, dr) in enumerate(pool.imap_unordered(run_job, jobs)):
+            n += nt
+            drifts += list(dr)
+            print(f"[{k + 1}/{len(jobs)}] {os.path.basename(path)}: {nt} traces, {sec:.0f}s "
+                  f"(total {n}, {time.time() - t0:.0f}s)", flush=True)
+    if drifts:
+        d = np.asarray(drifts)
+        print(f"flexpi re-simulation drift (cm): median {np.median(d):.3f}, 90% {np.quantile(d, 0.9):.3f}, "
+              f"kept {(d <= a.max_drift).mean():.2f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

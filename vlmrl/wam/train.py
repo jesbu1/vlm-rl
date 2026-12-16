@@ -62,11 +62,21 @@ class VAETrainConfig:
     device: str | None = None
 
 
+def shard_frames(d, rows=None, cameras=None) -> np.ndarray:
+    """uint8 frames [N, H, W, 3] of a shard's rows: ``image`` (turn-level shards) or, for native shards
+    (``vlmrl.wam.native``), the JPEG-coded ``cameras`` (default all) stacked camera after camera."""
+    if "image" in d:
+        im = d["image"]
+        return im if rows is None else im[rows]
+    from vlmrl.wam.native import CAMERAS, decode_frames
+    return np.concatenate([decode_frames(d[c] if rows is None else d[c][rows]) for c in (cameras or CAMERAS)])
+
+
 def train_vae(cfg: VAETrainConfig) -> str:
     dev = _device(cfg.device)
     rng = np.random.default_rng(cfg.seed)
     torch.manual_seed(cfg.seed)
-    want = {t if t.endswith("-v3") else f"{t}-v3" for t in cfg.tasks} if cfg.tasks else None
+    want = {t if t.endswith("-v3") or ":" in t else f"{t}-v3" for t in cfg.tasks} if cfg.tasks else None
     paths = []
     for p in cfg.data:                                  # shards with frames of the wanted tasks
         with np.load(p, allow_pickle=False) as d:
@@ -76,10 +86,12 @@ def train_vae(cfg: VAETrainConfig) -> str:
     frames, per = [], max(1, cfg.max_frames // len(paths))
     for p in paths:
         with np.load(p, allow_pickle=False) as d:
-            im = d["image"]
-            if want is not None:
-                im = im[np.isin(d["ep_env_name"][d["episode"]], sorted(want))]
-        frames.append(im[rng.permutation(len(im))[:per]])
+            ok = np.ones(len(d["episode"]), bool) if want is None else np.isin(d["ep_env_name"][d["episode"]], sorted(want))
+            rows = np.nonzero(ok)[0]
+            native = "image" not in d
+            rows = rows[rng.permutation(len(rows))[:per // 2 if native else per]]
+            im = shard_frames(d, np.sort(rows))
+        frames.append(im)
     frames = torch.from_numpy(np.concatenate(frames))
     n_val = min(cfg.val_frames, len(frames) // 10 + 1)
     val, train = frames[:n_val], frames[n_val:] if len(frames) > n_val else frames
@@ -136,16 +148,18 @@ def encode_frames(vae: VAE, images: np.ndarray, device, batch: int = 256) -> np.
     return np.concatenate(out) if out else np.zeros((0,), np.float16)
 
 
-def prepare_latents(paths, vae: VAE, tag: str, device) -> None:
-    """Encode every shard whose latent cache (``<shard>.latents-<tag>.npy``) is missing."""
+def prepare_latents(paths, vae: VAE, tag: str, device, cameras=None) -> None:
+    """Encode every shard whose latent cache (``<shard>.latents-<tag>.npy``; per camera ``<tag>-<cam>``, native
+    shards) is missing."""
     for p in paths:
-        lp = latent_path(p, tag)
-        if os.path.exists(lp):
-            continue
-        with np.load(p, allow_pickle=False) as d:
-            z = encode_frames(vae, d["image"], device)
-        np.save(lp + ".tmp.npy", z)
-        os.replace(lp + ".tmp.npy", lp)
+        for cam in cameras or [None]:
+            lp = latent_path(p, tag if cam is None else f"{tag}-{cam}")
+            if os.path.exists(lp):
+                continue
+            with np.load(p, allow_pickle=False) as d:
+                z = encode_frames(vae, shard_frames(d, cameras=None if cam is None else [cam]), device)
+            np.save(lp + ".tmp.npy", z)
+            os.replace(lp + ".tmp.npy", lp)
 
 
 # ----------------------------------------------------------------------------- WAM
@@ -178,6 +192,14 @@ class WAMTrainConfig:
     success_weight: float = 1.0
     goal: bool = False                            # add the goal offset (cm) to the state vector (input + predicted)
     max_delta: float = 10.0                       # moves are clipped to this length, as the env does
+    # native chunks (LIBERO, ``vlmrl/wam/native.py``): every non-world sample is a policy sample on the trace's
+    # executed chunk (policy-label traces only), steered by a hindsight target 1..goal_horizon chunks ahead
+    native: bool = False
+    chunk: int = 16                               # native actions per chunk (a multiple of native.BLOCK)
+    cameras: list = field(default_factory=lambda: ["agentview", "wrist"])
+    p_target3d: float = 0.4                       # policy samples steered by the 3-D hand target ...
+    p_target2d: float = 0.4                       # ... or by its agentview point; the rest are unsteered
+    cam_dropout: float = 0.0                      # cameras after the first zeroed in the input with this prob.
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     eval_every: int = 2500
     sample_steps: int = 20
@@ -281,6 +303,123 @@ def goal_target(offset_cm, grip) -> np.ndarray:
     return np.concatenate([offset_cm / GOAL_SCALE, grip, np.ones_like(grip)], 1).astype(np.float32)
 
 
+NATIVE_PAD = np.array([0, 0, 0, 0, 0, 0, -1.0], np.float32)      # before the first chunk: still, gripper open
+NATIVE_HAND, NATIVE_OBJ = slice(0, 3), slice(8, 11)               # state dims: the hand, the goal object (cm)
+VALUE_KINDS = ("demo", "flexpi_clean", "flexpi_dart", "flexpi_explore", "flexpi_policy")   # traces run to the end
+
+
+def native_state(steps: dict) -> np.ndarray:
+    """The chunk WAM's low-dim state [N, 14]: hand (cm), axis-angle, fingers (cm), goal object and target (cm)."""
+    return np.concatenate([steps["eef"], steps["rot"], steps["fingers"],
+                           np.asarray(steps["objects"], np.float32).reshape(-1, 6)], 1).astype(np.float32)
+
+
+def native_targets(eef_cm, eef_px, grip_libero) -> tuple[np.ndarray, np.ndarray]:
+    """Steering inputs toward a segment's end: the 3-D target (offset cm / GOAL_SCALE, grip, present; ``goal_target``)
+    and the image-space one (agentview point in [-1, 1], grip, present). ``grip_libero``: the last gripper command of
+    the segment (LIBERO: +1 close), as the target's grip (+1 open, -1 close)."""
+    g = -np.sign(np.nan_to_num(np.asarray(grip_libero, np.float32))).reshape(-1, 1)
+    t3 = goal_target(eef_cm, g)
+    t2 = np.concatenate([(np.asarray(eef_px, np.float32).reshape(-1, 2) - 0.5) * 2, g, np.ones_like(g)], 1)
+    return t3, t2.astype(np.float32)
+
+
+class ChunkTransitions:
+    """GPU-resident training tensors for the chunk WAM: every row with a whole chunk of finite actions and the row a
+    chunk later in the same trace. History: the rows one chunk apart before it; ``past``: the previous chunk."""
+
+    def __init__(self, data: EpisodeData, mcfg: WAMConfig, cfg: WAMTrainConfig, stats: dict, text_table: dict, device):
+        from vlmrl.wam.native import BLOCK
+        assert cfg.chunk % BLOCK == 0, (cfg.chunk, BLOCK)
+        s, R = data.steps, cfg.chunk // BLOCK
+        ep = s["episode"]
+        N = len(ep)
+        first = data.ep_first[ep]
+        last = first + data.ep_len[ep] - 1
+        acts = np.asarray(s["actions"], np.float32)                           # [N, BLOCK, 7]
+        bad = np.r_[0, np.cumsum(~np.isfinite(acts).all((1, 2)))]
+        i = np.arange(N)
+        ok = (i + R <= last) & (bad[np.minimum(i + R, N)] - bad[i] == 0)
+        self.rows = rows = np.nonzero(ok)[0]
+        K = mcfg.history
+        hist = np.stack([np.maximum(rows - R * (K - 1 - k), first[rows]) for k in range(K)], 1)
+        chunk_of = lambda r: np.nan_to_num(acts[r[:, None] + np.arange(R)].reshape(len(r), R * BLOCK, 7))
+        act = chunk_of(rows)
+        prev = rows - R
+        past = np.where((prev >= first[rows])[:, None, None], chunk_of(np.maximum(prev, 0)), NATIVE_PAD)
+        T = lambda x, dt=torch.float32: torch.as_tensor(np.asarray(x), dtype=dt, device=device)
+        lm, ls = stats["latent_mean"], stats["latent_std"]
+        cams = list(cfg.cameras)[:mcfg.cameras]
+        shape = s[f"latent_{cams[0]}"].shape[1:]
+        self.z = torch.empty((N, len(cams), *shape) if mcfg.cameras > 1 else (N, *shape), dtype=torch.float16,
+                             device=device)
+        for j, cam in enumerate(cams):
+            for a in range(0, N, 20000):
+                v = ((T(s[f"latent_{cam}"][a:a + 20000]) - lm) / ls).half()
+                if mcfg.cameras > 1:
+                    self.z[a:a + 20000, j] = v
+                else:
+                    self.z[a:a + 20000] = v
+        st = (native_state(s) - stats["state_mean"]) / stats["state_std"]
+        self.state = T(np.nan_to_num(st))                                      # all rows; unknown -> the mean
+        na = lambda a: (T(a) - T(stats["action_mean"])) / T(stats["action_std"])
+        self.hist, self.next, self.cur = T(hist, torch.long), T(rows + R, torch.long), T(rows, torch.long)
+        self.act, self.past = na(act), na(past[:, None])                     # [M, L, 7], [M, 1, L, 7]
+        pol = np.asarray(data.eps["policy_ok"], np.float32)[ep[rows]] if "policy_ok" in data.eps else np.ones(len(rows))
+        self.label_ok = T(pol)
+        self.success = T(s["success"][rows + R])
+        kinds = np.asarray(data.eps["kind"]) if "kind" in data.eps else np.full(data.n_episodes, "demo")
+        if mcfg.value_head:                          # discounted chunks to the first success, from the next row
+            first_succ = np.full(data.n_episodes, -1)
+            for r in np.nonzero(s["success"])[0][::-1]:
+                first_succ[ep[r]] = r
+            nxt, fs = rows + R, first_succ[ep[rows]]
+            self.value = T(np.where(fs < 0, 0.0, np.where(nxt <= fs, cfg.value_gamma ** (np.maximum(fs - nxt, 0) / R),
+                                                              1.0)))
+            self.value_ok = T(np.isin(kinds[ep[rows]], VALUE_KINDS))
+        instr = [data.instruction(e) for e in range(data.n_episodes)]
+        self.text = T(np.stack([text_table[instr[e]] for e in ep[rows]]))
+        t3, t2 = [], []
+        for k in range(1, cfg.goal_horizon + 1):           # hindsight targets: where the hand got k chunks later
+            end = np.minimum(rows + k * R, last[rows])
+            a, b = native_targets(s["eef"][end] - s["eef"][rows], s["eef_px"][end], acts[end - 1, BLOCK - 1, 6])
+            t3.append(a)
+            t2.append(b)
+        self.tg3, self.tg2 = T(np.stack(t3, 1)), T(np.stack(t2, 1))           # [M, S, 5], [M, S, 4]
+        self.p3, self.p2 = cfg.p_target3d, cfg.p_target2d
+
+    def __len__(self):
+        return len(self.rows)
+
+    def batch(self, idx, generator=None):
+        b = {"history": self.z[self.hist[idx]].float(), "z": self.z[self.next[idx]].float(),
+             "state": self.state[self.cur[idx]], "next_state": self.state[self.next[idx]], "past": self.past[idx],
+             "act": self.act[idx], "label": self.act[idx], "label_ok": self.label_ok[idx], "goal_ok": self.label_ok[idx],
+             "success": self.success[idx], "text": self.text[idx]}
+        dev = self.tg3.device
+        k = torch.randint(self.tg3.shape[1], (len(idx),), device=dev, generator=generator)
+        u = torch.rand(len(idx), device=dev, generator=generator)
+        use3, use2 = (u < self.p3).float()[:, None], ((u >= self.p3) & (u < self.p3 + self.p2)).float()[:, None]
+        b["target"], b["target2d"] = self.tg3[idx, k] * use3, self.tg2[idx, k] * use2
+        if hasattr(self, "value"):
+            b["value"], b["value_ok"] = self.value[idx], self.value_ok[idx]
+        return b
+
+
+def compute_native_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
+    s = data.steps
+    z = np.concatenate([s[f"latent_{c}"][::max(1, len(s[f"latent_{c}"]) // 20000)].astype(np.float32)
+                        for c in cfg.cameras if f"latent_{c}" in s])
+    zm = float(np.mean(z, dtype=np.float64))
+    zs = float(np.sqrt(np.mean((z - zm) ** 2, dtype=np.float64)))
+    st = native_state(s)
+    a = np.asarray(s["actions"], np.float32).reshape(-1, 7)
+    a = a[np.isfinite(a).all(1)]
+    return {"latent_mean": zm, "latent_std": max(zs, 1e-6),
+            "state_mean": np.nan_to_num(np.nanmean(st, 0)), "state_std": np.maximum(np.nan_to_num(np.nanstd(st, 0)), 0.1),
+            "action_mean": a.mean(0), "action_std": np.maximum(a.std(0), 0.05)}
+
+
 def compute_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
     s = data.steps
     z = s["latent"][::max(1, len(s["latent"]) // 20000)].astype(np.float32)      # a subsample is plenty
@@ -303,33 +442,44 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
     t_act = torch.randint(T, (B,), device=dev, generator=generator)
     u = rand(B)
     world = u < cfg.p_world
-    policy = (u >= cfg.p_world) & (u < cfg.p_world + cfg.p_policy)
-    goal = ((u >= cfg.p_world + cfg.p_policy) & (u < cfg.p_world + cfg.p_policy + cfg.p_goal)
-            if "target" in b else torch.zeros(B, dtype=torch.bool, device=dev))
+    if cfg.native:                              # every other sample: the executed chunk, steered (or not) by the batch
+        policy, goal = torch.zeros_like(world), ~world
+    else:
+        policy = (u >= cfg.p_world) & (u < cfg.p_world + cfg.p_policy)
+        goal = ((u >= cfg.p_world + cfg.p_policy) & (u < cfg.p_world + cfg.p_policy + cfg.p_goal)
+                if "target" in b else torch.zeros(B, dtype=torch.bool, device=dev))
     t_act = torch.where(world, 0, t_act)
     t_obs = torch.where(policy | goal, T - 1, t_obs)
-    a0 = torch.where(policy[:, None], b["label"], b["act"])     # goal samples: the executed move (hindsight)
-    a_mask = torch.where(policy, b["label_ok"], (~world).float())
+    a0 = torch.where(policy.view(-1, *[1] * (b["act"].dim() - 1)), b["label"], b["act"])   # goal: the executed move
+    goal_ok = b.get("goal_ok", torch.ones(B, device=dev))
+    a_mask = torch.where(policy, b["label_ok"], torch.where(world, 0.0, goal_ok))
     target = b["target"] * goal[:, None].float() if "target" in b else None
+    target2d = b["target2d"] * goal[:, None].float() if "target2d" in b else None
     nz = lambda x: torch.randn(x.shape, device=dev, generator=generator)
     z_t, vz = add_noise(b["z"], t_obs, ab, nz(b["z"]))
     s_t, vs = add_noise(b["next_state"], t_obs, ab, nz(b["next_state"]))
     a_t, va = add_noise(a0, t_act, ab, nz(a0))
     hist, level, text = b["history"], torch.zeros(B, device=dev), b["text"]
+    ones = [1] * (hist.dim() - 2)
     if train:
         if hist.shape[1] > 1 and cfg.hist_dropout > 0:
-            drop = rand(B, hist.shape[1], 1, 1, 1) < cfg.hist_dropout
+            drop = rand(B, hist.shape[1]).view(B, hist.shape[1], *ones) < cfg.hist_dropout
             drop[:, -1] = False                                     # the current frame is the observation: kept
             hist = hist.masked_fill(drop, 0.0)
+        if hist.dim() == 6 and cfg.cam_dropout > 0:                 # [B, K, M, ...]: drop the extra cameras
+            keep = torch.ones(B, 1, hist.shape[2], 1, 1, 1, device=dev)
+            keep[:, :, 1:] = (rand(B, 1, 1, 1, 1, 1) >= cfg.cam_dropout).float()
+            hist = hist * keep
         level = rand(B) * cfg.hist_noise
-        hist = hist + level.view(-1, 1, 1, 1, 1) * nz(hist)
-        p_drop = torch.where(goal, cfg.goal_text_dropout, cfg.text_dropout)
+        hist = hist + level.view(-1, 1, *ones) * nz(hist)
+        p_drop = cfg.text_dropout if cfg.native else torch.where(goal, cfg.goal_text_dropout, cfg.text_dropout)
         text = text * (rand(B) >= p_drop).float()[:, None]
     with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
-        pz, pa, ps, logit = model(z_t, a_t, s_t, t_obs, t_act, text, hist, b["past"], b["state"], level, target=target)
+        pz, pa, ps, logit = model(z_t, a_t, s_t, t_obs, t_act, text, hist, b["past"], b["state"], level, target=target,
+                                  target2d=target2d)
     lf = ((pz.float() - vz) ** 2).mean()
     ls = ((ps.float() - vs) ** 2).mean()
-    la = (((pa.float() - va) ** 2).mean(1) * a_mask).sum() / a_mask.sum().clamp_min(1.0)
+    la = (((pa.float() - va) ** 2).flatten(1).mean(1) * a_mask).sum() / a_mask.sum().clamp_min(1.0)
     wf = world.float()
     logit = logit.float()
     vlogit = None
@@ -339,7 +489,8 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
     total = lf + ls + la + cfg.success_weight * lsucc
     parts = {"frame": lf.item(), "state": ls.item(), "action": la.item(), "success": lsucc.item()}
     if vlogit is not None and "value" in b:
-        lv = (F.binary_cross_entropy_with_logits(vlogit, b["value"], reduction="none") * wf).sum() / wf.sum().clamp_min(1.0)
+        wv = wf * b["value_ok"] if "value_ok" in b else wf
+        lv = (F.binary_cross_entropy_with_logits(vlogit, b["value"], reduction="none") * wv).sum() / wv.sum().clamp_min(1.0)
         total = total + lv
         parts["value"] = lv.item()
     return total, parts
@@ -355,9 +506,57 @@ def _split_episodes(data: EpisodeData, frac: float, seed: int):
 
 
 @torch.no_grad()
+def validate_native(model: WAMDiT, tr: ChunkTransitions, idx: torch.Tensor, ab, cfg: WAMTrainConfig,
+                    stats: dict) -> dict:
+    """The chunk WAM's sampled metrics on fixed validation rows: the policy's chunk error (mean |action| error per
+    step, raw units) and gripper agreement on policy-label rows, by steering input (3-D, 2-D, none); the world model's
+    next-latent error against copying the current frames, hand / goal-object error (cm), success and value heads."""
+    model.eval()
+    g = torch.Generator(device=tr.tg3.device).manual_seed(0)
+    b = tr.batch(idx, generator=g)
+    dev = b["z"].device
+    a_std, a_mean = (torch.as_tensor(stats[k], device=dev) for k in ("action_std", "action_mean"))
+    s_std = torch.as_tensor(stats["state_std"], device=dev)
+    _, _, _, a = sample(model, ab, cfg.sample_steps, "policy", b["text"], b["history"], b["past"], b["state"],
+                        generator=g, target=b["target"], target2d=b["target2d"])
+    raw = lambda x: x * a_std + a_mean
+    err = (raw(a) - raw(b["label"])).abs()                                   # [B, L, 7]
+    grip = ((raw(a)[..., 6] > 0) == (raw(b["label"])[..., 6] > 0)).float().mean(1)
+    ok = b["label_ok"] > 0
+    out = {}
+    for name, m in (("3d", b["target"][:, -1] > 0), ("2d", b["target2d"][:, -1] > 0),
+                    ("none", (b["target"][:, -1] == 0) & (b["target2d"][:, -1] == 0))):
+        m = m & ok
+        out[f"val/policy_{name}_act_err"] = err[m][..., :6].mean().item() if m.any() else float("nan")
+        out[f"val/policy_{name}_grip_acc"] = grip[m].mean().item() if m.any() else float("nan")
+    z, st, logit, _ = sample(model, ab, cfg.sample_steps, "world", b["text"], b["history"], b["past"], b["state"],
+                             action=b["act"], generator=g)
+    vpred = None
+    if logit.dim() == 2:
+        vpred, logit = torch.sigmoid(logit[:, 1].float()), logit[:, 0]
+    succ, pred = b["success"] > 0.5, logit > 0
+    d = (st - b["next_state"]) * s_std
+    out.update({"val/world_latent_mse": F.mse_loss(z, b["z"]).item(),
+                "val/copy_latent_mse": F.mse_loss(b["history"][:, -1], b["z"]).item(),
+                "val/world_hand_err_cm": d[:, NATIVE_HAND].norm(dim=1).mean().item(),
+                "val/copy_hand_err_cm": ((b["state"] - b["next_state"]) * s_std)[:, NATIVE_HAND].norm(dim=1).mean().item(),
+                "val/world_obj_err_cm": d[:, NATIVE_OBJ].norm(dim=1).mean().item(),
+                "val/success_acc": (pred == succ).float().mean().item(),
+                "val/success_recall": (pred & succ).float().sum().item() / max(1, succ.sum().item()),
+                "val/success_precision": (pred & succ).float().sum().item() / max(1, pred.sum().item())})
+    if vpred is not None and "value" in b:
+        m = b["value_ok"] > 0
+        out["val/value_mae"] = (vpred - b["value"]).abs()[m].mean().item() if m.any() else float("nan")
+    model.train()
+    return out
+
+
+@torch.no_grad()
 def validate(model: WAMDiT, tr: Transitions, idx: torch.Tensor, ab, cfg: WAMTrainConfig, stats: dict) -> dict:
     """Sampled metrics on fixed validation transitions, in raw units: the policy's move error (cm, vs the expert),
     grip agreement, the world model's next-latent / state error and the success head's accuracy."""
+    if cfg.native:
+        return validate_native(model, tr, idx, ab, cfg, stats)
     model.eval()
     b = tr.batch(idx)
     g = torch.Generator(device=b["z"].device).manual_seed(0)
@@ -402,24 +601,27 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     log = os.path.join(cfg.out, "log.jsonl")
     init = torch.load(cfg.init, map_location="cpu", weights_only=False) if cfg.init else None
     vae, tag = load_vae(init if init else cfg.vae, dev)
-    prepare_latents(cfg.data, vae, tag, dev)
-    data = EpisodeData.load(cfg.data, images=False, latents=tag)
+    cams = list(cfg.cameras) if cfg.native else None
+    prepare_latents(cfg.data, vae, tag, dev, cameras=cams)
+    data = EpisodeData.load(cfg.data, images=False, latents=tag, cameras=cams)
     tasks = cfg.tasks or (init["tasks"] if init else None)
     data = data.select(tasks)
     assert data.n_episodes > 0, "no episodes of the requested tasks"
+    native = dict(chunk=cfg.chunk, cameras=len(cams), action_dim=7, state_dim=14, target_dim=5, target2d_dim=4) \
+        if cfg.native else dict(state_dim=10 if cfg.goal else 7)
     mcfg = WAMConfig(**init["model_cfg"]) if init else dataclasses.replace(
         cfg.model, latent_channels=vae.cfg.latent_channels, latent_size=vae.cfg.image_size // 2 ** vae.cfg.depth,
-        state_dim=10 if cfg.goal else 7)
+        **native)
     if init:
         cfg = dataclasses.replace(cfg, goal=init["train_cfg"].get("goal", False))
-    stats = _to_np(init["stats"]) if init else compute_stats(data, cfg)
+    stats = _to_np(init["stats"]) if init else (compute_native_stats if cfg.native else compute_stats)(data, cfg)
     text_table = dict(init["text_table"]) if init else instruction_table(cfg.text_model, "cpu")
     new = sorted({data.instruction(e) for e in range(data.n_episodes)} - set(text_table))
     if new:                                  # instructions beyond Metaworld's (e.g. LIBERO's)
         text_table.update(zip(new, embed_texts(new, init["train_cfg"]["text_model"] if init else cfg.text_model)))
     mcfg = dataclasses.replace(mcfg, text_dim=len(next(iter(text_table.values()))))
     val_ep = _split_episodes(data, cfg.val_frac, cfg.seed)
-    tr = Transitions(data, mcfg, cfg, stats, text_table, dev)
+    tr = (ChunkTransitions if cfg.native else Transitions)(data, mcfg, cfg, stats, text_table, dev)
     is_val = torch.as_tensor(val_ep[data.steps["episode"][tr.rows]], device=dev)
     train_idx = torch.nonzero(~is_val).squeeze(1)
     val_idx = torch.nonzero(is_val).squeeze(1)

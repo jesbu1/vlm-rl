@@ -1,0 +1,118 @@
+"""The native-chunk WAM (vlmrl/wam/native.py and the chunk / camera / steering extensions of vlmrl/wam): the trace
+format, model shapes and steering inputs, and a tiny CPU training run on native traces."""
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+import torch
+
+from vlmrl.wam.data import EpisodeData
+from vlmrl.wam.model import VAEConfig, WAMConfig, WAMDiT, alpha_bars, sample
+from vlmrl.wam.native import BLOCK, NativeTrace, decode_frames, downsample, project_agentview, save_native
+from vlmrl.wam.train import (ChunkTransitions, VAETrainConfig, WAMTrainConfig, compute_native_stats, native_targets,
+                             train_vae, train_wam)
+
+IMG = 32
+TINY_VAE = VAEConfig(image_size=IMG, latent_channels=4, depth=2, width=8, res_blocks=0)
+TINY = dict(d_model=32, heads=2, depth=2, num_timesteps=50)
+
+
+def _traces(n=4, rows=7, seed=0):
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        name = ("libero_spatial:0", "libero_object:2")[i % 2]
+        tr = NativeTrace(name, f"put the thing {i % 2} away", ("demo", "noised")[i % 2],
+                         {"policy_ok": 1 - i % 2, "demo": i, "start": 0, "noise": -1.0})
+        hand = np.array([0.0, 0.0, 100.0])
+        for r in range(rows):
+            frames = [rng.integers(0, 255, (IMG, IMG, 3), dtype=np.uint8) for _ in range(2)]
+            tr.add_row(frames, hand, [0.4 + 0.01 * r, 0.6], [3.1, 0.0, 0.0], [4.0, -4.0],
+                       [[5.0, 1.0, 90.0], [np.nan] * 3 if i == 3 else [10.0, 5.0, 85.0]], r == rows - 1 and i % 2 == 0,
+                       r * BLOCK)
+            if r < rows - 1:
+                a = np.zeros((BLOCK, 7), np.float32)
+                a[:, 0], a[:, 6] = 0.5, 1.0 if r >= 3 else -1.0
+                tr.add_actions(a)
+                hand = hand + [2.0, 0.0, -1.0]
+        out.append(tr)
+    return out
+
+
+@pytest.fixture(scope="module")
+def native_shards(tmp_path_factory):
+    d = tmp_path_factory.mktemp("native")
+    return d, [save_native(str(d / "a.npz"), _traces(4, seed=0), np.eye(3)),
+               save_native(str(d / "b.npz"), _traces(2, seed=1), np.eye(3))]
+
+
+def test_native_trace_format_roundtrip(native_shards):
+    d, paths = native_shards
+    data = EpisodeData.load(paths)
+    assert data.n_episodes == 6 and len(data) == 6 * 7
+    assert data.steps["actions"].shape == (42, BLOCK, 7) and data.steps["objects"].shape == (42, 2, 3)
+    last = data.ep_first + data.ep_len - 1
+    assert np.isnan(data.steps["actions"][last]).all() and np.isfinite(data.steps["actions"][data.ep_first]).all()
+    assert decode_frames(data.steps["agentview"][:3]).shape == (3, IMG, IMG, 3)
+    assert "agentview" not in EpisodeData.load(paths, images=False).steps
+    assert data.instruction(1) == "put the thing 1 away" and set(data.eps["kind"]) == {"demo", "noised"}
+    img = np.arange(4 * 4 * 3, dtype=np.uint8).reshape(4, 4, 3)
+    assert downsample(img, 2).shape == (2, 2, 3) and downsample(img, 2)[0, 0, 0] == round(img[:2, :2, 0].mean())
+
+
+def test_native_model_shapes_and_steering_inputs():
+    cfg = WAMConfig(latent_channels=4, latent_size=8, chunk=4, cameras=2, action_dim=7, state_dim=14, target_dim=5,
+                    target2d_dim=4, code_slots=2, code_vocab=8, history=2, **TINY)
+    m = WAMDiT(cfg).eval()
+    B = 3
+    z, a, s = torch.randn(B, 2, 4, 8, 8), torch.randn(B, 4, 7), torch.randn(B, 14)
+    hist, past, st, text = torch.randn(B, 2, 2, 4, 8, 8), torch.randn(B, 1, 4, 7), torch.randn(B, 14), torch.randn(B, 384)
+    t = torch.full((B,), 10)
+    fz, fa, fs, logit = m(z, a, s, t, t, text, hist, past, st)
+    assert fz.shape == z.shape and fa.shape == a.shape and fs.shape == s.shape and logit.shape == (B,)
+    with torch.no_grad():                   # the image-space target and the codes start as no-ops (zero-init)
+        ref = m(z, a, s, t, t, text, hist, past, st)[1]
+        out = m(z, a, s, t, t, text, hist, past, st, target2d=torch.randn(B, 4),
+                codes=torch.randint(0, 9, (B, 2)))[1]
+    assert torch.allclose(ref, out)
+    ab = alpha_bars(cfg)
+    zz, ss, lg, _ = sample(m, ab, 2, "world", text, hist, past, st, action=a)
+    assert zz.shape == (B, 2, 4, 8, 8) and ss.shape == (B, 14)
+    *_, act = sample(m, ab, 2, "policy", text, hist, past, st, target=torch.randn(B, 5), target2d=torch.randn(B, 4))
+    assert act.shape == (B, 4, 7)
+    old = set(WAMDiT(WAMConfig(**TINY)).state_dict())          # a turn-level model has none of the new parameters
+    assert not any(k.startswith(("cam_emb", "act_pos", "target2d", "codes")) for k in old)
+
+
+def test_native_targets_and_projection():
+    t3, t2 = native_targets(np.array([[10.0, 0.0, -5.0]]), np.array([[0.75, 0.25]]), np.array([1.0]))
+    assert np.allclose(t3, [[1.0, 0.0, -0.5, -1.0, 1.0]])                 # LIBERO +1 (close) -> -1 (close)
+    assert np.allclose(t2, [[0.5, -0.5, -1.0, 1.0]])
+    # a camera at the origin looking along -z (MuJoCo), 90-degree field of view
+    sim = NS(model=NS(camera_name2id=lambda n: 0, cam_fovy=np.array([90.0])),
+             data=NS(cam_xpos=np.zeros((1, 3)), cam_xmat=np.eye(3).reshape(1, 9)))
+    env = NS(env=NS(sim=sim))
+    uv = project_agentview(env, np.array([[0.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 1.0, -1.0]]))
+    assert np.allclose(uv, [[0.5, 0.5], [1.0, 0.5], [0.5, 0.0]])          # right -> u up; up -> v down (row 0)
+
+
+def test_native_wam_trains_on_traces(native_shards):
+    d, paths = native_shards
+    vae = train_vae(VAETrainConfig(data=paths, out=str(d / "vae.pt"), vae=TINY_VAE, steps=2, batch=4, max_frames=40,
+                                   val_frames=4, log_every=1, device="cpu"))
+    cfg = WAMTrainConfig(data=paths, vae=vae, out=str(d / "wam"), model=WAMConfig(value_head=True, **TINY), steps=2,
+                         batch=8, eval_every=2, sample_steps=2, text_model=None, val_frac=0.3, device="cpu",
+                         native=True, chunk=2 * BLOCK, goal_horizon=2, cam_dropout=0.5)
+    ck = torch.load(train_wam(cfg), map_location="cpu", weights_only=False)
+    mc = ck["model_cfg"]
+    assert (mc["chunk"], mc["cameras"], mc["action_dim"], mc["state_dim"], mc["target2d_dim"]) == (8, 2, 7, 14, 4)
+    log = [__import__("json").loads(x) for x in open(d / "wam" / "log.jsonl")]
+    assert {"val/policy_3d_act_err", "val/world_hand_err_cm", "val/value_mae"} <= set(log[-1])
+    data = EpisodeData.load(paths, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    tr = ChunkTransitions(data, WAMConfig(**mc), cfg, compute_native_stats(data, cfg), ck["text_table"], "cpu")
+    # rows with a whole chunk and the row a chunk later: 7 rows, chunk of 2 rows -> rows 0..4 of each trace
+    assert len(tr) == 6 * 5 and tr.act.shape == (30, 8, 7) and tr.past.shape == (30, 1, 8, 7)
+    assert set(tr.label_ok.tolist()) == {0.0, 1.0} and tr.value_ok.sum() > 0
+    b = tr.batch(torch.arange(8))
+    assert b["history"].shape[:3] == (8, 2, 2) and b["z"].shape[:2] == (8, 2)
+    assert ((b["target"][:, -1] > 0).float() + (b["target2d"][:, -1] > 0).float() <= 1).all()
