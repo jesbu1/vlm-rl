@@ -18,8 +18,9 @@ Sources (``--source``):
   a random scene object, turn-level moves executed by the straight-line controller). World-model data only.
 * ``rerender`` (with ``--domain``): existing native shards (``--from``) re-rendered in a visual domain
   (``vlmrl.flexpi.domain``): demonstrations from their recorded states, every other trace by replaying its stored
-  actions from the same start (the dynamics are the domain's too: a replayed hand that leaves the stored one by more
-  than ``--max-drift`` cm drops the trace). Everything but the frames is the source shard's.
+  actions from the same start and env seed (``--like`` the source collection's arguments; Flex-π traces: the server's
+  seed); a replayed hand that leaves the stored one by more than ``--max-drift`` cm drops the trace. The states are
+  the replay's (the source's, up to that drift).
 
 ``--domain R`` renders any source in that domain (the target domain of docs/research_plan.md's Stage 2).
 
@@ -44,7 +45,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vlmrl.flexpi.libero_sim import goal_entities  # noqa: E402
 from vlmrl.wam.native import BLOCK  # noqa: E402
 
-STILL = np.array([0, 0, 0, 0, 0, 0, -1.0])          # no arm motion; the gripper command is set per use
+STILL = np.array([0, 0, 0, 0, 0, 0, -1.0])
+FLEXPI_SEED = 0          # vlmrl.flexpi.server's env seed: where its envs put the fixtures the Flex-π traces saw          # no arm motion; the gripper command is set per use
 
 
 def native_env(suite: str, tid: int, seed: int = 0, render: bool = True, domain: str | None = None):
@@ -170,7 +172,7 @@ def run_flexpi(job):
     kept if the re-simulated hand and fingers stay within ``max_drift`` cm of the recorded ones at every frame."""
     from vlmrl.flexpi.libero_sim import close_env, restore, settle
     from vlmrl.wam.native import NativeTrace, downsample
-    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"], render=False)
+    env, text, _ = native_env(job["suite"], job["task_id"], FLEXPI_SEED, render=False)   # the server's fixtures
     names = goal_entities(env)
     traces, drift = [], []
     demos = {k: (s, a) for k, s, a in demos_of(job["hdf5_dir"], job["suite"], job["task_id"],
@@ -396,7 +398,7 @@ def run_job(job):
     else:
         traces = {"demos": run_demos, "branch": run_branch, "play": run_play}[job["source"]](job)
     for t in traces:
-        t.meta.setdefault("env_seed", job["seed"])
+        t.meta.setdefault("env_seed", job.get("env_seed", job["seed"]) if job["source"] != "rerender" else job["seed"])
     save_native(path, traces, np.asarray(VLM_TO_WORLD, np.float32))
     return path, len(traces), time.time() - t0, drift
 
@@ -459,9 +461,11 @@ def main():
     jobs = collection_jobs(a.source if a.source != "rerender" else a.like, a, demo_ids, common)
     for i, j in enumerate(jobs):
         j["seed"] = a.seed * 100003 + i            # the env's seed (it places the fixtures): kept by a re-render
+        if j.get("traces") is not None:
+            j["env_seed"] = FLEXPI_SEED            # Flex-π traces: the server's
     if a.source == "rerender":
         assert a.domain, "rerender needs --domain (S re-renders the source exactly)"
-        seeds = {os.path.basename(j["path"]): j["seed"] for j in jobs}
+        seeds = {os.path.basename(j["path"]): j.get("env_seed", j["seed"]) for j in jobs}
         jobs = []
         for f in sorted(glob.glob(os.path.expanduser(a.source_glob))):
             if not f.endswith(".npz") or ".latents-" in f or f.endswith(".tmp.npz"):
