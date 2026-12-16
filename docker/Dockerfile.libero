@@ -20,7 +20,9 @@ COPY --from=flexpi /opt/LIBERO-PRO /opt/LIBERO-PRO
 COPY --from=flexpi /root/.cache/huggingface /root/.cache/huggingface
 COPY flexpi-libero /opt/flexpi-libero
 COPY LIBERO-plus /opt/LIBERO-plus
-RUN mkdir -p /opt/flexpi-libero/checkpoints/weights \
+# git: Flex-π's evaluation module imports GitPython; procps: scripts/libero_job.sh stops its own server's workers
+RUN apt-get update && apt-get install -y --no-install-recommends git procps && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/flexpi-libero/checkpoints/weights \
     && /opt/venv-flexpi/bin/python -c "import mujoco, robosuite; assert mujoco.__version__ == '3.3.2', mujoco.__version__"
 ENV FLEXPI_PY=/opt/venv-flexpi/bin/python \
     FLEXPI_REPO=/opt/flex-pi \
@@ -28,4 +30,5 @@ ENV FLEXPI_PY=/opt/venv-flexpi/bin/python \
     LIBERO_PRO=/opt/LIBERO-PRO \
     LIBERO_PLUS=/opt/LIBERO-plus \
     PYOPENGL_PLATFORM=egl \
-    DIFFSYNTH_SKIP_DOWNLOAD=true
+    DIFFSYNTH_SKIP_DOWNLOAD=true \
+    GIT_PYTHON_REFRESH=quiet

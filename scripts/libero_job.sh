@@ -20,6 +20,8 @@ GPU=${GPU:-0}; RENDER_GPUS=${RENDER_GPUS:-1}; WORKERS=${WORKERS:-30}; PORT=${POR
 MODEL=${MODEL:-Qwen/Qwen3.5-4B}; REASON=${REASON:-none}
 MAX_NEW=${MAX_NEW:-$([ "$REASON" = none ] && echo 64 || echo 256)}
 TRAIN_PY=${TRAIN_PY:-python}
+export PYTHONPATH=$CODE${PYTHONPATH:+:$PYTHONPATH}       # this checkout, not an installed copy
+export GIT_PYTHON_REFRESH=${GIT_PYTHON_REFRESH:-quiet}    # Flex-pi's eval module imports GitPython
 mkdir -p "$OUT"
 cd "$CODE"
 echo "code $(cat "$CODE/VERSION" 2>/dev/null || git -C "$CODE" rev-parse HEAD 2>/dev/null)" | tee "$OUT/code_version.txt"
