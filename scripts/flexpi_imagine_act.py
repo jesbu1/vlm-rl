@@ -69,7 +69,7 @@ class Group:
         self.anc = {k: torch.cat([a[k] for a in anc]) for k in anc[0]}
         self.fut = {k: torch.cat([f[k] for f in futs]) for k in futs[0]}
         self.disp_exec, self.disp_real, self.end, self.frames, self.meta, self.cmd = [], [], [], [], [], []
-        self.state0 = []
+        self.state0, self.start_frames = [], []
         T = horizon // 4
         from vlmrl.flexpi.cond import moves_command, window_command
         for k in idx:
@@ -78,6 +78,7 @@ class Group:
             self.cmd.append(moves_command(fp, d["state"], d["frame_t"], d["moves"], d["move_steps"]) if "moves" in d
                             else window_command(fp, d["state"]))           # as commanded / in hindsight
             self.state0.append(np.asarray(d["state"][0], np.float64))
+            self.start_frames.append((d["agentview"][0], d["wrist"][0]))
             self.disp_exec.append((d["action"][:horizon, :3].astype(np.float64) * GAIN).sum(0))
             self.disp_real.append(d["state"][T, :3] - d["state"][0, :3])
             self.end.append(d["state"][T, :3].astype(np.float64))
@@ -168,7 +169,7 @@ def cmd_steer(a):
             gen = torch.Generator().manual_seed(a.seed + gi)              # the same noise for every setting
             log = []
             anc = ({**g.anc, "cmd": make_cmd(fp, g.cmd.numpy(), a.cond_mode, cams, [m["suite"] for m in g.meta],
-                                             np.stack(g.state0))} if a.cond else g.anc)
+                                             np.stack(g.state0), frames=g.start_frames)} if a.cond else g.anc)
             guide = None if sc == 0 else Guide(disp=g.disp_real, n=n, scale=sc, iters=a.iters, until=a.until)
             with torch.no_grad() if guide is None else torch.enable_grad():
                 x = imagine(fp, anc, steps=a.steps, guide=guide, gen=gen, log=log, cfg=w)
@@ -323,8 +324,10 @@ def cmd_contact(a):
                     st0 = np.r_[start, quat2axisangle(obs["robot0_eef_quat"]), obs["robot0_gripper_qpos"]]
                     n_cmd = steps_for(np.linalg.norm(disp, axis=1), horizon=H)
                     anc = fp.anchors([inp], [prompt], samples=2)
+                    fr0 = (np.ascontiguousarray(obs["agentview_image"][::-1, ::-1]),
+                           np.ascontiguousarray(obs["robot0_eye_in_hand_image"][::-1, ::-1]))
                     anc["cmd"] = make_cmd(fp, command_features(fp, disp, n_cmd, np.array([g, g])), a.cond_mode, cams,
-                                          [suite, suite], np.stack([st0, st0]))
+                                          [suite, suite], np.stack([st0, st0]), frames=[fr0, fr0])
                     t0 = time.time()
                     with torch.no_grad():
                         frames = fp.decode(imagine(fp, anc, steps=a.steps, cfg=a.cfg)["v"])
@@ -455,8 +458,10 @@ def cmd_sim(a):
                     if method.startswith("cond"):
                         n_cmd = steps_for(np.linalg.norm(disp, axis=1), horizon=H)      # the controller's pace
                         st0 = np.r_[start, quat2axisangle(obs["robot0_eef_quat"]), obs["robot0_gripper_qpos"]]
+                        fr0 = (np.ascontiguousarray(obs["agentview_image"][::-1, ::-1]),
+                               np.ascontiguousarray(obs["robot0_eye_in_hand_image"][::-1, ::-1]))
                         anc["cmd"] = make_cmd(fp, command_features(fp, disp, n_cmd, np.array([grip, grip])),
-                                              a.cond_mode, cams, [suite, suite], np.stack([st0, st0]))
+                                              a.cond_mode, cams, [suite, suite], np.stack([st0, st0]), frames=[fr0, fr0])
                     chunks = None
                     if method == "ita":
                         out = imagine_then_act(fp, anc, cmd, steps=a.steps, guide_scale=a.scale, guide_iters=a.iters,
@@ -549,7 +554,7 @@ def main():
     q.add_argument("--cond", default=None, help="a command-conditioned model (flexpi_cond_train.py): imagine each "
                                                  "branch's own hindsight command instead of guiding")
     q.add_argument("--cfgs", type=float, nargs="+", default=[1.0, 2.0], help="classifier-free guidance weights (--cond)")
-    q.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both"])
+    q.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both", "goal"])
     q.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
     q.add_argument("--save-frames", type=int, default=0, help="save the imagined and real frames of this many groups")
     m = sub.add_parser("sim")
@@ -567,7 +572,7 @@ def main():
     m.add_argument("--act-trust", action="store_true", help="also trust-project the acted chunk onto the command")
     m.add_argument("--cond", default=None, help="a command-conditioned model (flexpi_cond_train.py) for cond_* methods")
     m.add_argument("--cfg", type=float, default=1.0)
-    m.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both"])
+    m.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both", "goal"])
     m.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
     m.add_argument("--radius", type=float, default=0.03)
     m.add_argument("--seed", type=int, default=0)
@@ -578,7 +583,7 @@ def main():
     c.add_argument("--suites", nargs="+", default=["libero_spatial"])
     c.add_argument("--tasks", type=int, nargs="+", default=[0, 1])
     c.add_argument("--states", type=int, default=2)
-    c.add_argument("--cond-mode", default="both", choices=["feat", "maps", "both"])
+    c.add_argument("--cond-mode", default="both", choices=["feat", "maps", "both", "goal"])
     c.add_argument("--cfg", type=float, default=1.0)
     c.add_argument("--steps", type=int, default=8)
     c.add_argument("--radius", type=float, default=0.03)

@@ -180,14 +180,43 @@ def command_maps(fp, agent: np.ndarray, wrist: np.ndarray, pool: int = 16) -> to
     return torch.stack(out)
 
 
+def marked(img: np.ndarray, heat: np.ndarray, closed: float) -> np.ndarray:
+    """A frame (uint8) with a disc painted where ``heat`` (a command image's red channel, uint8) is: red where the
+    hand should end with the gripper open, blue closed."""
+    alpha = np.clip(heat.astype(np.float32) / 255.0 * 1.5, 0, 1)[..., None]
+    color = np.array([0, 60, 255] if closed > 0.5 else [255, 40, 0], np.float32)
+    return (img.astype(np.float32) * (1 - alpha) + color * alpha).round().astype(np.uint8)
+
+
+@torch.no_grad()
+def goal_latent(fp, agent: np.ndarray, wrist: np.ndarray) -> torch.Tensor:
+    """A goal image (agentview and wrist frames as stored) as one clean latent frame [48, 1, h, w], encoded as Flex-π
+    encodes its first frame."""
+    z = np.zeros(agent.shape[:2], np.uint16)
+    img = fp.inputs_from_frames(agent, wrist, np.zeros(8, np.float32), z, z)["image"].to(fp.device, torch.bfloat16)
+    return fp.model._encode_input_image_latents_tensor(input_image=img, tiled=False)[0]
+
+
 def make_cmd(fp, feat: np.ndarray, mode: str = "feat", cams: dict | None = None, suites: list[str] | None = None,
-             states: np.ndarray | None = None, upright_pinhole: bool = True) -> dict:
+             states: np.ndarray | None = None, upright_pinhole: bool = True, frames: list | None = None) -> dict:
     """The ``cmd`` of a batch from its command features ``feat`` [B, F, DIN] (``command_features``,
     ``moves_command``, ``window_command``): ``mode`` "feat" (the timestep-embedding path), "maps" (command maps drawn
     from the same targets: ``cams`` from ``load_cameras``, each row's suite and start state [B, 8]: eef xyz,
-    axis-angle, fingers) or "both"."""
+    axis-angle, fingers), "both", or "goal" (a goal slot: the start frames, ``frames`` [(agentview, wrist)] as stored,
+    with a disc where the hand should end, as an extra clean latent frame the future frames and the actions attend
+    to)."""
     feat = np.asarray(feat, np.float32)
-    out = {"feat": torch.as_tensor(feat, device=fp.device) if mode in ("feat", "both") else None, "maps": None}
+    out = {"feat": torch.as_tensor(feat, device=fp.device) if mode in ("feat", "both") else None, "maps": None,
+           "goal": None}
+    if mode == "goal":
+        goals = []
+        for f, suite, st, (ag, wr) in zip(feat, suites, np.asarray(states, np.float64), frames):
+            c = cams[suite] if suite in cams else cams["_".join(suite.split("_")[:2])]
+            a, w = command_images(c, st[:3], axis_angle_to_matrix(st[3:6]), st[:3] + f[-1:, :3] * SCALE, f[-1:, 6],
+                                  upright_pinhole=upright_pinhole)
+            goals.append(goal_latent(fp, marked(ag, a[0, ..., 0], f[-1, 6]), marked(wr, w[0, ..., 0], f[-1, 6])))
+        out["goal"] = torch.stack(goals)
+        return out
     if mode in ("maps", "both"):
         maps = []
         for f, suite, st in zip(feat, suites, np.asarray(states, np.float64)):
@@ -219,6 +248,13 @@ class CommandMapEmbed(torch.nn.Module):
         return self.net(x.to(self.net[0].weight.dtype))
 
 
+def _sinusoid(dim: int, pos: torch.Tensor) -> torch.Tensor:
+    """Wan's sinusoidal timestep embedding (``flexpi.models.wan_video_dit.sinusoidal_embedding_1d``)."""
+    x = torch.outer(pos.double(), torch.pow(10000, -torch.arange(dim // 2, dtype=torch.float64,
+                                                                 device=pos.device).div(dim // 2)))
+    return torch.cat([torch.cos(x), torch.sin(x)], 1).to(pos.dtype)
+
+
 def enable_command_conditioning(model, device=None):
     """Add ``video_expert.cmd_embed`` and route its output into the timestep embeddings of future-frame tokens
     whenever ``_predict_joint_noise_unified_impl`` gets ``cmd=`` ([B, F, DIN] features, F = future latent frames)."""
@@ -230,9 +266,16 @@ def enable_command_conditioning(model, device=None):
 
     def add_command(module, inputs, out):
         """The command's per-token addend registered for this call's token count (video and pointmap share a
-        layout; ``model._cmd_add``: {B * S: [B * S, hidden]})."""
+        layout; ``model._cmd_add``: {B * S: [B * S, hidden]}); a goal slot's tokens get the clean (t = 0) embedding
+        (``model._goal_rows``: (B * S, frames, tokens per frame, embedding))."""
         add = (getattr(model, "_cmd_add", None) or {}).get(int(out.shape[0]))
-        return out if add is None else out + add.to(out.dtype)
+        out = out if add is None else out + add.to(out.dtype)
+        g = getattr(model, "_goal_rows", None)
+        if g is not None and int(out.shape[0]) == g[0]:
+            out = out.clone().reshape(-1, g[1], g[2], out.shape[-1])
+            out[:, -1] = g[3].to(out.dtype)
+            out = out.reshape(g[0], -1)
+        return out
 
     ve.time_embedding.register_forward_hook(add_command)
     ve.cmd_map_embed = CommandMapEmbed(int(ve.hidden_dim), patch=int(ve.patch_size[1])).to(device)
@@ -264,6 +307,27 @@ def enable_command_conditioning(model, device=None):
             model._cmd_add = model._cmd_tok = None
             return impl(*args, **kw)
         feat, maps = (cmd.get("feat"), cmd.get("maps")) if isinstance(cmd, dict) else (cmd, None)
+        goal = cmd.get("goal") if isinstance(cmd, dict) else None
+        if goal is not None:                     # the goal slot: one more (clean) latent frame after the future ones
+            lv0 = kw["latents_video"]
+            kw = {**kw, "latents_video": torch.cat([lv0, goal.to(lv0.dtype)], 2)}
+            B_, _, lt1, h_, w_ = kw["latents_video"].shape
+            tpf_ = (h_ // int(ps[1])) * (w_ // int(ps[2]))
+            with torch.no_grad():
+                try:
+                    from flexpi.models.wan_video_dit import sinusoidal_embedding_1d
+                except ImportError:                     # (tests without Flex-π)
+                    sinusoidal_embedding_1d = _sinusoid
+                model._goal_rows = None
+                e0 = ve.time_embedding(sinusoidal_embedding_1d(ve.freq_dim, torch.zeros(1, device=device)).to(
+                    next(ve.time_embedding.parameters()).dtype))[0]
+            model._goal_rows = (B_ * lt1 * tpf_, lt1, tpf_, e0)
+            try:
+                out = conditioned(*args, cmd={**cmd, "goal": None}, **kw)
+            finally:
+                model._goal_rows = None
+            pv = out[0][:, :, :lv0.shape[2]]
+            return (pv, *out[1:])
         lv, ld = kw["latents_video"], kw["latents_dino"]
         B, _, lt, h, w = lv.shape
         tpf = (h // int(ps[1])) * (w // int(ps[2]))

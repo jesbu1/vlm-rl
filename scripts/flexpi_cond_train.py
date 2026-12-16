@@ -146,8 +146,9 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--cache", type=int, default=0, help="encoded windows kept on the CPU (0: encode every time)")
     p.add_argument("--action-rank", type=int, default=0, help="LoRA rank on the action expert (0: as released)")
-    p.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both"],
-                   help="the command into the timestep embeddings (feat), as maps on the future tokens, or both")
+    p.add_argument("--cond-mode", default="feat", choices=["feat", "maps", "both", "goal"],
+                   help="the command into the timestep embeddings (feat), as maps on the future tokens, both, or as a "
+                        "goal slot (the start frames with the target marked, an extra clean latent frame)")
     p.add_argument("--cameras", default=None, help="scripts/flexpi_cameras.py's JSON (--cond-mode maps / both)")
     p.add_argument("--raw-pinhole", action="store_true", help="the pinhole's rows count from the raw render's top")
     p.add_argument("--diff-weight", type=float, default=0.0, help="weight of the branch-pair difference loss (the "
@@ -219,7 +220,7 @@ def main():
         f"{len(val_g)} groups", flush=True)
 
     cams = cond.load_cameras(a.cameras) if a.cameras else None
-    assert a.cond_mode == "feat" or cams, "--cond-mode maps / both needs --cameras"
+    assert a.cond_mode == "feat" or cams, "--cond-mode maps / both / goal needs --cameras"
 
     def features(Wx, k):
         """A window's command (``cond.make_cmd``): the commanded moves where they were recorded (a branch's window
@@ -231,7 +232,7 @@ def main():
         else:
             c = cond.window_command(fp, d["state"], f0=f)
         return cond.make_cmd(fp, c[None], a.cond_mode, cams, [str(d["suite"])], d["state"][f][None],
-                             upright_pinhole=not a.raw_pinhole)
+                             upright_pinhole=not a.raw_pinhole, frames=[(d["agentview"][f], d["wrist"][f])])
 
     def cat_cmd(cs):
         return {key: (None if cs[0][key] is None else torch.cat([c[key] for c in cs])) for key in cs[0]}
@@ -298,7 +299,9 @@ def main():
         k = vgroups[0][0]
         i, f = V.index[k]
         d = V._episode(i)
-        maps = features(V, k)["maps"][0].float().cpu()                 # [F, 3, h, w]
+        cm = features(V, k)
+        maps = (cm["maps"][0].float().cpu() if cm["maps"] is not None else
+                torch.zeros(2, 3, 28, 32))                             # [F, 3, h, w]
         rows = []
         for j, fr in enumerate((4, 8)):
             rgb = fp.inputs_from_frames(d["agentview"][f + fr], d["wrist"][f + fr], d["state"][f + fr],

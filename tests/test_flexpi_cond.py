@@ -140,3 +140,56 @@ def test_command_images_put_the_blob_where_the_camera_sees_the_target():
     hu, hv = project(hand[None], K, T)[0]
     assert abs(r - hv) <= 1 and abs(c - (127 - hu)) <= 1                            # green: the hand now
     assert w[0, :, :, 0].max() > 0                                                   # the wrist camera sees it too
+
+
+class _ToyT(torch.nn.Module):
+    """A model whose joint forward returns [B, D, T, S] timestep embeddings of its video tokens (Flex-π's layout:
+    frames on dim 2) and the frame count it saw."""
+
+    def __init__(self):
+        super().__init__()
+        self.video_expert = torch.nn.Module()
+        self.video_expert.hidden_dim, self.video_expert.patch_size, self.video_expert.freq_dim = 8, (1, 2, 2), 4
+        self.video_expert.time_embedding = torch.nn.Linear(4, 8)
+        self.video_expert.pre_dit = lambda x: {"tokens": torch.zeros(x.shape[0], 1, 8)}
+        self.mot = torch.nn.Linear(1, 1)
+        self.seen = []
+
+    def _embed_pointmap(self, p):
+        return torch.zeros(1, 1, 8), 1, {}
+
+    def _predict_joint_noise_unified_impl(self, latents_video, latents_dino, **kw):
+        B, _, lt, h, w = latents_video.shape
+        self.seen.append(lt)
+        t = cond._sinusoid(4, torch.full((B * lt * (h // 2) * (w // 2),), 500.0))
+        v = self.video_expert.time_embedding(t).reshape(B, lt, -1, 8).permute(0, 3, 1, 2)
+        return v, latents_dino
+
+
+def test_goal_slot_is_one_more_clean_frame():
+    m = _ToyT()
+    base = m._predict_joint_noise_unified_impl
+    lv, ld = torch.zeros(2, 3, 3, 4, 4), torch.zeros(2, 5, 2, 6, 1)
+    ref, _ = base(latents_video=lv, latents_dino=ld)
+    cond.enable_command_conditioning(m, device="cpu")
+    v, _ = m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld,
+                                               cmd={"feat": None, "maps": None, "goal": torch.ones(2, 3, 1, 4, 4)})
+    assert m.seen[-1] == 4 and v.shape == ref.shape          # the model saw one more frame; the window comes back
+    assert torch.allclose(v, ref)                            # the window's tokens: their own timesteps
+    full = cond._sinusoid(4, torch.zeros(1))                 # the goal's tokens get t = 0
+    e0 = m.video_expert.time_embedding(full)[0]
+    hooked = {}
+    m.video_expert.time_embedding.register_forward_hook(lambda mod, i, o: hooked.setdefault("o", []).append(o.detach()))
+    m._predict_joint_noise_unified_impl(latents_video=lv, latents_dino=ld,
+                                        cmd={"feat": None, "maps": None, "goal": torch.ones(2, 3, 1, 4, 4)})
+    rows = max(hooked["o"], key=len).reshape(2, 4, 4, 8)
+    assert torch.allclose(rows[:, -1], e0.expand(2, 4, 8)) and not torch.allclose(rows[:, 0], e0.expand(2, 4, 8))
+
+
+def test_marked_paints_a_disc():
+    img = np.zeros((16, 16, 3), np.uint8)
+    heat = np.zeros((16, 16), np.uint8)
+    heat[8, 8] = 255
+    out = cond.marked(img, heat, closed=0.0)
+    assert tuple(out[8, 8]) == (255, 40, 0) and out[0, 0].sum() == 0
+    assert tuple(cond.marked(img, heat, closed=1.0)[8, 8]) == (0, 60, 255)
