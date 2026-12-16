@@ -16,6 +16,12 @@ Sources (``--source``):
   (``straight``). World-model data only.
 * ``play``: task-agnostic play from a demonstration's initial scene (``vlmrl.wam.data.PlayPolicy``: carry / push / poke
   a random scene object, turn-level moves executed by the straight-line controller). World-model data only.
+* ``rerender`` (with ``--domain``): existing native shards (``--from``) re-rendered in a visual domain
+  (``vlmrl.flexpi.domain``): demonstrations from their recorded states, every other trace by replaying its stored
+  actions from the same start (the dynamics are the domain's too: a replayed hand that leaves the stored one by more
+  than ``--max-drift`` cm drops the trace). Everything but the frames is the source shard's.
+
+``--domain R`` renders any source in that domain (the target domain of docs/research_plan.md's Stage 2).
 
     python scripts/libero_native_collect.py --source demos --libero-root <LIBERO> --hdf5-dir <hdf5> \\
         --out data/libero_native/demos --tasks libero_90:0-89 libero_spatial:0-6 libero_object:0-6 \\
@@ -41,9 +47,9 @@ from vlmrl.wam.native import BLOCK  # noqa: E402
 STILL = np.array([0, 0, 0, 0, 0, 0, -1.0])          # no arm motion; the gripper command is set per use
 
 
-def native_env(suite: str, tid: int, seed: int = 0, render: bool = True):
-    """A LIBERO env without camera observations (``render``: with an offscreen renderer for ``render_cameras``), its
-    instruction and the benchmark's start states."""
+def native_env(suite: str, tid: int, seed: int = 0, render: bool = True, domain: str | None = None):
+    """A LIBERO env without camera observations (``render``: with an offscreen renderer for ``render_cameras``; in the
+    visual ``domain``), its instruction and the benchmark's start states."""
     import pathlib
 
     from libero.libero import benchmark, get_libero_path
@@ -58,6 +64,9 @@ def native_env(suite: str, tid: int, seed: int = 0, render: bool = True):
                      camera_heights=256, camera_widths=256)
     env.seed(seed)
     text = instruction(suite, task.language, getattr(env, "language_instruction", task.language))
+    if domain and render:
+        from vlmrl.flexpi.domain import apply_domain
+        apply_domain(env, domain)
     return env, text, bench.get_task_init_states(tid)
 
 
@@ -133,7 +142,7 @@ def run_demos(job):
     """A demonstration's recorded states every BLOCK steps, its actions between; the last row simulated."""
     from vlmrl.flexpi.libero_sim import close_env, restore
     from vlmrl.wam.native import NativeTrace
-    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"])
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"], domain=job.get("domain"))
     names = goal_entities(env)
     B, traces = BLOCK, []
     for k, states, acts in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], job["demos"]):
@@ -217,7 +226,7 @@ def run_branch(job):
     from vlmrl.flexpi.libero_sim import Mover, close_env, eef, restore
     from vlmrl.wam.native import NativeTrace
     rng = np.random.default_rng(job["seed"])
-    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"])
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"], domain=job.get("domain"))
     names = goal_entities(env)
     B, L, traces = BLOCK, job["branch_steps"], []
     for k, states, acts in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], job["demos"]):
@@ -277,7 +286,7 @@ def run_play(job):
     from vlmrl.wam.data import PlayPolicy
     from vlmrl.wam.native import NativeTrace
     rng = np.random.default_rng(job["seed"])
-    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"])
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"], domain=job.get("domain"))
     names = goal_entities(env)
     traces = []
     for k, states, acts in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], job["demos"]):
@@ -306,6 +315,70 @@ def run_play(job):
     return traces
 
 
+def trace_start(env, kind, states, acts, t0):
+    """Reset ``env`` to where a trace of this kind started (as its source collected it); returns the observation."""
+    from vlmrl.flexpi.libero_sim import restore, settle
+    env.reset()
+    if kind == "play" or (kind.startswith("flexpi_") and t0 == 0):
+        return settle(env, restore(env, states[0], grip=-1.0 if kind.startswith("flexpi_") else None), 10)
+    return restore(env, states[t0], grip=float(acts[t0 - 1, 6]) if t0 > 0 else None)
+
+
+def run_rerender(job):
+    """One source shard's traces re-rendered in ``job["domain"]``; returns (traces, drift)."""
+    from vlmrl.flexpi.libero_sim import close_env, restore
+    from vlmrl.wam.data import EpisodeData
+    from vlmrl.wam.native import NativeTrace
+    data = EpisodeData.load([job["source_path"]], images=False)
+    st, ep = data.steps, data.steps["episode"]
+    env, text, _ = native_env(job["suite"], job["task_id"], job["seed"], domain=job["domain"])
+    names = goal_entities(env)
+    demo_ids = sorted({int(d) for d in data.eps["demo"] if d >= 0})
+    demos = {k: (sts, a) for k, sts, a in demos_of(job["hdf5_dir"], job["suite"], job["task_id"], demo_ids)}
+    traces, drift = [], []
+    for e in range(data.n_episodes):
+        rows = np.nonzero(ep == e)[0]
+        kind, k, t0 = str(data.eps["kind"][e]), int(data.eps["demo"][e]), int(data.eps["start"][e])
+        states, acts = demos[k]
+        tr = NativeTrace(str(data.eps["env_name"][e]), str(data.eps["instruction"][e]), kind,
+                         {"policy_ok": int(data.eps["policy_ok"][e]), "demo": k, "start": t0,
+                          "noise": float(data.eps["noise"][e])})
+        rec = Rows(env, tr, names)
+        err = []
+        if kind == "demo":                                   # recorded states, then the simulated end (as collected)
+            T = len(acts)
+            last = (T - 1) // BLOCK * BLOCK
+            for i, r in enumerate(rows):
+                t = int(st["t"][r])
+                if t > last:
+                    break
+                rec.t = t
+                rec.row(restore(env, states[t], grip=float(acts[t - 1, 6]) if t else None))
+                if t < last:
+                    tr.add_actions(st["actions"][r])
+            rec.t = last
+            for a in acts[last:]:
+                rec.step(a)
+            rec.finish(float(acts[-1, 6]))
+        else:                                                # the stored actions replayed from the trace's start
+            obs = trace_start(env, kind, states, acts, t0)
+            rec.t = int(st["t"][rows[0]])
+            rec.row(obs)
+            for r in rows[:-1]:
+                for a in st["actions"][r]:
+                    obs = rec.step(a)
+        n = min(len(tr), len(rows))
+        err = np.linalg.norm(np.asarray(tr.rows["eef"][:n]) - st["eef"][rows[:n]], axis=1)
+        d = float(err.max()) if n else np.inf
+        if len(tr) != len(rows):
+            d = np.inf
+        drift.append((kind, d))
+        if d <= job["max_drift"]:
+            traces.append(tr)
+    close_env(env)
+    return traces, drift
+
+
 def run_job(job):
     path = job["path"]
     if os.path.exists(path):
@@ -317,6 +390,8 @@ def run_job(job):
     drift = []
     if job["source"] == "flexpi":
         traces, drift = run_flexpi(job)
+    elif job["source"] == "rerender":
+        traces, drift = run_rerender(job)
     else:
         traces = {"demos": run_demos, "branch": run_branch, "play": run_play}[job["source"]](job)
     save_native(path, traces, np.asarray(VLM_TO_WORLD, np.float32))
@@ -325,7 +400,9 @@ def run_job(job):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--source", choices=["demos", "flexpi", "branch", "play"], required=True)
+    p.add_argument("--source", choices=["demos", "flexpi", "branch", "play", "rerender"], required=True)
+    p.add_argument("--domain", default=None, help="render in this visual domain (vlmrl.flexpi.domain: R)")
+    p.add_argument("--from", dest="source_glob", default="", help="rerender: the native shards to re-render")
     p.add_argument("--repo", default=os.path.expanduser("~/projects/flexpi_dev/flex-pi"))
     p.add_argument("--libero-root", required=True)
     p.add_argument("--hdf5-dir", required=True)
@@ -349,9 +426,18 @@ def main():
     gpus = [None] if a.gpus == "none" else [int(g) for g in a.gpus.split(",")]
     common = {"repo": a.repo, "libero_root": a.libero_root, "hdf5_dir": a.hdf5_dir, "source": a.source,
               "max_drift": a.max_drift, "branches": a.branches, "branch_steps": a.branch_steps,
-              "play_moves": a.play_moves, "play_steps": a.play_steps}
+              "play_moves": a.play_moves, "play_steps": a.play_steps, "domain": a.domain}
     jobs = []
-    if a.source == "flexpi":
+    if a.source == "rerender":
+        import re
+        assert a.domain, "rerender needs --domain (S re-renders the source exactly)"
+        for f in sorted(glob.glob(os.path.expanduser(a.source_glob))):
+            if not f.endswith(".npz") or ".latents-" in f or f.endswith(".tmp.npz"):
+                continue
+            m = re.match(r"(.+)_(\d+)_\d+\.npz$", os.path.basename(f))
+            jobs.append({**common, "suite": m.group(1), "task_id": int(m.group(2)), "source_path": f,
+                         "path": os.path.join(a.out, os.path.basename(f))})
+    elif a.source == "flexpi":
         by_task: dict = {}
         for g in a.traces.split(","):
             for f in sorted(glob.glob(os.path.expanduser(g.strip()))):
@@ -378,7 +464,7 @@ def main():
                   f"(total {n}, {time.time() - t0:.0f}s)", flush=True)
     for kind in sorted({k for k, _ in drifts}):
         d = np.asarray([x for k, x in drifts if k == kind])
-        print(f"flexpi {kind}: {len(d)} traces, re-simulation drift (cm) median {np.median(d):.3f}, 90% "
+        print(f"{a.source} {kind}: {len(d)} traces, re-simulation drift (cm) median {np.median(d):.3f}, 90% "
               f"{np.quantile(d, 0.9):.3f}, kept {(d <= a.max_drift).mean():.2f}", flush=True)
 
 

@@ -48,10 +48,12 @@ def task_instruction(suite: str, task_id: int) -> str:
     return instruction(suite, task.language, bddl)
 
 
-def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256, hard_reset: bool = True):
+def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256, hard_reset: bool = True,
+                domain: str | None = None):
     """(env, instruction, benchmark init states) for a LIBERO task, created as Flex-π's eval creates it (depth on).
     ``hard_reset=False`` keeps the simulator across resets (faster, and robosuite's hard reset leaks an EGL buffer each
-    time, which matters over thousands of episodes)."""
+    time, which matters over thousands of episodes). ``domain``: render it in a visual domain
+    (``vlmrl.flexpi.domain``; None / "S": standard LIBERO)."""
     from libero.libero import benchmark
     bench = benchmark.get_benchmark_dict()[suite]()
     task = bench.get_task(task_id)
@@ -68,6 +70,9 @@ def libero_task(suite: str, task_id: int, seed: int = 0, resolution: int = 256, 
         env.seed(seed)
         text = task.language
     text = instruction(suite, text, getattr(env, "language_instruction", text))
+    if domain:
+        from vlmrl.flexpi.domain import apply_domain
+        apply_domain(env, domain)
     return env, text, bench.get_task_init_states(task_id)
 
 

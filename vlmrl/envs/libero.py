@@ -200,6 +200,7 @@ class LiberoConfig:
     max_delta: float = 15.0
     include_state: bool = True
     object_text: bool = False          # the task's goal objects relative to the hand every turn
+    domain: str = "S"                  # the visual domain the server renders (vlmrl.flexpi.domain); checked per start
     reason: str = "none"               # none | always (a reason before every move) | when_needed (LiberoTextInterface)
     scene_notes: bool = False          # how picking and placing go, in the system prompt
     bc_controller: str | None = "straight"   # behaviour cloning's expert episodes: LIBERO's controller straight at the
@@ -220,7 +221,7 @@ def make_libero(role: str = "train", **kwargs) -> EnvBundle:
 
         def reset(self, start_states):
             self._moves, self._n = None, len(start_states)
-            return super().reset(start_states)
+            return super().reset([{**st, "domain": cfg.domain} for st in start_states])
 
         def step(self, ids, actions):
             self._moves = None

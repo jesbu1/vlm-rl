@@ -111,7 +111,8 @@ class _Worker:
         else:
             while len(self.envs) >= self.cfg["envs_per_worker"]:
                 close_env(self.envs.popitem(last=False)[1][0])          # no other reference may outlive the close
-            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False)
+            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False,
+                                         domain=self.cfg.get("domain"))
         make_current(self.envs[key][0])
         return self.envs[key]
 
@@ -165,6 +166,8 @@ class _Worker:
                                              snapshot, waypoints)
         out = []
         for sid, st in items:
+            want = st.get("domain") or "S"
+            assert want == (self.cfg.get("domain") or "S"), f"a start for domain {want} on a {self.cfg.get('domain') or 'S'} server"
             key = (st["suite"], int(st["task_id"]))
             env, text, inits = self.env(key)
             c = self.cfg
@@ -574,6 +577,7 @@ def main():
     p.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint executing the moves (--method wam, "
                                                "wam2d or wampolicy) instead of Flex-π")
     p.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+    p.add_argument("--domain", default=None, help="render in a visual domain (vlmrl.flexpi.domain: R); default S")
     a = p.parse_args()
     from vlmrl.envs.remote import serve
     from vlmrl.flexpi.runtime import FlexPi, add_paths
@@ -587,7 +591,7 @@ def main():
     cfg = {"repo": a.repo, "ckpt": a.ckpt, "intrinsics": a.intrinsics, "libero_root": a.libero_root,
            "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan,
            "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker,
-           "wam": a.wam, "wam_horizon": getattr(fp, "horizon", None), "wam_size": getattr(getattr(fp, "wam", None),
+           "domain": a.domain, "wam": a.wam, "wam_horizon": getattr(fp, "horizon", None), "wam_size": getattr(getattr(fp, "wam", None),
                                                                                         "size", None)}
     gpus = [int(g) for g in a.render_gpus.split(",")] if a.render_gpus else None
     reserve = {g: int(n) for g, n in (x.split(":") for x in a.reserve.split(","))} if a.reserve else None
