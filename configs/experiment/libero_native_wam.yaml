@@ -1,0 +1,37 @@
+# @package _global_
+# VLM-RL inside the deployed native-chunk WAM (vlmrl/wam/native_wam.py; docs/environments/libero.md). An episode is up
+# to wam_max_turns VLM moves from a training-task demonstration state, each executed in imagination by the WAM's
+# steered policy and world mode (a closed loop of chunks, re-conditioned on the remaining displacement);
+# pref_wam_value_reach ranks a group's episodes by the WAM's success and value heads, then the predicted goal object's
+# distance to its target, then the hand's to the object. Evaluation: the same path in the real simulator
+# (vlmrl.flexpi.server --wam <checkpoint> --method wam: VLM move -> WAM-policy chunks). Reasoning: env_kwargs.reason
+# always (a reason before every move) or when_needed (think when needed), starting from a clone of the templated
+# rationales (experiment=libero_flexpi env_kwargs.reason=... bc_steps=60 steps=0, in the simulator). No length
+# penalty: replies up to max_new_tokens; the text of earlier turns stays in context (max_images 1).
+defaults:
+  - libero_flexpi
+env: libero_wam
+env_kwargs:
+  wam: vlmrl.wam.native_wam:make_native_wam
+  wam_kwargs:
+    checkpoint: ???
+    sample_steps: 10
+    policy_steps: 10
+    max_chunks: 4
+  dataset_loader: vlmrl.wam.native:native_records
+  dataset_kwargs:
+    paths: ???
+    tasks: "libero_spatial:0-6,libero_object:0-6"
+    max_records: 20000
+  task_meta: ???
+  wam_max_turns: 4
+  reason: always
+  scene_notes: true
+eval_sets:
+  all: {role: eval}
+reward: pref_wam_value_reach
+groups_per_step: 16
+group_size: 8
+max_new_tokens: 256
+bc_steps: 0
+out_dir: runs/libero_native_wam

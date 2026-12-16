@@ -50,6 +50,7 @@ STEP = {"image": np.uint8, "state": np.float32, "object_offset": np.float32, "go
         "moved": np.float32, "action": np.float32, "expert_action": np.float32, "random": bool, "success": bool,
         "path": np.int16, "progress": np.float32}
 EP_STR = ("env_name", "benchmark", "split", "end", "instruction")
+IMAGE_KEYS = ("image", "agentview", "wrist")      # frame arrays (``images=False`` skips them)
 EP_NUM = {"bench_seed": np.int64, "task": np.int64, "seed": np.int64, "noise": np.float32, "random_p": np.float32}
 RAND_VEC = 9
 
@@ -132,13 +133,21 @@ class EpisodeData:
         self.ep_len = np.bincount(ep, minlength=len(eps["env_name"]))
 
     @classmethod
-    def load(cls, paths: Sequence[str] | str, images: bool = True, latents: str | None = None) -> "EpisodeData":
-        """``images=False`` skips the frames; ``latents`` (a tag) loads cached latents (``latent_path``) instead."""
+    def load(cls, paths: Sequence[str] | str, images: bool = True, latents: str | None = None,
+             cameras: Sequence[str] | None = None) -> "EpisodeData":
+        """``images=False`` skips the frames; ``latents`` (a tag) loads cached latents (``latent_path``) instead, one
+        array per camera (``steps["latent_<cam>"]``) with ``cameras`` (native shards, ``vlmrl.wam.native``)."""
         paths = [paths] if isinstance(paths, str) else list(paths)
         steps, eps, frames, offset = {}, {}, [], 0
+        ep_keys: dict[str, np.dtype] = {f"ep_{k}": np.dtype("<U1") for k in EP_STR}
+        for p in paths:                                    # every shard's episode fields (some lack newer ones)
+            with np.load(p, allow_pickle=False) as d:
+                for k in d.files:
+                    if k.startswith("ep_") and k not in ep_keys:
+                        ep_keys[k] = d[k].dtype
         for p in paths:
             with np.load(p, allow_pickle=False) as d:
-                keys = [k for k in d.files if k != "image" or images]
+                keys = [k for k in d.files if k not in IMAGE_KEYS or images]
                 n_ep = len(d["ep_env_name"])
                 for k in keys:
                     v = d[k]
@@ -148,10 +157,14 @@ class EpisodeData:
                         eps.setdefault(k[3:], []).append(v)
                     else:
                         steps.setdefault(k, []).append(v + offset if k == "episode" else v)
-                for k in EP_STR:                           # fields older shards lack
-                    if f"ep_{k}" not in d.files:
-                        eps.setdefault(k, []).append(np.full(n_ep, ""))
-            if latents:
+                for k, dt in ep_keys.items():              # fields this shard lacks: "" / -1
+                    if k not in d.files:
+                        eps.setdefault(k[3:], []).append(np.full(n_ep, "" if dt.kind in "US" else -1, dtype=dt
+                                                                 if dt.kind not in "US" else None))
+            if latents and cameras:
+                for cam in cameras:
+                    steps.setdefault(f"latent_{cam}", []).append(np.load(latent_path(p, f"{latents}-{cam}")))
+            elif latents:
                 steps.setdefault("latent", []).append(np.load(latent_path(p, latents)))
             offset += n_ep
         steps = {k: np.concatenate(v) for k, v in steps.items()}

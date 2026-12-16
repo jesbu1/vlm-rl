@@ -91,8 +91,12 @@ class _Worker:
         from vlmrl.flexpi.runtime import FlexPi, add_paths
         add_paths(cfg["repo"], cfg.get("libero_root"))
         self.cfg = cfg
-        self.fp = FlexPi(cfg["repo"], cfg["ckpt"], intrinsics=cfg["intrinsics"], load_model=False, device="cpu",
-                         libero_root=cfg.get("libero_root"))
+        if cfg.get("wam"):                  # the native-chunk WAM executes the moves: inputs only here, no model
+            from vlmrl.wam.native_wam import NativeWAMRuntime
+            self.fp = NativeWAMRuntime(None, horizon=cfg["wam_horizon"], size=cfg["wam_size"])
+        else:
+            self.fp = FlexPi(cfg["repo"], cfg["ckpt"], intrinsics=cfg["intrinsics"], load_model=False, device="cpu",
+                             libero_root=cfg.get("libero_root"))
         self.envs: collections.OrderedDict = collections.OrderedDict()       # key -> (env, text, inits)
         self.slots: dict[int, _Slot] = {}
         self.gens: dict = {}
@@ -107,7 +111,8 @@ class _Worker:
         else:
             while len(self.envs) >= self.cfg["envs_per_worker"]:
                 close_env(self.envs.popitem(last=False)[1][0])          # no other reference may outlive the close
-            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False)
+            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False,
+                                         domain=self.cfg.get("domain"))
         make_current(self.envs[key][0])
         return self.envs[key]
 
@@ -161,6 +166,8 @@ class _Worker:
                                              snapshot, waypoints)
         out = []
         for sid, st in items:
+            want = st.get("domain") or "S"
+            assert want == (self.cfg.get("domain") or "S"), f"a start for domain {want} on a {self.cfg.get('domain') or 'S'} server"
             key = (st["suite"], int(st["task_id"]))
             env, text, inits = self.env(key)
             c = self.cfg
@@ -491,7 +498,7 @@ class LiberoServer:
                 while reqs and len(batch) < self.max_batch and reqs[0][1][5] == method:
                     batch.append(reqs.popleft())
                 r = [v for _, v in batch]
-                steer = None if method == "policy" else Steer(
+                steer = None if method in ("policy", "wampolicy") else Steer(
                     disp=np.stack([x[2] for x in r]), n=np.array([x[3] for x in r]), grip=np.array([x[4] for x in r]),
                     method=method, seg=self.cfg["replan"], radius=self.cfg["radius"])
                 tc = time.time()
@@ -567,14 +574,27 @@ def main():
     p.add_argument("--render-gpus", default=None, help="comma-separated GPUs for the workers' renderers (cycled)")
     p.add_argument("--reserve", default=None, help="workers set aside for a client group, e.g. collect:8")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint executing the moves (--method wam, "
+                                               "wam2d or wampolicy) instead of Flex-π")
+    p.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+    p.add_argument("--wam-trust-base", default="none", help="wamtrust / wamproject: the policy projected (none / 3d)")
+    p.add_argument("--wam-guidance", type=float, default=1.0)
+    p.add_argument("--domain", default=None, help="render in a visual domain (vlmrl.flexpi.domain: R); default S")
     a = p.parse_args()
     from vlmrl.envs.remote import serve
-    from vlmrl.flexpi.runtime import FlexPi
-    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
-                load_model=a.method != "straight")
+    from vlmrl.flexpi.runtime import FlexPi, add_paths
+    if a.wam:
+        from vlmrl.wam.native_wam import NativeWAMRuntime
+        add_paths(a.repo, a.libero_root)
+        fp = NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, trust_base=a.wam_trust_base, guidance=a.wam_guidance)
+    else:
+        fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
+                    load_model=a.method != "straight")
     cfg = {"repo": a.repo, "ckpt": a.ckpt, "intrinsics": a.intrinsics, "libero_root": a.libero_root,
            "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan,
-           "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker}
+           "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker,
+           "domain": a.domain, "wam": a.wam, "wam_horizon": getattr(fp, "horizon", None), "wam_size": getattr(getattr(fp, "wam", None),
+                                                                                        "size", None)}
     gpus = [int(g) for g in a.render_gpus.split(",")] if a.render_gpus else None
     reserve = {g: int(n) for g, n in (x.split(":") for x in a.reserve.split(","))} if a.reserve else None
     srv = LiberoServer(fp, cfg, a.workers, a.max_batch, a.gather, gpus, reserve)

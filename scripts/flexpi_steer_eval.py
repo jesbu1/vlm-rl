@@ -27,8 +27,20 @@ import numpy as np
 
 
 def _fp(a):
+    """Flex-π, or with ``--wam`` the native-chunk WAM (methods ``wam``, ``wam2d``, ``wampolicy``) as the runtime."""
+    if a.wam:
+        from vlmrl.flexpi.runtime import add_paths
+        from vlmrl.wam.native_wam import NativeWAMRuntime
+        add_paths(a.repo, a.libero_root)
+        return NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, seed=a.seed, no_wrist=a.wam_no_wrist,
+                                guidance=a.wam_guidance, trust_base=a.wam_trust_base, q=a.wam_q,
+                                q_guidance=a.wam_q_guidance)
     from vlmrl.flexpi.runtime import FlexPi
     return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
+
+
+def _unsteered(method: str) -> bool:
+    return method in ("policy", "wampolicy")
 
 
 def _emit(out, rec):
@@ -80,7 +92,7 @@ def cmd_reach(a):
                 env.reset()
                 obs = settle(env, env.set_init_state(inits[k % len(inits)]), 30)
                 warm = int(rng.integers(0, a.warm + 1))
-                pol = Mover(env, text, "policy", fp)
+                pol = Mover(env, text, "wampolicy" if a.wam else "policy", fp)
                 obs, _ = pol.policy_steps(obs, warm)
                 state = env.get_sim_state()
                 grip = 1.0 if obs["robot0_gripper_qpos"][0] < 0.035 else -1.0     # fingers in: treat as closed
@@ -94,9 +106,13 @@ def cmd_reach(a):
                         r = m.move(obs0, target)
                         cmd, got = target - p0, eef(r.obs) - p0
                         cos = float(cmd @ got / (np.linalg.norm(cmd) * np.linalg.norm(got) + 1e-9))
+                        from vlmrl.wam.native import project_agentview
+                        uv = project_agentview(env, np.stack([target, eef(r.obs)]))     # the image-space error
+                        px = float(np.linalg.norm(uv[0] - uv[1]) * 128)                 # (pixels of a 128 frame)
                         _emit(a.out, {"kind": "reach", "suite": suite, "task": task_id, "state": k, "warm": warm,
                                       "target_kind": kind, "method": method, "dist": float(np.linalg.norm(cmd)),
                                       "error": r.error, "reached": r.reached, "steps": r.steps, "cos": cos,
+                                      "px_error": px,
                                       "calls": m.calls, "sec": time.time() - t0})
             env.close()
 
@@ -127,7 +143,7 @@ def cmd_waypoints(a):
             continue
         env, text, _ = libero_task(a.suite, task_id, a.seed)
         with h5py.File(path) as f:
-            demos = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[:a.demos]
+            demos = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[a.demo_start:a.demo_start + a.demos]
             recs = [(d, f["data"][d]["states"][0], f["data"][d]["obs/ee_pos"][:], f["data"][d]["actions"][:]) for d in demos]
         for d, s0, ee, act in recs:
             wps = waypoints(ee, act[:, 6], a.tol_rdp)
@@ -143,7 +159,7 @@ def cmd_waypoints(a):
                     for u in act:
                         obs = m._step(u)
                         steps += 1
-                elif method == "policy":
+                elif _unsteered(method):
                     obs, steps = m.policy_steps(obs, budget)
                 else:
                     for target, g in wps:
@@ -181,7 +197,7 @@ def _demo_moves(a, suite, task_name):
     env, _, _ = libero_task(base, tid, a.seed)
     out = []
     with h5py.File(os.path.join(a.hdf5_dir, base, f"{task_name}_demo.hdf5")) as f:
-        for d in sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[:a.demos]:
+        for d in sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[a.demo_start:a.demo_start + a.demos]:
             g = f["data"][d]
             env.reset()
             env.set_init_state(g["states"][0])
@@ -217,7 +233,7 @@ def cmd_scripted(a):
                     moves = pick_place_moves(env)
                 m = Mover(env, text, method, fp, replan=a.replan, max_steps=a.max_steps, strength=a.strength)
                 t0, steps, errs = time.time(), 0, []
-                if method == "policy":
+                if _unsteered(method):
                     obs, steps = m.policy_steps(obs, budget)
                 elif moves:
                     for target, g in moves:
@@ -247,7 +263,8 @@ def cmd_summarize(a):
             e = np.array([r["error"] for r in rs])
             print(f"{key}: n={len(rs)} error median {100 * np.median(e):.1f} cm mean {100 * e.mean():.1f} reached "
                   f"{np.mean([r['reached'] for r in rs]):.2f} cos {np.mean([r['cos'] for r in rs]):.2f} "
-                  f"steps {np.mean([r['steps'] for r in rs]):.0f}")
+                  f"steps {np.mean([r['steps'] for r in rs]):.0f}"
+                  + (f" image error median {np.median([r['px_error'] for r in rs]):.1f} px" if "px_error" in rs[0] else ""))
         else:
             print(f"{key}: n={len(rs)} success {np.mean([r['success'] for r in rs]):.2f} "
                   f"steps {np.mean([r['steps'] for r in rs]):.0f} sec/ep {np.mean([r['sec'] for r in rs]):.0f}")
@@ -270,6 +287,15 @@ def main():
         s.add_argument("--methods", nargs="+", default=["straight", "project", "sdedit_project", "guide", "policy"])
         s.add_argument("--tasks", type=int, nargs="*", default=[0])
         s.add_argument("--libero-root", default=None, help="a LIBERO tree other than Flex-π's submodule (LIBERO-PRO)")
+        s.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint instead of Flex-π (wam* methods)")
+        s.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+        s.add_argument("--wam-no-wrist", action="store_true", help="the WAM without its wrist camera input")
+        s.add_argument("--wam-guidance", type=float, default=1.0, help="classifier-free guidance on the steering")
+        s.add_argument("--wam-trust-base", default="none", help="wamtrust / wamproject: the policy projected (none / 3d)")
+        s.add_argument("--wam-q", type=float, default=None, help="the advantage quantile asked for (adv_input WAMs)")
+        s.add_argument("--wam-q-guidance", type=float, default=1.0)
+        s.add_argument("--demo-start", type=int, default=0, help="the first demonstration used (45: held out of "
+                                                                 "the WAM's data)")
     sp = sub.choices["policy"]
     sp.add_argument("--suite", default="libero_spatial")
     sp.add_argument("--trials", type=int, default=3)
