@@ -104,7 +104,7 @@ class Mover:
         assert method == "straight" or fp is not None, "Flex-π methods need fp="
         self.env, self.text, self.method, self.fp = env, instruction, method, fp
         self.radius = radius
-        tol = max(tol, radius) if method == "trust" else tol
+        tol = max(tol, radius) if method in ("trust", "wamtrust") else tol
         self.replan, self.tol, self.max_steps, self.grip_steps = replan, tol, max_steps, grip_steps
         self.strength, self.speed = strength, speed
         self.prompt = fp.prompt(instruction) if fp is not None else instruction
@@ -112,6 +112,7 @@ class Mover:
         self.success = False
         self.calls = 0
         self._prev = None                # the WAM's history: (frames, chunk) of the last chunk executed
+        self.record = None               # a list: every WAM chunk's (inputs, executed actions, hand after) appended
 
     def reset(self, grip: float = -1.0):
         self.grip, self.success, self.calls = grip, False, 0
@@ -121,6 +122,12 @@ class Mover:
     def wam(self) -> bool:
         """The native-chunk WAM executes the moves (``vlmrl.wam.native_wam.NativeWAMRuntime`` as ``fp``)."""
         return self.method.startswith("wam")
+
+    @property
+    def wam_grip_command(self) -> bool:
+        """The WAM's learned steering takes the grip with the target (one phase); its trust / project steering moves
+        first and sets the grip after, as Flex-π's methods do."""
+        return self.method in ("wam", "wam2d", "wampolicy")
 
     def _step(self, a):
         obs, _, done, _ = self.env.step(np.asarray(a, np.float64).tolist())
@@ -153,7 +160,10 @@ class Mover:
                     steps += 1
                     path.append(eef(obs))
                 self._prev, self._last_grip = (inp["frames"], np.asarray(chunk)), float(np.sign(run[-1][6]))
-                if until_reached and np.linalg.norm(target - eef(obs)) < self.tol and self._last_grip == grip:
+                if self.record is not None:
+                    self.record.append((inp, np.asarray(run), eef(obs)))
+                grip_ok = self._last_grip == grip or not self.wam_grip_command
+                if until_reached and np.linalg.norm(target - eef(obs)) < self.tol and grip_ok:
                     break
                 continue
             n = int(steps_for(np.linalg.norm(d), self.speed, self.fp.horizon))
@@ -169,7 +179,7 @@ class Mover:
         """``move`` as a generator of Flex-π chunk requests, so ``drive`` can batch many movers into one call."""
         target = np.asarray(target, np.float64)
         want = self.grip if grip is None else float(np.sign(grip) or self.grip)
-        if self.wam:                                       # the grip is part of the WAM's command
+        if self.wam and self.wam_grip_command:             # the grip is part of the WAM's learned command
             obs, steps, path = yield from self._run(obs, target, want, self.max_steps)
             self.grip = want
             err = float(np.linalg.norm(target - eef(obs)))

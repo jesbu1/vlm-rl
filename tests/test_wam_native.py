@@ -172,11 +172,24 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
                               max_chunks=2, tol_cm=1e9)
     assert info["reached"][1] and info["chunks"][1] == 1 and info["chunks"].max() <= 2      # no grip asked: reached
     assert all(r == (np.sign(e["past"][-1, 6]) == g) for r, e, g in zip(info["reached"], end, [1.0, 0.0, -1.0]) if g)
+    for proj in ("trust", "project"):                  # Flex-π's recipe on our chunks
+        c2 = w.policy(st, np.full((3, 3), 5.0), np.array([1.0, -1.0, 0.0]), "none", project=proj)
+        assert c2.shape == (3, 8, 7) and (c2[:2, :, 6] == [[1.0], [-1.0]]).all()
+    from vlmrl.flexpi.steer import GAIN, SPEED, steps_for
+    cp = w.policy(st, np.full((3, 3), 5.0), None, "none", project="project", seg=None)
+    nst = int(steps_for(np.linalg.norm([0.05] * 3), SPEED, 8))
+    assert np.allclose(cp[:, :nst, :3].sum(1) * GAIN, 0.05, atol=2e-3) and np.allclose(cp[:, nst:, :3], 0.0)
+    tr = []
+    end2, info2 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
+                                max_chunks=2, project="trust", trace=tr)
+    assert info2["chunks"].max() <= 3 and len(tr) >= 1 and all(len(t[0]) == len(t[1]) for t in tr)
     rt = NativeWAMRuntime(native_ckpt[0], device="cpu", policy_steps=2)
     reqs = [{**o, "prev": None} for o in obs[:2]] + [{**obs[2], "prev": (obs[0]["frames"], c[0])}]
     out = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wam2d"))
     assert len(out) == 3 and out[0].shape == (8, 7) and rt.horizon == 8
     assert len(rt.chunks(reqs, ["x"] * 3, None)) == 3                         # unsteered
+    tc = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wamtrust"))
+    assert len(tc) == 3 and (np.stack(tc)[..., 6] == 1.0).all()
 
 
 def test_native_wam_drives_the_libero_wam_env(native_shards, native_ckpt, tmp_path):

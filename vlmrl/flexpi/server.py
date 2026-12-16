@@ -577,6 +577,8 @@ def main():
     p.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint executing the moves (--method wam, "
                                                "wam2d or wampolicy) instead of Flex-π")
     p.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+    p.add_argument("--wam-trust-base", default="none", help="wamtrust / wamproject: the policy projected (none / 3d)")
+    p.add_argument("--wam-guidance", type=float, default=1.0)
     p.add_argument("--domain", default=None, help="render in a visual domain (vlmrl.flexpi.domain: R); default S")
     a = p.parse_args()
     from vlmrl.envs.remote import serve
@@ -584,7 +586,7 @@ def main():
     if a.wam:
         from vlmrl.wam.native_wam import NativeWAMRuntime
         add_paths(a.repo, a.libero_root)
-        fp = NativeWAMRuntime(a.wam, policy_steps=a.wam_steps)
+        fp = NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, trust_base=a.wam_trust_base, guidance=a.wam_guidance)
     else:
         fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
                     load_model=a.method != "straight")

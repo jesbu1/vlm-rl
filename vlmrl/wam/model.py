@@ -315,11 +315,13 @@ def _ddim(x, v, a, a_prev):
 
 @torch.no_grad()
 def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state, action=None, generator=None,
-           target=None, target2d=None, codes=None, guidance: float = 1.0):
+           target=None, target2d=None, codes=None, guidance: float = 1.0, x0_fn=None):
     """Deterministic DDIM. ``mode="world"``: ``action`` (normalized) is given clean -> (next latent, next state,
     success logit, None). ``mode="policy"``: the observation stays pure noise -> (None, None, None, move); steered by
     ``target`` / ``target2d`` / ``codes`` when given, with classifier-free ``guidance`` on them (1: none; > 1 follows
-    the steering more than the unsteered policy would: v = v_free + w (v_steered - v_free))."""
+    the steering more than the unsteered policy would: v = v_free + w (v_steered - v_free)). ``x0_fn``: edits the
+    policy's clean action estimate at every step (normalized; e.g. projected onto a commanded displacement), the
+    rest of the denoising then fitting the model's other channels to it."""
     steered = target is not None or target2d is not None or codes is not None
     cfg_on = mode == "policy" and steered and guidance != 1.0
     assert mode in ("world", "policy")
@@ -347,6 +349,10 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
         a_prev = ab[ts[i + 1]] if i + 1 < steps else torch.ones((), device=dev)
         if mode == "world":
             z, s = _ddim(z, vz, a_t, a_prev), _ddim(s, vs, a_t, a_prev)
+        elif x0_fn is not None:
+            x0, eps = a_t.sqrt() * a - (1 - a_t).sqrt() * va, (1 - a_t).sqrt() * a + a_t.sqrt() * va
+            x0 = x0_fn(x0)
+            a = a_prev.sqrt() * x0 + (1 - a_prev).sqrt() * eps if i + 1 < steps else x0
         else:
             a = _ddim(a, va, a_t, a_prev)
     if mode == "world":

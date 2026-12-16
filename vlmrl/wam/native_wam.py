@@ -163,10 +163,36 @@ class NativeWAM:
         t2 = np.concatenate([(uv - 0.5) * 2, g, np.ones_like(g)], 1).astype(np.float32)
         return None, torch.as_tensor(t2, device=self.dev)
 
+    def _projector(self, disp_cm, grip, radius_cm: float | None, seg: int | None):
+        """``x0_fn`` for ``sample``: the chunk's xyz projected (``vlmrl.flexpi.steer.project_env``, the OSC gain model)
+        onto the remaining displacement ``disp_cm`` (N, 3), or with ``radius_cm`` onto the ball of that radius around
+        it (trust: the chunk's own endpoint kept where it is inside), covered at a constant pace over ``steps_for`` its
+        length, then holding still; ``grip`` (N,) LIBERO's sign sets the gripper (None: the model's)."""
+        from vlmrl.flexpi.steer import GAIN, SPEED, Steer, project_env, steps_for, trust_target
+        disp = np.asarray(disp_cm, np.float64) / 100.0
+        n = steps_for(np.linalg.norm(disp, axis=1), SPEED, self.H)
+        hold = torch.as_tensor(np.arange(self.H)[None] >= n[:, None], device=self.dev)
+        g = None if grip is None else torch.as_tensor(np.asarray(grip, np.float32), device=self.dev)
+
+        def fn(x0):
+            a = x0.float() * self.a_std + self.a_mean
+            target = disp
+            if radius_cm is not None:
+                target = trust_target(a, Steer(disp=disp, n=n, method="trust", radius=radius_cm / 100.0, seg=seg))
+            a = project_env(a, target, n, GAIN, None, seg=seg)
+            a[..., :3] = a[..., :3].masked_fill(hold[..., None], 0.0)
+            if g is not None:                              # the commanded grip where there is one (0: the model's)
+                a[..., 6] = torch.where(g[:, None] != 0, g[:, None], a[..., 6])
+            return ((a - self.a_mean) / self.a_std).to(x0.dtype)
+        return fn
+
     @torch.no_grad()
     def policy(self, states: list[dict], disp_cm=None, grip=None, mode: str = "3d", steps: int | None = None,
-               unconditional: bool = False) -> np.ndarray:
-        """Chunks (N, H, 7) of native actions (arm clipped to [-1, 1], gripper -1 / +1)."""
+               unconditional: bool = False, project: str | None = None, radius_cm: float = 3.0,
+               seg: int | None = 8) -> np.ndarray:
+        """Chunks (N, H, 7) of native actions (arm clipped to [-1, 1], gripper -1 / +1). ``project``: ``trust`` /
+        ``project`` the chunks onto the remaining displacement while they are sampled (Flex-π's recipe; ``mode``
+        then chooses the policy underneath: ``none`` unsteered, ``3d`` / ``2d`` steered as well)."""
         out = []
         for i in range(0, len(states), self.bs):
             ss = states[i:i + self.bs]
@@ -174,10 +200,14 @@ class NativeWAM:
             if unconditional:
                 text = torch.zeros_like(text)
             sl = slice(i, i + self.bs)
-            t3, t2 = self.targets(ss, None if disp_cm is None else np.asarray(disp_cm)[sl],
-                                  None if grip is None else np.asarray(grip)[sl], mode)
+            d = None if disp_cm is None else np.asarray(disp_cm)[sl]
+            g = None if grip is None else np.asarray(grip)[sl]
+            t3, t2 = self.targets(ss, d, g, mode)
+            fn = None
+            if project is not None:
+                fn = self._projector(d, g, radius_cm if project == "trust" else None, seg)
             _, _, _, a = sample(self.model, self.ab, steps or self.policy_steps, "policy", text, hist, past, st,
-                                generator=self.gen, target=t3, target2d=t2, guidance=self.guidance)
+                                generator=self.gen, target=t3, target2d=t2, guidance=self.guidance, x0_fn=fn)
             out.append((a * self.a_std + self.a_mean).cpu().numpy())
         a = np.concatenate(out).astype(np.float32)
         a[..., :6] = np.clip(a[..., :6], -1, 1)
@@ -210,35 +240,54 @@ class NativeWAM:
 
 
 def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: str = "3d", tol_cm: float = 1.5,
-                  max_chunks: int = 4) -> tuple[list[dict], dict]:
+                  max_chunks: int = 4, project: str | None = None, radius_cm: float = 3.0, seg: int | None = 8,
+                  trace: list | None = None) -> tuple[list[dict], dict]:
     """Execute one VLM move per state in imagination: the steered policy and the world mode in a closed loop, each
     chunk re-conditioned on the remaining displacement to ``targets_cm`` (N, 3; world, cm), ``grips`` (N,) LIBERO's
-    sign (0: keep). Returns the final states and per-state ``chunks`` done, ``reached`` and the last chunk's
-    ``success_prob`` / ``value``."""
+    sign (0: keep). ``project`` (``trust`` / ``project``): the chunks projected onto the remaining displacement as the
+    simulator's ``wamtrust`` / ``wamproject`` movers do: move with the gripper as it is until within the tolerance
+    (trust: at least ``radius_cm``), then one chunk setting the new grip. ``trace``: a list that gets every chunk's
+    (state indices, chunks, next states). Returns the final states and per-state ``chunks`` done, ``reached`` and the
+    last chunk's ``success_prob`` / ``value``."""
     targets_cm = np.asarray(targets_cm, np.float64)
     grips = np.asarray(grips, np.float32)
     live = list(range(len(states)))
     states = list(states)
     n = np.zeros(len(states), int)
     reached = np.zeros(len(states), bool)
-    for _ in range(max_chunks):
-        if not live:
-            break
+    tol = max(tol_cm, radius_cm) if project == "trust" else tol_cm
+    cur = np.array([np.sign(s["past"][-1, 6]) or -1.0 for s in states], np.float32)     # the gripper as commanded
+    phase1 = cur if project is not None else grips
+
+    def run(live, g):
         ss = [states[i] for i in live]
         disp = targets_cm[live] - np.stack([s["state"][NATIVE_HAND] for s in ss])
-        chunks = wam.policy(ss, disp, grips[live], mode)
+        chunks = wam.policy(ss, disp, g, mode, project=project, radius_cm=radius_cm, seg=seg)
         nxt, _ = wam.world(ss, chunks)
-        still = []
+        if trace is not None:
+            trace.append((list(live), chunks, nxt))
         for k, i in enumerate(live):
             states[i] = nxt[k]
             n[i] += 1
-            d = np.linalg.norm(targets_cm[i] - nxt[k]["state"][NATIVE_HAND])
-            grip_ok = grips[i] == 0 or np.sign(chunks[k][-1, 6]) == np.sign(grips[i])
-            if d < tol_cm and grip_ok:
+        return chunks
+
+    for _ in range(max_chunks):
+        if not live:
+            break
+        chunks = run(live, phase1[live])
+        still = []
+        for k, i in enumerate(live):
+            d = np.linalg.norm(targets_cm[i] - states[i]["state"][NATIVE_HAND])
+            grip_ok = project is not None or grips[i] == 0 or np.sign(chunks[k][-1, 6]) == np.sign(grips[i])
+            if d < tol and grip_ok:
                 reached[i] = True
             else:
                 still.append(i)
         live = still
+    if project is not None:                                # then the grip, where the move changes it
+        change = [i for i in range(len(states)) if grips[i] != 0 and grips[i] != cur[i]]
+        if change:
+            run(change, grips[change])
     return states, {"chunks": n, "reached": reached, "success_prob": np.array([s["success"] for s in states]),
                     "value": np.array([s["value"] for s in states])}
 
@@ -249,8 +298,12 @@ class NativeWAMRuntime:
     answers a batch, steered by the requests' displacements (``Steer.disp``, m) and grips per the method."""
 
     def __init__(self, checkpoint: str | None, device: str | None = None, policy_steps: int = 10, seed: int = 0,
-                 horizon: int | None = None, size: int | None = None, no_wrist: bool = False, guidance: float = 1.0):
-        """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``."""
+                 horizon: int | None = None, size: int | None = None, no_wrist: bool = False, guidance: float = 1.0,
+                 trust_base: str = "none"):
+        """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``.
+        ``trust_base``: the policy the ``wamtrust`` / ``wamproject`` methods project (``none``: unsteered; ``3d``:
+        steered toward the command too)."""
+        self.trust_base = trust_base
         self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed, no_wrist=no_wrist,
                              guidance=guidance) if checkpoint else None
         self.horizon = self.wam.H if self.wam else int(horizon)
@@ -285,6 +338,9 @@ class NativeWAMRuntime:
             return list(w.policy(states, mode="none"))
         disp = np.asarray(steer.disp, np.float64) * 100.0
         grip = np.zeros(len(states)) if steer.grip is None else np.asarray(steer.grip, np.float32)
+        if method in ("wamtrust", "wamproject"):
+            return list(w.policy(states, disp, grip, self.trust_base, project=method[3:],
+                                 radius_cm=100.0 * float(getattr(steer, "radius", 0.03)), seg=steer.seg))
         return list(w.policy(states, disp, grip, "2d" if method == "wam2d" else "3d"))
 
 
