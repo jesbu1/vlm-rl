@@ -223,7 +223,9 @@ def _mover_exec(env, state, text, fp, target, grip: float, radius: float = 0.03,
         return o
 
     mover._step = recording
-    mover.move(obs, target)
+    from vlmrl.flexpi.cond import lora_off
+    with lora_off(fp.model):                          # the deployed policy: Flex-π as released (adapters are imagination's)
+        mover.move(obs, target)
     obs_list = seen[::stride][:frames]
     obs_list += [seen[-1]] * (frames - len(obs_list))
     return obs_list, np.stack([eef(o) for o in seen])
@@ -300,7 +302,9 @@ def cmd_sim(a):
                     else:
                         frames = fp.imagine([inp], [prompt], samples=2)["frames"]
                         if method == "trust":
-                            chunks = fp.chunks([inp, inp], [prompt, prompt], cmd)
+                            from vlmrl.flexpi.cond import lora_off
+                            with lora_off(fp.model):
+                                chunks = fp.chunks([inp, inp], [prompt, prompt], cmd)
                     sec = time.time() - t0
                     real = []
                     for j in range(2):
