@@ -1,0 +1,31 @@
+# LIBERO image for cloud jobs: the training image (trainer + vLLM environments, this repo) plus the Flex-π / LIBERO
+# environment layer of the Flex-π image (docker/Dockerfile.flexpi): its Python 3.10 environment (LIBERO, robosuite 1.4,
+# MuJoCo 3.3.2), Flex-π's repo, a LIBERO-PRO tree, and a LIBERO-PLUS tree. One job then runs the simulator server
+# (vlmrl.flexpi.server, in /opt/venv-flexpi), vLLM and the trainer: LIBERO evaluations and online RL without a
+# workstation (scripts/libero_job.sh). Flex-π's run metadata (config, dataset statistics, camera intrinsics) is baked
+# in so the straight-line server starts without weights; Flex-π's weights (trust steering) and demonstrations (RL
+# starts) come from object storage at run time. docker/build_libero.sh assembles the context:
+#   flexpi-libero/     config.yaml, dataset_stats.json, camera_intrinsics.json of the released LIBERO checkpoint
+#   LIBERO-plus/       a LIBERO-PLUS tree with its assets
+ARG BASE
+ARG FLEXPI
+FROM ${FLEXPI} AS flexpi
+
+FROM ${BASE}
+ARG PY310=cpython-3.10.19-linux-x86_64-gnu
+COPY --from=flexpi /opt/python/${PY310} /opt/python/${PY310}
+COPY --from=flexpi /opt/venv-flexpi /opt/venv-flexpi
+COPY --from=flexpi /opt/flex-pi /opt/flex-pi
+COPY --from=flexpi /opt/LIBERO-PRO /opt/LIBERO-PRO
+COPY --from=flexpi /root/.cache/huggingface /root/.cache/huggingface
+COPY flexpi-libero /opt/flexpi-libero
+COPY LIBERO-plus /opt/LIBERO-plus
+RUN mkdir -p /opt/flexpi-libero/checkpoints/weights \
+    && /opt/venv-flexpi/bin/python -c "import mujoco, robosuite; assert mujoco.__version__ == '3.3.2', mujoco.__version__"
+ENV FLEXPI_PY=/opt/venv-flexpi/bin/python \
+    FLEXPI_REPO=/opt/flex-pi \
+    FLEXPI_RUN=/opt/flexpi-libero \
+    LIBERO_PRO=/opt/LIBERO-PRO \
+    LIBERO_PLUS=/opt/LIBERO-plus \
+    PYOPENGL_PLATFORM=egl \
+    DIFFSYNTH_SKIP_DOWNLOAD=true

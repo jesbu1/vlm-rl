@@ -1,0 +1,129 @@
+# Mid-training the steering VLM
+
+The VLM that steers our low-level policy (Qwen3.5-4B, LoRA on the MLPs; turn-level hand moves in cm + grip, see
+[LIBERO](../environments/libero.md)) is cloned from templated demonstrations and then RL-trained. This track asks
+which **mid-training** before that, if any, makes it reason and steer best and transfer furthest, starting with
+EgoLAP-style motion-level reasoning generated from simulator data, and measuring what it costs in general skills.
+
+## Why simulator data, and its risks
+
+The simulator gives dense, exact and free labels: object poses, contacts, grasps, which goal predicates hold, the
+next subgoal, success. The risks: simulator-specific visuals (tested by the visual domain R), templated language,
+forgetting general skills (tested by general spatial benchmarks), and leakage of held-out tasks (excluded by rule).
+Amazon FAR's Ora-BF16 (Qwen3.5-9B mid-trained on robot data) was worse zero-shot on our protocol than its base, and
+its own report shows RoboSpatial down 19 points: mid-training can hurt.
+
+## EgoLAP's motion-level reasoning (Zha et al. 2026)
+
+EgoLAP pairs each language action ("move forward 5 cm, move left 2 cm, close gripper", one second of hand motion)
+with a short **motion rationale**: a concrete end-effector-object relation with its contact or support evidence,
+what the next motion must achieve physically, and the motion in direction words, without copying the magnitudes.
+Their labels come from Gemini given the frames, the true action and the recent action history. Findings that shape
+ours:
+
+- motion-level reasoning lifts language actions most (real-world progress 44.5% to 80.1%; simulation zero-shot 16.4%
+  to 38.3% with human data);
+- an ECoT-style composite (subtask, object boxes, visual trace) in front of the action **hurts** (5.3%), and stacked
+  in front of motion reasoning caps it (14.4% vs 38.3%): our perception targets are separate samples, never in the
+  command chain;
+- GRPO that samples rationales never seen in training did worse than sampling actions only.
+
+## The data
+
+**Tasks and demonstrations** (`vlmrl/midtrain/tasks.py`, enforced on every episode when a corpus is built): the 122
+training tasks of the five standard suites, demonstrations 0-44. Never: the held-out tasks (libero_spatial and
+libero_object 7-9), any LIBERO-PRO or LIBERO-PLUS suite, demonstrations 45-49 (the probes'), and the two libero_90
+tasks whose goal equals a held-out task's in another scene (52 and 53: the milk / the orange juice into the basket).
+
+**Collection** (`scripts/midtrain_collect.py`, against the simulator server with the straight-line controller): the
+waypoint expert of every demonstration through the exact text protocol, each turn with the exact scene facts
+(`vlmrl/flexpi/facts.py`). Two sources:
+
+| source | what | coverage | observation distribution |
+|---|---|---|---|
+| `demos` | each turn of the expert's plan along the recorded demonstration (`libero_sim.demo_plan`: its waypoints, at most 15 cm per move) starts from the recorded state there, restored and rendered (no physics); the command is the displacement to where the demonstration is at the turn's end | every demonstration succeeds: all 122 tasks, articulated ones too | the demonstration's hand orientation; "Last move" is the recorded displacement |
+| `straight` | the same expert executed by the straight-line controller from the demonstration's initial scene, as behaviour cloning and the evaluations run | fails where a task needs a rotation or a contact (drawers, the stove) | exactly the evaluation's |
+
+Scene facts per turn (never shown to the policy): every goal entity of the BDDL goal (`on` / `in` objects and
+targets, the region or fixture of `open` / `close` / `turnon` / `turnoff`) with its position (world, the move frame,
+the agentview image) and image box (its geoms' bounding boxes, projected), whether the fingers touch it and both
+finger pads hold it, how far it was lifted, each goal predicate's truth, and success. The server's `"all_goals"`
+start option also lists the articulated entities in the object lines (only tasks with such goals change; every
+evaluation task is pick-and-place).
+
+## The targets
+
+**Motion rationales** (`vlmrl/midtrain/reasoning.py`, the protocol's `reason=motion`): three sentences, then the JSON
+move on the last line. The active goal is the one about the held object, else the unsatisfied one the move brings
+the hand closest to; its phase (approach, align, descend, grasp, lift, carry, lower, release, retreat; reach, grip,
+actuate, let go for drawers and knobs) follows from the gripper, the contacts and the move. For example, carrying:
+
+> The akita black bowl is held between the closed fingers, off the table. The plate is about 17 cm away: below,
+> nearer the camera and to the right. It is over the plate and has to come down onto it. Move the hand mostly toward
+> the camera, a little down, keeping the gripper closed.
+> `{"dx": 0.4, "dy": -6.7, "dz": -2.2, "grip": "close"}`
+
+The system prompt asks for the three sentences before the JSON. Phrasings vary by a seeded choice of two per
+sentence.
+
+**Perception targets** (`vlmrl/midtrain/perception.py`), question-answer samples on the protocol's own frames:
+goal-entity points and boxes and the gripper's point in Qwen-VL's grounding format (0-1000 coordinates), holding /
+touching / predicate yes-no questions, the next subgoal in words, and success.
+
+**General replay** (`scripts/midtrain_replay.py`): first turns of single-image samples from The Cauldron's subsets
+not built on COCO images (TextVQA, TextCaps, CLEVR, AI2D, ScienceQA, ChartQA, IconQA), so CV-Bench's COCO images stay
+unseen.
+
+## Paradigms
+
+Everything but the mid-training is fixed: the same stage B clone, the same evaluation.
+
+| | stage A (mid-training) | stage B (the clone) |
+|---|---|---|
+| M0 | none | the 14 RL tasks' straight-line transcripts with motion reasoning: 60 steps of 640 turns at lr 5e-5 (the behaviour-cloning recipe's scale) |
+| M1 | the 122 tasks' transcripts with motion reasoning (both sources, successful episodes) | as M0 |
+| M2 | M1 + perception samples | as M0 |
+| M3 | M2 + general replay | as M0 |
+| M0-answer | none | the same transcripts, answer only (today's recipe) |
+| M1-answer | the 122 tasks' transcripts, answer only | as M0-answer |
+
+M1-answer separates "more tasks" from "reasoning".
+
+## Evaluation
+
+1. **Zero-shot steering, fixed executor:** the straight-line controller (cheap, deterministic) for every paradigm,
+   Flex-π `trust` for the finalists: the main set (training tasks, held out, LIBERO-PRO positions / objects /
+   language; 192 episodes) and LIBERO-PLUS (96; `configs/libero/plus_tasks.json`).
+2. **Visual domain gap:** the same main set rendered in domain R (`vlmrl/flexpi/domain.py`: camera moved and turned,
+   amber light, tinted surfaces; outside LIBERO-PLUS's perturbations). Simulator mid-training that overfits the
+   simulator's look loses more here.
+3. **As an RL starting point:** a short GRPO run from each of the top two, reasoning on (the LIBERO RL setup, plateau
+   rule).
+4. **Forgetting:** CV-Bench (2,638 questions) and RoboSpatial-Home (350) for the base model, after stage A and after
+   stage B (`scripts/midtrain_forgetting.py`).
+
+## Running it
+
+```bash
+# collection (the simulator server in Flex-π's environment, straight-line controller, no Flex-π model)
+python -m vlmrl.flexpi.server $FP --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --method straight --workers 8 --port 8795
+python scripts/midtrain_collect.py --url http://localhost:8795 --source demos --out <data>/demos
+python scripts/midtrain_collect.py --url http://localhost:8795 --source straight --out <data>/straight
+
+# stage A (M1) and stage B, dataset SFT without a simulator (configs/experiment/libero_midtrain.yaml)
+python scripts/train.py experiment=libero_midtrain "sft.episodes=[<data>/demos,<data>/straight]" out_dir=runs/mid_a1
+python scripts/train.py experiment=libero_midtrain "sft.episodes=[<data>/straight]" \
+    "sft.tasks=[libero_spatial:0-6,libero_object:0-6]" sft_steps=60 init_adapter=runs/mid_a1/ckpt_sft out_dir=runs/mid_m1
+# M2 / M3: + sft.perception=0.5, + "sft.replay=[<replay>]" sft.replay_frac=0.2; answer only: sft.reason=none
+
+# evaluations: main set, LIBERO-PLUS and the main set in domain R, straight-line executor
+REASON=motion scripts/libero_job.sh runs/mid_evals main,plus,main_R m1=runs/mid_m1/ckpt_sft base=base
+python scripts/midtrain_forgetting.py eval --bench <bench> --adapters base=base m1=runs/mid_m1/ckpt_sft --out f.json
+```
+
+On AWS Batch, `docker/Dockerfile.libero` (built by `docker/build_libero.sh`) adds the Flex-π / LIBERO environment and
+a LIBERO-PLUS tree to the training image, so one job runs the server, vLLM and the evaluations.
+
+## Results
+
+(In progress.)

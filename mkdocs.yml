@@ -100,6 +100,7 @@ nav:
       - AWS Batch (GPU containers): training/batch.md
       - Experiment log: training/experiments.md
       - "VLM-RL through a WAM": training/wam_rl.md
+      - "Mid-training the steering VLM": training/midtraining.md
   - Code as policy:
       - "ASPIRE on Metaworld": harness/aspire.md
       - "X-as-Policies: policy code and RL": harness/x_as_policies.md
