@@ -106,9 +106,16 @@ class Mover:
         self.grip = -1.0
         self.success = False
         self.calls = 0
+        self._prev = None                # the WAM's history: (frames, chunk) of the last chunk executed
 
     def reset(self, grip: float = -1.0):
         self.grip, self.success, self.calls = grip, False, 0
+        self._prev = None
+
+    @property
+    def wam(self) -> bool:
+        """The native-chunk WAM executes the moves (``vlmrl.wam.native_wam.NativeWAMRuntime`` as ``fp``)."""
+        return self.method.startswith("wam")
 
     def _step(self, a):
         obs, _, done, _ = self.env.step(np.asarray(a, np.float64).tolist())
@@ -132,6 +139,18 @@ class Mover:
                 steps += 1
                 path.append(eef(obs))
                 continue
+            if self.wam:                                   # one whole chunk per request, steered by what remains
+                inp = self.fp.inputs_from_libero(obs, self.env)
+                chunk = yield ({**inp, "prev": self._prev}, self.prompt, d, self.fp.horizon, grip)
+                run = np.asarray(chunk)[:budget - steps]
+                for a in run:
+                    obs = self._step(a)
+                    steps += 1
+                    path.append(eef(obs))
+                self._prev, self._last_grip = (inp["frames"], np.asarray(chunk)), float(np.sign(run[-1][6]))
+                if until_reached and np.linalg.norm(target - eef(obs)) < self.tol and self._last_grip == grip:
+                    break
+                continue
             n = int(steps_for(np.linalg.norm(d), self.speed, self.fp.horizon))
             n = min(n, budget - steps) if not until_reached else n
             chunk = yield (self.fp.inputs_from_libero(obs, self.env), self.prompt, d, n, grip)
@@ -145,6 +164,11 @@ class Mover:
         """``move`` as a generator of Flex-π chunk requests, so ``drive`` can batch many movers into one call."""
         target = np.asarray(target, np.float64)
         want = self.grip if grip is None else float(np.sign(grip) or self.grip)
+        if self.wam:                                       # the grip is part of the WAM's command
+            obs, steps, path = yield from self._run(obs, target, want, self.max_steps)
+            self.grip = want
+            err = float(np.linalg.norm(target - eef(obs)))
+            return MoveResult(obs, steps, err, err < max(self.tol, 0.02), self.success, path)
         obs, steps, path = yield from self._run(obs, target, self.grip, self.max_steps)
         err = float(np.linalg.norm(target - eef(obs)))
         if want != self.grip:
@@ -158,12 +182,17 @@ class Mover:
         return drive({0: self}, {0: self.move_gen(obs, target, grip)})[0]
 
     def policy_steps(self, obs, n: int, replan: int = 10):
-        """Flex-π's own policy for ``n`` steps (its standard eval loop: replan every ``replan``)."""
+        """Flex-π's own policy for ``n`` steps (its standard eval loop: replan every ``replan``); the WAM's unsteered
+        policy (``wam*`` methods) executes whole chunks with its history."""
         steps = 0
         while steps < n and not self.success:
             inp = self.fp.inputs_from_libero(obs, self.env)
+            if self.wam:
+                inp = {**inp, "prev": self._prev}
             chunk = self.fp.chunks([inp], [self.prompt])[0]
             self.calls += 1
+            if self.wam:
+                self._prev, replan = (inp["frames"], np.asarray(chunk)), len(chunk)
             for a in chunk[:min(replan, n - steps)]:
                 obs = self._step(a)
                 steps += 1
@@ -190,7 +219,7 @@ def drive(movers: dict, gens: dict) -> dict:
         ks = list(reqs)
         m = movers[ks[0]]
         r = [reqs[k] for k in ks]
-        steer = None if m.method == "policy" else Steer(
+        steer = None if m.method in ("policy", "wampolicy") else Steer(
             disp=np.stack([x[2] for x in r]), n=np.array([x[3] for x in r]), grip=np.array([x[4] for x in r]),
             method=m.method, strength=m.strength, seg=m.replan, radius=m.radius)
         chunks = m.fp.chunks([x[0] for x in r], [x[1] for x in r], steer)
@@ -282,6 +311,18 @@ def expert_step(ee: np.ndarray, grip: np.ndarray, t: int, max_move: float = 0.15
         i = t + int(far[0])
         p = ee[i]
     return np.asarray(p - ee[t], np.float64), float(g), int(i)
+
+
+def goal_entities(env) -> tuple[str | None, str | None]:
+    """The BDDL goal's first object and its target (``(On|In obj target)``; a one-argument predicate, e.g. ``(Open
+    drawer)``: that object and no target)."""
+    for g in env.env.parsed_problem["goal_state"]:
+        g = [str(x) for x in g]
+        if len(g) >= 3:
+            return g[1], (g[2] if g[0].lower() in ("on", "in") else None)
+        if len(g) == 2:
+            return g[1], None
+    return None, None
 
 
 def pick_place_goals(env) -> list[tuple[str, str]]:

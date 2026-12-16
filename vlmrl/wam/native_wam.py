@@ -1,0 +1,278 @@
+"""The native-chunk WAM (``WAMConfig.chunk > 1``, trained on ``vlmrl.wam.native`` traces) as the steered low-level
+policy and as the imaginer of its own steered execution.
+
+* ``NativeWAM``: batched policy chunks (``policy``: steered by a 3-D hand target, an agentview point, or unsteered)
+  and world steps (``world``: a chunk -> the next frames, hand / fingers / goal objects, success, value) on per-episode
+  states (``init`` from observations, ``observe`` with real ones, ``advance`` with imagined ones).
+* ``NativeWAMRuntime``: the same model behind the interface ``vlmrl.flexpi.libero_sim.Mover`` and the simulator server
+  use for Flex-π (``inputs_from_libero``, ``prompt``, ``chunks``, ``horizon``): methods ``wam`` (3-D target),
+  ``wam2d`` (the target's agentview point) and ``wampolicy`` (unsteered) execute VLM moves as closed loops of steered
+  chunks in the real simulator.
+* ``imagine_moves``: the same closed loop in imagination: each chunk re-conditioned on the remaining displacement,
+  the world mode supplying the next observation, until the predicted hand is within ``tol`` of the target (and the
+  gripper commanded as asked) or ``max_chunks`` are done.
+
+Positions are LIBERO's world frame: the hand and objects in cm, displacements in m where the Mover's API has them.
+Grip: LIBERO's sign (+1 close, -1 open) on the outside; the model's target input uses +1 open (``goal_target``).
+"""
+from __future__ import annotations
+
+from typing import Sequence
+
+import numpy as np
+import torch
+
+from vlmrl.wam.model import VAE, VAEConfig, WAMConfig, WAMDiT, alpha_bars, sample
+from vlmrl.wam.native import downsample, project_agentview, proprio
+from vlmrl.wam.train import NATIVE_HAND, NATIVE_PAD, goal_target
+
+
+def _project(cam: dict, points_world) -> np.ndarray:
+    """``project_agentview`` from saved camera parameters (``camera_params``)."""
+    c = (np.asarray(points_world, np.float64).reshape(-1, 3) - cam["pos"]) @ cam["mat"]
+    z = np.maximum(-c[:, 2], 1e-6)
+    return np.stack([0.5 + cam["f"] * c[:, 0] / z, 0.5 - cam["f"] * c[:, 1] / z], 1).astype(np.float32)
+
+
+def camera_params(env) -> dict:
+    """The agentview camera's pose and focal length (frame heights), for projecting targets later."""
+    sim = env.env.sim
+    cid = sim.model.camera_name2id("agentview")
+    return {"pos": np.asarray(sim.data.cam_xpos[cid], np.float64).copy(),
+            "mat": np.asarray(sim.data.cam_xmat[cid], np.float64).reshape(3, 3).copy(),
+            "f": 0.5 / np.tan(np.deg2rad(float(sim.model.cam_fovy[cid])) / 2)}
+
+
+def libero_inputs(obs: dict, env, names: Sequence[str | None], size: int = 128) -> dict:
+    """What the WAM needs from a LIBERO observation (``OffScreenRenderEnv`` with agentview and wrist images): both
+    frames upright at ``size``, the 14-D state (hand, axis-angle, fingers, goal object and target, cm) and the camera."""
+    from vlmrl.flexpi.libero_sim import entity_pos
+    hand, aa, fingers = proprio(obs)
+    objs = np.full((2, 3), np.nan, np.float32)
+    for i, n in enumerate(names):
+        if n:
+            try:
+                objs[i] = np.asarray(entity_pos(env, n)) * 100.0
+            except (KeyError, AttributeError):
+                pass
+    frames = [downsample(np.ascontiguousarray(obs[k][::-1]), size) for k in ("agentview_image", "robot0_eye_in_hand_image")]
+    return {"frames": frames, "state": np.r_[hand, aa, fingers, objs.reshape(-1)].astype(np.float32),
+            "cam": camera_params(env)}
+
+
+class NativeWAM:
+    """Batched chunk WAM over a checkpoint from ``train_wam(native=True)``. An episode state is a dict: ``z`` the
+    latent history [K, M, C, h, w] (normalized; the last is the current observation), ``past`` the previous chunk
+    [L, 7] (raw), ``state`` the 14-D state (raw), ``text``, ``frame`` (the current agentview, uint8), ``cam``."""
+
+    def __init__(self, checkpoint: str | dict, device: str | None = None, sample_steps: int = 10, policy_steps: int = 10,
+                 seed: int = 0, batch: int = 256):
+        ck = torch.load(checkpoint, map_location="cpu", weights_only=False) if isinstance(checkpoint, str) else checkpoint
+        self.dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.cfg = WAMConfig(**ck["model_cfg"])
+        assert self.cfg.chunk > 1, "not a native-chunk checkpoint"
+        self.model = WAMDiT(self.cfg).to(self.dev).eval().requires_grad_(False)
+        self.model.load_state_dict(ck["model"])
+        self.vae = VAE(VAEConfig(**ck["vae_cfg"])).to(self.dev).eval().requires_grad_(False)
+        self.vae.load_state_dict(ck["vae_state"])
+        st = ck["stats"]
+        T = lambda x: torch.as_tensor(np.asarray(x, np.float32), device=self.dev)
+        self.z_mean, self.z_std = float(st["latent_mean"]), float(st["latent_std"])
+        self.s_mean, self.s_std, self.a_mean, self.a_std = (T(st[k]) for k in ("state_mean", "state_std", "action_mean",
+                                                                             "action_std"))
+        self.text_table, self.text_model = ck["text_table"], ck.get("train_cfg", {}).get("text_model")
+        self.ab = alpha_bars(self.cfg, self.dev)
+        self.sample_steps, self.policy_steps, self.bs = sample_steps, policy_steps, batch
+        self.size = self.vae.cfg.image_size
+        self.gen = torch.Generator(device=self.dev).manual_seed(seed)
+        self.H = self.cfg.chunk
+
+    # ------------------------------------------------------------------ encoding
+    def text(self, instruction: str) -> np.ndarray:
+        if instruction not in self.text_table:
+            from vlmrl.wam.text import embed_texts
+            self.text_table[instruction] = embed_texts([instruction], self.text_model)[0]
+        return np.asarray(self.text_table[instruction], np.float32)
+
+    @torch.no_grad()
+    def encode(self, frames: Sequence[Sequence[np.ndarray]]) -> torch.Tensor:
+        """Per observation, one uint8 frame per camera -> normalized latents [N, M, C, h, w] ([N, C, h, w], M = 1)."""
+        M = self.cfg.cameras
+        flat = [np.asarray(f[m], np.uint8) for f in frames for m in range(M)]
+        out = []
+        for i in range(0, len(flat), self.bs):
+            x = torch.from_numpy(np.stack(flat[i:i + self.bs])).to(self.dev).permute(0, 3, 1, 2).float() / 255
+            out.append((self.vae.encode(x)[0] - self.z_mean) / self.z_std)
+        z = torch.cat(out)
+        return z.view(len(frames), M, *z.shape[1:]) if M > 1 else z
+
+    @torch.no_grad()
+    def decode(self, z: torch.Tensor) -> list[np.ndarray]:
+        """The agentview frames (uint8) of normalized latents [N, M, C, h, w] (or [N, C, h, w])."""
+        z = z[:, 0] if self.cfg.cameras > 1 else z
+        x = self.vae.decode(z * self.z_std + self.z_mean).clamp(0, 1)
+        return list((x.permute(0, 2, 3, 1) * 255).round().byte().cpu().numpy())
+
+    # ------------------------------------------------------------------ states
+    def init(self, obs: Sequence[dict], instructions: Sequence[str]) -> list[dict]:
+        """Episode states from observations (``libero_inputs`` dicts); the history is padded with the first frame."""
+        z = self.encode([o["frames"] for o in obs])
+        K = self.cfg.history
+        return [{"z": zi[None].repeat(K, *[1] * zi.dim()), "past": np.tile(NATIVE_PAD, (self.H, 1)),
+                 "state": np.asarray(o["state"], np.float32), "text": self.text(t), "frame": np.asarray(o["frames"][0]),
+                 "cam": o.get("cam"), "success": 0.0, "value": 0.0}
+                for zi, o, t in zip(z, obs, instructions)]
+
+    def _push(self, s: dict, z_next: torch.Tensor, chunk: np.ndarray, state_raw: np.ndarray, frame, success=0.0,
+              value=0.0) -> dict:
+        return {**s, "z": torch.cat([s["z"][1:], z_next[None]]), "past": np.asarray(chunk, np.float32),
+                "state": np.asarray(state_raw, np.float32), "frame": frame, "success": float(success),
+                "value": float(value)}
+
+    def observe(self, states: list[dict], chunks, obs: Sequence[dict]) -> list[dict]:
+        """Advance states with real observations after the executed chunks."""
+        z = self.encode([o["frames"] for o in obs])
+        return [self._push(s, zi, c, o["state"], np.asarray(o["frames"][0])) for s, zi, c, o in zip(states, chunks, obs, )]
+
+    def _batch(self, states):
+        hist = torch.stack([s["z"] for s in states])
+        past = (torch.as_tensor(np.stack([s["past"] for s in states]), device=self.dev) - self.a_mean) / self.a_std
+        st = (torch.as_tensor(np.stack([s["state"] for s in states]), device=self.dev) - self.s_mean) / self.s_std
+        st = torch.nan_to_num(st)
+        text = torch.as_tensor(np.stack([s["text"] for s in states]), device=self.dev)
+        return hist, past[:, None], st, text
+
+    # ------------------------------------------------------------------ the two modes
+    def targets(self, states, disp_cm=None, grip=None, mode: str = "3d"):
+        """Steering inputs: ``disp_cm`` (N, 3) the remaining hand displacement (world, cm), ``grip`` (N,) LIBERO's
+        sign (0: none); ``mode`` 3d / 2d (the target's agentview point, from each state's camera) / none."""
+        N = len(states)
+        if mode == "none" or disp_cm is None:
+            return None, None
+        g = -np.sign(np.asarray(grip if grip is not None else np.zeros(N), np.float32)).reshape(-1, 1)
+        if mode == "3d":
+            return torch.as_tensor(goal_target(np.asarray(disp_cm, np.float32), g), device=self.dev), None
+        hand = np.stack([s["state"][NATIVE_HAND] for s in states]) / 100.0
+        uv = np.stack([_project(s["cam"], h + d / 100.0)[0] for s, h, d in zip(states, hand, np.asarray(disp_cm))])
+        t2 = np.concatenate([(uv - 0.5) * 2, g, np.ones_like(g)], 1).astype(np.float32)
+        return None, torch.as_tensor(t2, device=self.dev)
+
+    @torch.no_grad()
+    def policy(self, states: list[dict], disp_cm=None, grip=None, mode: str = "3d", steps: int | None = None,
+               unconditional: bool = False) -> np.ndarray:
+        """Chunks (N, H, 7) of native actions (arm clipped to [-1, 1], gripper -1 / +1)."""
+        out = []
+        for i in range(0, len(states), self.bs):
+            ss = states[i:i + self.bs]
+            hist, past, st, text = self._batch(ss)
+            if unconditional:
+                text = torch.zeros_like(text)
+            sl = slice(i, i + self.bs)
+            t3, t2 = self.targets(ss, None if disp_cm is None else np.asarray(disp_cm)[sl],
+                                  None if grip is None else np.asarray(grip)[sl], mode)
+            _, _, _, a = sample(self.model, self.ab, steps or self.policy_steps, "policy", text, hist, past, st,
+                                generator=self.gen, target=t3, target2d=t2)
+            out.append((a * self.a_std + self.a_mean).cpu().numpy())
+        a = np.concatenate(out).astype(np.float32)
+        a[..., :6] = np.clip(a[..., :6], -1, 1)
+        a[..., 6] = np.where(a[..., 6] >= 0, 1.0, -1.0)
+        return a
+
+    @torch.no_grad()
+    def world(self, states: list[dict], chunks) -> tuple[list[dict], dict]:
+        """Imagine the chunks (N, H, 7): next states, and extras ``success_prob``, ``value`` (if the model has the
+        head), ``state`` (N, 14 raw)."""
+        chunks = np.asarray(chunks, np.float32)
+        nxt, succ, vals, raw = [], [], [], []
+        for i in range(0, len(states), self.bs):
+            ss, cc = states[i:i + self.bs], chunks[i:i + self.bs]
+            hist, past, st, text = self._batch(ss)
+            a = (torch.as_tensor(cc, device=self.dev) - self.a_mean) / self.a_std
+            z, s, logit, _ = sample(self.model, self.ab, self.sample_steps, "world", text, hist, past, st, action=a,
+                                    generator=self.gen)
+            s_raw = (s * self.s_std + self.s_mean).cpu().numpy()
+            logit = logit.float()
+            v = torch.sigmoid(logit[:, 1]).cpu().numpy() if logit.dim() == 2 else np.zeros(len(ss))
+            p = torch.sigmoid(logit[:, 0] if logit.dim() == 2 else logit).cpu().numpy()
+            fr = self.decode(z)
+            for j, x in enumerate(ss):
+                nxt.append(self._push(x, z[j], cc[j], s_raw[j], fr[j], p[j], v[j]))
+            succ.append(p)
+            vals.append(v)
+            raw.append(s_raw)
+        return nxt, {"success_prob": np.concatenate(succ), "value": np.concatenate(vals), "state": np.concatenate(raw)}
+
+
+def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: str = "3d", tol_cm: float = 1.5,
+                  max_chunks: int = 4) -> tuple[list[dict], dict]:
+    """Execute one VLM move per state in imagination: the steered policy and the world mode in a closed loop, each
+    chunk re-conditioned on the remaining displacement to ``targets_cm`` (N, 3; world, cm), ``grips`` (N,) LIBERO's
+    sign (0: keep). Returns the final states and per-state ``chunks`` done, ``reached`` and the last chunk's
+    ``success_prob`` / ``value``."""
+    targets_cm = np.asarray(targets_cm, np.float64)
+    grips = np.asarray(grips, np.float32)
+    live = list(range(len(states)))
+    states = list(states)
+    n = np.zeros(len(states), int)
+    reached = np.zeros(len(states), bool)
+    for _ in range(max_chunks):
+        if not live:
+            break
+        ss = [states[i] for i in live]
+        disp = targets_cm[live] - np.stack([s["state"][NATIVE_HAND] for s in ss])
+        chunks = wam.policy(ss, disp, grips[live], mode)
+        nxt, _ = wam.world(ss, chunks)
+        still = []
+        for k, i in enumerate(live):
+            states[i] = nxt[k]
+            n[i] += 1
+            d = np.linalg.norm(targets_cm[i] - nxt[k]["state"][NATIVE_HAND])
+            grip_ok = grips[i] == 0 or np.sign(chunks[k][-1, 6]) == np.sign(grips[i])
+            if d < tol_cm and grip_ok:
+                reached[i] = True
+            else:
+                still.append(i)
+        live = still
+    return states, {"chunks": n, "reached": reached, "success_prob": np.array([s["success"] for s in states]),
+                    "value": np.array([s["value"] for s in states])}
+
+
+class NativeWAMRuntime:
+    """``NativeWAM`` behind Flex-π's runtime interface (``vlmrl.flexpi.libero_sim.Mover``, ``vlmrl.flexpi.server``):
+    requests carry the current observation (``libero_inputs``) and the previous chunk's (``prev``); ``chunks``
+    answers a batch, steered by the requests' displacements (``Steer.disp``, m) and grips per the method."""
+
+    def __init__(self, checkpoint: str, device: str | None = None, policy_steps: int = 10, seed: int = 0):
+        self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed)
+        self.horizon = self.wam.H
+
+    def prompt(self, instruction: str) -> str:
+        return instruction
+
+    def inputs_from_libero(self, obs: dict, env) -> dict:
+        from vlmrl.flexpi.libero_sim import goal_entities
+        names = getattr(env, "_wam_goal_names", None)
+        if names is None:
+            names = env._wam_goal_names = goal_entities(env)
+        return libero_inputs(obs, env, names, self.wam.size)
+
+    def chunks(self, inputs: Sequence[dict], prompts: Sequence[str], steer=None, max_batch: int | None = None,
+               method: str = "wam") -> list[np.ndarray]:
+        """One chunk (H, 7) per request. A request's ``prev`` = (frames, chunk) of the slot's previous chunk (None at
+        an episode's start) gives the model its history."""
+        w = self.wam
+        states = []
+        for inp, text in zip(inputs, prompts):
+            prev = inp.get("prev")
+            cur = w.init([inp], [text])[0]
+            if prev is not None:
+                zp = w.encode([prev[0]])[0]
+                cur["z"] = torch.cat([zp[None].repeat(w.cfg.history - 1, *[1] * zp.dim()), cur["z"][-1:]])
+                cur["past"] = np.asarray(prev[1], np.float32)
+            states.append(cur)
+        method = getattr(steer, "method", method) if steer is not None else "wampolicy"
+        if method == "wampolicy" or steer is None:
+            return list(w.policy(states, mode="none"))
+        disp = np.asarray(steer.disp, np.float64) * 100.0
+        grip = np.zeros(len(states)) if steer.grip is None else np.asarray(steer.grip, np.float32)
+        return list(w.policy(states, disp, grip, "2d" if method == "wam2d" else "3d"))

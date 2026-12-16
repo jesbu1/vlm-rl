@@ -35,6 +35,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from vlmrl.flexpi.libero_sim import goal_entities  # noqa: E402
 from vlmrl.wam.native import BLOCK  # noqa: E402
 
 STILL = np.array([0, 0, 0, 0, 0, 0, -1.0])          # no arm motion; the gripper command is set per use
@@ -58,17 +59,6 @@ def native_env(suite: str, tid: int, seed: int = 0, render: bool = True):
     env.seed(seed)
     text = instruction(suite, task.language, getattr(env, "language_instruction", task.language))
     return env, text, bench.get_task_init_states(tid)
-
-
-def goal_entities(env) -> tuple[str | None, str | None]:
-    """The BDDL goal's first object and its target (``(On|In obj target)``; a one-argument predicate: no target)."""
-    for g in env.env.parsed_problem["goal_state"]:
-        g = [str(x) for x in g]
-        if len(g) >= 3:
-            return g[1], (g[2] if g[0].lower() in ("on", "in") else None)
-        if len(g) == 2:
-            return g[1], None
-    return None, None
 
 
 class Rows:
@@ -178,7 +168,11 @@ def run_flexpi(job):
                                                sorted({int(np.load(p)["demo"]) for p in job["traces"]}))}
     rot = lambda im: downsample(np.ascontiguousarray(im[:, ::-1]))          # 180-degree dataset frames -> upright
     for p in job["traces"]:
-        z = np.load(p)
+        with np.load(p) as f:                                    # each array read once (an npz member is
+            z = {k: f[k] if k in f.files else 0 for k in ("kind", "demo", "t", "frame_t", "state", "action",
+                                                           "instruction")}                   # re-read
+            z["agentview"] = np.stack([rot(x) for x in f["agentview"]])                              # per access)
+            z["wrist"] = np.stack([rot(x) for x in f["wrist"]])
         kind, k = str(z["kind"]), int(z["demo"])
         states, acts = demos[k]
         env.reset()
@@ -192,7 +186,7 @@ def run_flexpi(job):
         tr = NativeTrace(f"{job['suite']}:{job['task_id']}", str(z["instruction"]) or text, f"flexpi_{kind}",
                          {"policy_ok": 1, "demo": k, "start": t0})
         rec = Rows(env, tr, names, render=False)
-        frames = lambda t: [rot(z["agentview"][frame_at[t]]), rot(z["wrist"][frame_at[t]])]
+        frames = lambda t: [z["agentview"][frame_at[t]], z["wrist"][frame_at[t]]]
 
         def err(o, t):
             r = rec_state[frame_at[t]]
@@ -211,7 +205,7 @@ def run_flexpi(job):
                 e.append(err(obs, rec.t))
         rec.block = []                                           # a partial last block: dropped
         d = float(max(e))
-        drift.append(d)
+        drift.append((kind, d))
         if d <= job["max_drift"] and len(tr) >= 2:
             traces.append(tr)
     close_env(env)
@@ -382,10 +376,10 @@ def main():
             drifts += list(dr)
             print(f"[{k + 1}/{len(jobs)}] {os.path.basename(path)}: {nt} traces, {sec:.0f}s "
                   f"(total {n}, {time.time() - t0:.0f}s)", flush=True)
-    if drifts:
-        d = np.asarray(drifts)
-        print(f"flexpi re-simulation drift (cm): median {np.median(d):.3f}, 90% {np.quantile(d, 0.9):.3f}, "
-              f"kept {(d <= a.max_drift).mean():.2f}", flush=True)
+    for kind in sorted({k for k, _ in drifts}):
+        d = np.asarray([x for k, x in drifts if k == kind])
+        print(f"flexpi {kind}: {len(d)} traces, re-simulation drift (cm) median {np.median(d):.3f}, 90% "
+              f"{np.quantile(d, 0.9):.3f}, kept {(d <= a.max_drift).mean():.2f}", flush=True)
 
 
 if __name__ == "__main__":

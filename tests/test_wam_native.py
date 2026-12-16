@@ -96,14 +96,24 @@ def test_native_targets_and_projection():
     assert np.allclose(uv, [[0.5, 0.5], [1.0, 0.5], [0.5, 0.0]])          # right -> u up; up -> v down (row 0)
 
 
-def test_native_wam_trains_on_traces(native_shards):
+def _native_cfg(d, paths, vae):
+    return WAMTrainConfig(data=paths, vae=vae, out=str(d / "wam"), model=WAMConfig(value_head=True, **TINY), steps=2,
+                          batch=8, eval_every=2, sample_steps=2, text_model=None, val_frac=0.3, device="cpu",
+                          native=True, chunk=2 * BLOCK, goal_horizon=2, cam_dropout=0.5)
+
+
+@pytest.fixture(scope="module")
+def native_ckpt(native_shards):
     d, paths = native_shards
     vae = train_vae(VAETrainConfig(data=paths, out=str(d / "vae.pt"), vae=TINY_VAE, steps=2, batch=4, max_frames=40,
                                    val_frames=4, log_every=1, device="cpu"))
-    cfg = WAMTrainConfig(data=paths, vae=vae, out=str(d / "wam"), model=WAMConfig(value_head=True, **TINY), steps=2,
-                         batch=8, eval_every=2, sample_steps=2, text_model=None, val_frac=0.3, device="cpu",
-                         native=True, chunk=2 * BLOCK, goal_horizon=2, cam_dropout=0.5)
-    ck = torch.load(train_wam(cfg), map_location="cpu", weights_only=False)
+    return train_wam(_native_cfg(d, paths, vae)), vae
+
+
+def test_native_wam_trains_on_traces(native_shards, native_ckpt):
+    d, paths = native_shards
+    cfg = _native_cfg(d, paths, native_ckpt[1])
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
     mc = ck["model_cfg"]
     assert (mc["chunk"], mc["cameras"], mc["action_dim"], mc["state_dim"], mc["target2d_dim"]) == (8, 2, 7, 14, 4)
     log = [__import__("json").loads(x) for x in open(d / "wam" / "log.jsonl")]
@@ -116,3 +126,31 @@ def test_native_wam_trains_on_traces(native_shards):
     b = tr.batch(torch.arange(8))
     assert b["history"].shape[:3] == (8, 2, 2) and b["z"].shape[:2] == (8, 2)
     assert ((b["target"][:, -1] > 0).float() + (b["target2d"][:, -1] > 0).float() <= 1).all()
+
+
+def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
+    from vlmrl.flexpi.steer import Steer
+    from vlmrl.wam.native_wam import NativeWAM, NativeWAMRuntime, imagine_moves
+    rng = np.random.default_rng(0)
+    cam = {"pos": np.array([0.0, 0.0, 2.0]), "mat": np.eye(3), "f": 1.0}         # looking down at the table
+    obs = [{"frames": [rng.integers(0, 255, (IMG, IMG, 3), dtype=np.uint8) for _ in range(2)],
+            "state": np.r_[np.array([0.0, 0.0, 100.0]) + i, [3.1, 0, 0], [4.0, -4.0], [5, 1, 90, 10, 5, 85]].astype(np.float32),
+            "cam": cam} for i in range(3)]
+    w = NativeWAM(native_ckpt[0], device="cpu", sample_steps=2, policy_steps=2)
+    st = w.init(obs, ["put the thing 0 away"] * 3)
+    assert st[0]["z"].shape[:2] == (2, 2) and st[0]["past"].shape == (8, 7)
+    for mode in ("3d", "2d", "none"):
+        c = w.policy(st, np.full((3, 3), 5.0), np.array([1.0, -1.0, 0.0]), mode)
+        assert c.shape == (3, 8, 7) and np.isin(c[..., 6], [-1.0, 1.0]).all() and np.abs(c[..., :6]).max() <= 1
+    nxt, ex = w.world(st, c)
+    assert len(nxt) == 3 and ex["state"].shape == (3, 14) and 0 <= ex["value"].min() <= ex["value"].max() <= 1
+    assert torch.equal(nxt[0]["z"][0], st[0]["z"][1]) and nxt[0]["frame"].shape == (IMG, IMG, 3)
+    end, info = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
+                              max_chunks=2, tol_cm=1e9)
+    assert info["reached"][1] and info["chunks"][1] == 1 and info["chunks"].max() <= 2      # no grip asked: reached
+    assert all(r == (np.sign(e["past"][-1, 6]) == g) for r, e, g in zip(info["reached"], end, [1.0, 0.0, -1.0]) if g)
+    rt = NativeWAMRuntime(native_ckpt[0], device="cpu", policy_steps=2)
+    reqs = [{**o, "prev": None} for o in obs[:2]] + [{**obs[2], "prev": (obs[0]["frames"], c[0])}]
+    out = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wam2d"))
+    assert len(out) == 3 and out[0].shape == (8, 7) and rt.horizon == 8
+    assert len(rt.chunks(reqs, ["x"] * 3, None)) == 3                         # unsteered

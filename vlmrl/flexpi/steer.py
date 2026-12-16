@@ -36,7 +36,8 @@ import torch
 
 GAIN = np.array([0.0103, 0.0105, 0.0081])   # m of hand motion per step per unit xyz action (LIBERO demos, n = 1..16)
 SPEED = 0.006                              # m / step: a bit above the demos' median hand speed (0.57 cm / step)
-METHODS = ("policy", "project", "trust", "guide", "sdedit", "sdedit_project", "straight")
+METHODS = ("policy", "project", "trust", "guide", "sdedit", "sdedit_project", "straight",
+           "wam", "wam2d", "wampolicy")       # the last three: the native-chunk WAM (vlmrl.wam.native_wam), not Flex-π
 
 
 @dataclass

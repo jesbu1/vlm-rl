@@ -27,8 +27,18 @@ import numpy as np
 
 
 def _fp(a):
+    """Flex-π, or with ``--wam`` the native-chunk WAM (methods ``wam``, ``wam2d``, ``wampolicy``) as the runtime."""
+    if a.wam:
+        from vlmrl.flexpi.runtime import add_paths
+        from vlmrl.wam.native_wam import NativeWAMRuntime
+        add_paths(a.repo, a.libero_root)
+        return NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, seed=a.seed)
     from vlmrl.flexpi.runtime import FlexPi
     return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
+
+
+def _unsteered(method: str) -> bool:
+    return method in ("policy", "wampolicy")
 
 
 def _emit(out, rec):
@@ -80,7 +90,7 @@ def cmd_reach(a):
                 env.reset()
                 obs = settle(env, env.set_init_state(inits[k % len(inits)]), 30)
                 warm = int(rng.integers(0, a.warm + 1))
-                pol = Mover(env, text, "policy", fp)
+                pol = Mover(env, text, "wampolicy" if a.wam else "policy", fp)
                 obs, _ = pol.policy_steps(obs, warm)
                 state = env.get_sim_state()
                 grip = 1.0 if obs["robot0_gripper_qpos"][0] < 0.035 else -1.0     # fingers in: treat as closed
@@ -127,7 +137,7 @@ def cmd_waypoints(a):
             continue
         env, text, _ = libero_task(a.suite, task_id, a.seed)
         with h5py.File(path) as f:
-            demos = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[:a.demos]
+            demos = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[a.demo_start:a.demo_start + a.demos]
             recs = [(d, f["data"][d]["states"][0], f["data"][d]["obs/ee_pos"][:], f["data"][d]["actions"][:]) for d in demos]
         for d, s0, ee, act in recs:
             wps = waypoints(ee, act[:, 6], a.tol_rdp)
@@ -143,7 +153,7 @@ def cmd_waypoints(a):
                     for u in act:
                         obs = m._step(u)
                         steps += 1
-                elif method == "policy":
+                elif _unsteered(method):
                     obs, steps = m.policy_steps(obs, budget)
                 else:
                     for target, g in wps:
@@ -181,7 +191,7 @@ def _demo_moves(a, suite, task_name):
     env, _, _ = libero_task(base, tid, a.seed)
     out = []
     with h5py.File(os.path.join(a.hdf5_dir, base, f"{task_name}_demo.hdf5")) as f:
-        for d in sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[:a.demos]:
+        for d in sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))[a.demo_start:a.demo_start + a.demos]:
             g = f["data"][d]
             env.reset()
             env.set_init_state(g["states"][0])
@@ -217,7 +227,7 @@ def cmd_scripted(a):
                     moves = pick_place_moves(env)
                 m = Mover(env, text, method, fp, replan=a.replan, max_steps=a.max_steps, strength=a.strength)
                 t0, steps, errs = time.time(), 0, []
-                if method == "policy":
+                if _unsteered(method):
                     obs, steps = m.policy_steps(obs, budget)
                 elif moves:
                     for target, g in moves:
@@ -270,6 +280,10 @@ def main():
         s.add_argument("--methods", nargs="+", default=["straight", "project", "sdedit_project", "guide", "policy"])
         s.add_argument("--tasks", type=int, nargs="*", default=[0])
         s.add_argument("--libero-root", default=None, help="a LIBERO tree other than Flex-π's submodule (LIBERO-PRO)")
+        s.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint instead of Flex-π (wam* methods)")
+        s.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+        s.add_argument("--demo-start", type=int, default=0, help="the first demonstration used (45: held out of "
+                                                                 "the WAM's data)")
     sp = sub.choices["policy"]
     sp.add_argument("--suite", default="libero_spatial")
     sp.add_argument("--trials", type=int, default=3)
