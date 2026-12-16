@@ -190,6 +190,15 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     assert len(rt.chunks(reqs, ["x"] * 3, None)) == 3                         # unsteered
     tc = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wamtrust"))
     assert len(tc) == 3 and (np.stack(tc)[..., 6] == 1.0).all()
+    import importlib.util
+    import os
+    spec = importlib.util.spec_from_file_location("lnp2", os.path.join(os.path.dirname(__file__), "..", "scripts",
+                                                                       "libero_native_probe.py"))
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    rec = [(obs[0], c[0], None), (obs[1], c[1][:5], None)]          # a real move of two chunks, the last one short
+    e1h, e1o, eth, eto = probe.chunk_errors(w, rec, obs[2], "put the thing 0 away")
+    assert len(e1h) == len(e1o) == len(eth) == len(eto) == 2 and probe._pad(c[1][:5], 8).shape == (8, 7)
 
 
 def test_native_wam_drives_the_libero_wam_env(native_shards, native_ckpt, tmp_path):

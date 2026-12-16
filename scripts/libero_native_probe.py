@@ -5,11 +5,17 @@ tasks), ``heldout`` (held-out tasks' demonstrations; zero-shot), ``pro`` (LIBERO
 a demonstration retargeted to them; zero-shot). From each, several commands (the waypoint expert's next move, turned
 90° / 180°, half / one and a half its length, random, the other grip), each executed two ways:
 
-* **real**: in the simulator, by the WAM policy steered toward the command (``Mover`` method ``wam``: a closed loop of
-  chunks, each re-conditioned on the remaining displacement), then the waypoint expert finishing the task with the
-  same executor (``--finish`` moves at most): the truth is **success, then fewer moves to success**;
-* **imagined**: the same loop with the world mode supplying the next observation (``imagine_moves``), from the same
-  observation.
+* **real**: in the simulator, by the WAM policy steered toward the command (``--method``: ``wamtrust`` = its chunks
+  projected onto a 3 cm ball around the remaining displacement, Flex-π's recipe; ``wam`` = its learned steering; a
+  closed loop of chunks), then the waypoint expert finishing the task with the same executor (``--finish-moves`` at
+  most): the truth is **success, then fewer moves to success**;
+* **imagined**: the same loop with the world mode supplying the next observation (``imagine_moves``, ``--imagine``
+  the same steering), from the same observation.
+
+Where imagination's error comes from, per move: the world model's **one-step** error (each real chunk, from the real
+observation before it), its **teacher-forced** error after 1, 2, ... real chunks fed in turn (compounding of the
+world model alone), and the closed loop's end error by how many chunks the real move took (the re-sampled policy
+on imagined observations on top).
 
 Reported: real vs imagined end positions of the hand and the goal object; sensitivity (the imagined hand / object
 closer to its own command's real outcome than to the other commands'); and how often rewards rank the commands of a
@@ -50,6 +56,49 @@ def keys(success, value, hand, obj, target) -> dict:
             "obj_reach": (float(success), d_obj, d_hand)}
 
 
+def _state(w, inp, prev, text):
+    """A ``NativeWAM`` episode state at a real observation ``inp`` (``libero_inputs``), its history the previous
+    chunk's (``prev`` = (inputs, executed chunk) or None), as the runtime builds it."""
+    import torch
+    st = w.init([inp], [text])[0]
+    if prev is not None:
+        zp = w.encode([prev[0]["frames"]])[0]
+        st["z"] = torch.cat([zp[None].repeat(w.cfg.history - 1, *[1] * zp.dim()), st["z"][-1:]])
+        st["past"] = _pad(prev[1], w.H)
+    return st
+
+
+def _pad(chunk, H):
+    """An executed chunk (shorter at a move's end) padded to H with still actions, the gripper as last commanded."""
+    c = np.asarray(chunk, np.float32)
+    if len(c) >= H:
+        return c[:H]
+    pad = np.zeros((H - len(c), 7), np.float32)
+    pad[:, 6] = c[-1, 6] if len(c) else -1.0
+    return np.concatenate([c, pad])
+
+
+def chunk_errors(w, rec, final, text):
+    """For one real move (``Mover.record``: per chunk (inputs before, executed actions, hand after); ``final`` the
+    inputs after the move): the world model's one-step hand / object errors (cm) per chunk, and its teacher-forced
+    errors after each chunk (the real chunks fed in turn to its own predictions)."""
+    if not rec:
+        return [], [], [], []
+    inps = [r[0] for r in rec] + [final]
+    chunks = [_pad(r[1], w.H) for r in rec]
+    one = [_state(w, inps[k], (inps[k - 1], rec[k - 1][1]) if k else None, text) for k in range(len(rec))]
+    nxt, _ = w.world(one, np.stack(chunks))
+    real = np.stack([i["state"] for i in inps[1:]])
+    e1h = [float(np.linalg.norm(n["state"][0:3] - r[0:3])) for n, r in zip(nxt, real)]
+    e1o = [float(np.linalg.norm(n["state"][8:11] - r[8:11])) for n, r in zip(nxt, real)]
+    st, eth, eto = one[0], [], []
+    for k, c in enumerate(chunks):
+        st = w.world([st], c[None])[0][0]
+        eth.append(float(np.linalg.norm(st["state"][0:3] - real[k][0:3])))
+        eto.append(float(np.linalg.norm(st["state"][8:11] - real[k][8:11])))
+    return e1h, e1o, eth, eto
+
+
 def run_task(job):
     """One task's rows (a worker: its own LIBERO env and WAM)."""
     os.environ["MUJOCO_GL"] = "egl"
@@ -67,7 +116,7 @@ def run_task(job):
     from vlmrl.wam.native_wam import NativeWAMRuntime, imagine_moves, libero_inputs
     suite, tid = job["suite"], job["task_id"]
     rng = np.random.default_rng(job["seed"])
-    rt = NativeWAMRuntime(a["wam"], policy_steps=a["policy_steps"], seed=job["seed"])
+    rt = NativeWAMRuntime(a["wam"], policy_steps=a["policy_steps"], seed=job["seed"], trust_base=a["trust_base"])
     w = rt.wam
     w.sample_steps = a["sample_steps"]
     env, text, inits = libero_task(suite, tid, job["seed"], hard_reset=False)
@@ -106,12 +155,15 @@ def run_task(job):
         real = {}
         for kind, mv in moves.items():
             o = restore(env, snap)
-            mover = Mover(env, text, "wam", rt, max_steps=a["max_steps"])
+            mover = Mover(env, text, a["method"], rt, max_steps=a["max_steps"])
             mover.grip = grip0
             ex = Expert(wps)
             ex.move(eef(o), grip0)
+            mover.record = []
             r = mover.move(o, to_world(mv, eef(o)), libero_grip(mv) or None)
+            rec, mover.record = mover.record, None
             hand1, objs1, done = eef(r.obs) * 100.0, ent(), bool(mover.success)
+            errs = chunk_errors(w, rec, libero_inputs(r.obs, env, names, w.size), text)
             o, steps, n_moves = r.obs, r.steps, 1
             fin = mover if a["finish"] == "wam" else Mover(env, text, "straight", max_steps=a["max_steps"])
             fin.grip = mover.grip
@@ -122,11 +174,12 @@ def run_task(job):
                 o, steps, n_moves = rr.obs, steps + rr.steps, n_moves + 1
                 done = bool(mover.success or fin.success)
             real[kind] = {"success": done, "moves": n_moves if done else np.inf, "hand": hand1, "objs": objs1,
-                          "move_success": bool(r.success)}
+                          "move_success": bool(r.success), "chunks": len(rec), "errs": errs}
         st0 = w.init([inp0] * len(moves), [text] * len(moves))
         tg = np.stack([to_world(m, eef(o0)) * 100.0 for m in moves.values()])
-        end, info = imagine_moves(w, st0, tg, [libero_grip(m) for m in moves.values()], "3d", a["tol_cm"],
-                                  a["max_chunks"])
+        proj = None if a["imagine"] == "none" else a["imagine"]
+        end, info = imagine_moves(w, st0, tg, [libero_grip(m) for m in moves.values()],
+                                  a["trust_base"] if proj else "3d", a["tol_cm"], a["max_chunks"], project=proj)
         objs0 = ent()
         for j, kind in enumerate(moves):
             rr, e = real[kind], end[j]["state"]
@@ -148,7 +201,9 @@ def run_task(job):
                 "wam/value_reach": ik["value_reach"], "wam/value": ik["value"], "wam/obj_reach": ik["obj_reach"],
                 "real/obj_reach": rk["obj_reach"], "action_align": action_align(moves[kind], ref),
                 "real_hand": rr["hand"].tolist(), "imag_hand": ih.tolist(), "real_obj": rr["objs"][0].tolist(),
-                "imag_obj": io.tolist(), "value": float(info["value"][j]), "success_prob": float(info["success_prob"][j])})
+                "imag_obj": io.tolist(), "value": float(info["value"][j]), "success_prob": float(info["success_prob"][j]),
+                "real_chunks": rr["chunks"], "onestep_hand": rr["errs"][0], "onestep_obj": rr["errs"][1],
+                "tf_hand": rr["errs"][2], "tf_obj": rr["errs"][3]})
     env.close()
     return rows
 
@@ -163,6 +218,19 @@ def summarize(rows: list[dict]) -> dict:
                            "obj_closer_to_own": float(np.mean([r["obj_err"] < r["obj_err_other"] for r in moved])) if moved
                            else float("nan")}
     out["still_object_err_cm"] = m("obj_err", [r for r in rows if r["obj_moved_real"] <= 1.0])
+    if rows and "onestep_hand" in rows[0]:              # where the closed loop's error comes from
+        flat = lambda k: [x for r in rows for x in r[k]]
+        out["onestep_hand_err_cm"] = float(np.mean(flat("onestep_hand"))) if flat("onestep_hand") else float("nan")
+        out["onestep_obj_err_cm"] = float(np.mean(flat("onestep_obj"))) if flat("onestep_obj") else float("nan")
+        out["teacher_forced_hand_err_cm_by_chunk"] = {
+            str(k + 1): round(float(np.mean([r["tf_hand"][k] for r in rows if len(r["tf_hand"]) > k])), 2)
+            for k in range(max(len(r["tf_hand"]) for r in rows))}
+        out["teacher_forced_obj_err_cm_by_chunk"] = {
+            str(k + 1): round(float(np.mean([r["tf_obj"][k] for r in rows if len(r["tf_obj"]) > k])), 2)
+            for k in range(max(len(r["tf_obj"]) for r in rows))}
+        out["closed_loop_err_cm_by_real_chunks"] = {
+            str(c): {"moves": len(rs), "hand": round(m("hand_err", rs), 2), "obj": round(m("obj_err", rs), 2)}
+            for c in sorted({r["real_chunks"] for r in rows}) for rs in [[r for r in rows if r["real_chunks"] == c]]}
     by: dict = {}
     for r in rows:
         by.setdefault(r["state"], {})[r["move"]] = r
@@ -197,7 +265,11 @@ def main():
     p.add_argument("--tasks", nargs="+", required=True)
     p.add_argument("--states", type=int, default=6)
     p.add_argument("--demos", default="45-49")
-    p.add_argument("--finish", choices=["wam", "straight"], default="wam", help="the finishing expert's executor")
+    p.add_argument("--finish", choices=["wam", "straight"], default="wam",
+                   help="the finishing expert's executor: the probed one (wam) or the straight line")
+    p.add_argument("--method", default="wamtrust", help="the real executor: wamtrust | wamproject | wam")
+    p.add_argument("--imagine", default="trust", help="imagination's steering: trust | project | none (learned)")
+    p.add_argument("--trust-base", default="none", help="the policy projected by trust / project: none | 3d")
     p.add_argument("--finish-moves", type=int, default=15)
     p.add_argument("--max-delta", type=float, default=15.0)
     p.add_argument("--max-steps", type=int, default=64, help="simulator steps per move")
