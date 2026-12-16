@@ -162,3 +162,58 @@ def project_agentview(env, points_world) -> np.ndarray:
     c = (np.asarray(points_world, np.float64).reshape(-1, 3) - pos) @ rot    # camera frame: x right, y up, -z forward
     z = np.maximum(-c[:, 2], 1e-6)
     return np.stack([0.5 + f * c[:, 0] / z, 0.5 - f * c[:, 1] / z], 1).astype(np.float32)
+
+
+def native_records(paths, tasks=None, max_records: int | None = None, seed: int = 0, kinds=("demo",)) -> list[dict]:
+    """``dataset_loader`` for ``env=libero_wam`` with the native-chunk WAM (``vlmrl.wam.native_wam.make_native_wam``):
+    rows of native traces (``kinds``; default the demonstrations) with a chunk of actions after them, as start states:
+    both frames (``frames``), the WAM's 14-D state (``native_state``), and what the LIBERO text interface reads at
+    reset (``image`` = the agentview frame, ``state`` = hand cm + gripper opening, ``object_offset`` /
+    ``goal_offset`` = the goal object / target minus the hand in the VLM's move frame, cm), ``env_name``,
+    ``instruction``. ``paths``: shards or comma-separated globs; ``tasks``: ``suite:id`` names or specs."""
+    import glob as _glob
+
+    from vlmrl.wam.data import EpisodeData, resolve_tasks
+    if isinstance(paths, str):
+        paths = [p for g in paths.split(",") for p in sorted(_glob.glob(g.strip())) if not p.endswith(".tmp.npz")
+                 and ".latents-" not in p]
+    data = EpisodeData.load(paths, images=False)
+    if tasks:
+        data = data.select(resolve_tasks(tasks) if isinstance(tasks, str) else list(tasks))
+    st, ep = data.steps, data.steps["episode"]
+    ok = np.isfinite(st["actions"]).all((1, 2)) & np.isin(np.asarray(data.eps["kind"])[ep], list(kinds))
+    idx = np.nonzero(ok)[0]
+    if max_records and len(idx) > max_records:
+        idx = np.sort(np.random.default_rng(seed).choice(idx, max_records, replace=False))
+    frames = _rows_frames(data, paths, idx)
+    R = np.asarray(data.frame, np.float64)
+    out = []
+    for i in idx:
+        e = int(ep[i])
+        hand = st["eef"][i].astype(np.float64)
+        objs = st["objects"][i].astype(np.float64)
+        rel = lambda p: (R.T @ (p - hand)).astype(np.float32) if np.isfinite(p).all() else None
+        ns = np.r_[st["eef"][i], st["rot"][i], st["fingers"][i], st["objects"][i].reshape(-1)].astype(np.float32)
+        out.append({"frames": frames[i], "image": frames[i][0], "native_state": ns,
+                    "state": np.r_[hand, np.clip(st["fingers"][i][0] / 4.0, 0, 1)].astype(np.float32),
+                    "object_offset": rel(objs[0]), "goal_offset": rel(objs[1]), "env_name": str(data.eps["env_name"][e]),
+                    "instruction": data.instruction(e), "episode": e, "t": int(st["t"][i])})
+    return out
+
+
+def _rows_frames(data, paths, idx) -> dict:
+    """{row: [agentview, wrist]} for rows ``idx`` of ``data`` (loaded without frames), read shard by shard."""
+    from vlmrl.wam.data import EpisodeData  # noqa: F401
+    want, base = {}, 0
+    names = set(map(str, data.eps["env_name"]))
+    chosen = set(int(i) for i in idx)
+    for p in paths:
+        with np.load(p, allow_pickle=False) as d:
+            ok = np.nonzero(np.isin(np.asarray(d["ep_env_name"])[d["episode"]], sorted(names)))[0]
+            rows = [j for j in range(len(ok)) if base + j in chosen]
+            if rows:
+                av, wr = d["agentview"], d["wrist"]
+                for j in rows:
+                    want[base + j] = [decode_jpeg(av[ok[j]]), decode_jpeg(wr[ok[j]])]
+            base += len(ok)
+    return want

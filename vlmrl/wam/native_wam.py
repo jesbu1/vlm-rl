@@ -279,3 +279,65 @@ class NativeWAMRuntime:
         disp = np.asarray(steer.disp, np.float64) * 100.0
         grip = np.zeros(len(states)) if steer.grip is None else np.asarray(steer.grip, np.float32)
         return list(w.policy(states, disp, grip, "2d" if method == "wam2d" else "3d"))
+
+
+def make_native_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_steps: int = 10,
+                    policy_steps: int = 10, max_chunks: int = 4, tol_cm: float = 1.5, vlm_size: int = 256,
+                    mode: str = "3d", seed: int = 0) -> "NativeLiberoWAM":
+    """Factory for ``env=libero_wam`` (``wam="vlmrl.wam.native_wam:make_native_wam"``, ``wam_kwargs={checkpoint:
+    ...}``, ``dataset_loader="vlmrl.wam.native:native_records"``): every VLM move is executed in imagination."""
+    assert checkpoint, "make_native_wam needs wam_kwargs.checkpoint"
+    from vlmrl.remote import local_copy
+    return NativeLiberoWAM(local_copy(checkpoint), device=device, sample_steps=sample_steps, policy_steps=policy_steps,
+                           max_chunks=max_chunks, tol_cm=tol_cm, max_delta=getattr(cfg, "max_delta", 15.0),
+                           vlm_size=vlm_size, mode=mode, seed=seed)
+
+
+class NativeLiberoWAM:
+    """``vlmrl.envs.world_model.WorldActionModel`` over ``NativeWAM``: an action is a VLM move (dx, dy, dz cm in the
+    move frame, grip < 0 close / > 0 open / 0 keep), executed by ``imagine_moves``. Extras are what
+    ``vlmrl.envs.libero_wam.libero_obs`` and the WAM rewards read: ``state`` (hand cm + gripper opening),
+    ``object_offset`` / ``goal_offset`` (move frame, cm), ``moved``, ``success_prob`` / ``success`` / ``done``,
+    ``value``, ``chunks``."""
+
+    def __init__(self, checkpoint: str, device=None, sample_steps: int = 10, policy_steps: int = 10,
+                 max_chunks: int = 4, tol_cm: float = 1.5, max_delta: float = 15.0, vlm_size: int = 256,
+                 mode: str = "3d", seed: int = 0):
+        ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        self.wam = NativeWAM(ck, device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed)
+        self.R = np.asarray(ck["frame"], np.float64)                     # columns: move axes in world coordinates
+        self.max_chunks, self.tol, self.max_delta, self.size, self.mode = max_chunks, tol_cm, max_delta, vlm_size, mode
+
+    def _image(self, frame):
+        if frame.shape[0] == self.size:
+            return frame
+        from PIL import Image
+        return np.asarray(Image.fromarray(frame).resize((self.size, self.size), Image.BILINEAR))
+
+    def init(self, start_states):
+        return self.wam.init([{"frames": s["frames"], "state": s["native_state"], "cam": s.get("cam")}
+                              for s in start_states], [s.get("instruction", "") for s in start_states])
+
+    def render(self, states):
+        return [self._image(s["frame"]) for s in states]
+
+    def _extras(self, s, hand0):
+        st = s["state"]
+        hand = st[NATIVE_HAND].astype(np.float64)
+        rel = lambda p: (self.R.T @ (np.asarray(p, np.float64) - hand)).astype(np.float32) \
+            if np.isfinite(p).all() else None
+        return {"state": np.r_[hand, np.clip(st[6] / 4.0, 0, 1)].astype(np.float32), "object_offset": rel(st[8:11]),
+                "goal_offset": rel(st[11:14]), "moved": (self.R.T @ (hand - hand0)).astype(np.float32)}
+
+    def step(self, states, actions):
+        acts = np.asarray(actions, np.float32).reshape(len(states), -1)
+        d = acts[:, :3] * np.minimum(1.0, self.max_delta / np.maximum(np.linalg.norm(acts[:, :3], axis=1), 1e-8))[:, None]
+        hand0 = np.stack([s["state"][NATIVE_HAND] for s in states]).astype(np.float64)
+        targets = hand0 + d @ self.R.T                                   # move frame -> world, cm
+        grips = np.where(np.abs(acts[:, 3]) < 1e-6, 0.0, np.where(acts[:, 3] < 0, 1.0, -1.0))   # VLM -> LIBERO sign
+        end, info = imagine_moves(self.wam, list(states), targets, grips, self.mode, self.tol, self.max_chunks)
+        ex = [self._extras(s, h) for s, h in zip(end, hand0)]
+        p = info["success_prob"]
+        extras = {k: [e[k] for e in ex] for k in ex[0]} if ex else {}
+        extras.update(success=p >= 0.5, success_prob=p, done=p, value=info["value"], chunks=info["chunks"])
+        return end, self.render(end), extras

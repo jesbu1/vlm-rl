@@ -156,6 +156,40 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     assert len(rt.chunks(reqs, ["x"] * 3, None)) == 3                         # unsteered
 
 
+def test_native_wam_drives_the_libero_wam_env(native_shards, native_ckpt, tmp_path):
+    """env=libero_wam with the native adapter: start records from demonstration rows, several imagined moves per
+    episode, observations the LIBERO text interface reads, and the value-first reward on the trajectories."""
+    import json
+
+    from vlmrl.envs.libero_wam import make_libero_wam
+    from vlmrl.rewards import build_reward
+    from vlmrl.types import Trajectory, Turn
+    from vlmrl.wam.native import native_records
+    d, paths = native_shards
+    recs = native_records(paths, tasks="libero_spatial:0", max_records=4)
+    assert len(recs) == 4 and recs[0]["frames"][1].shape == (IMG, IMG, 3) and recs[0]["native_state"].shape == (14,)
+    assert recs[0]["object_offset"].shape == (3,) and recs[0]["state"].shape == (4,)
+    meta = tmp_path / "tasks.json"
+    meta.write_text(json.dumps({"libero_spatial:0": {"instruction": "x", "object": "bowl", "target": "plate"}}))
+    b = make_libero_wam(wam="vlmrl.wam.native_wam:make_native_wam",
+                        wam_kwargs={"checkpoint": native_ckpt[0], "device": "cpu", "sample_steps": 2, "policy_steps": 2,
+                                    "max_chunks": 2, "vlm_size": 48},
+                        dataset_loader="vlmrl.wam.native:native_records",
+                        dataset_kwargs={"paths": paths, "tasks": "libero_spatial:0"}, task_meta=str(meta),
+                        train_tasks=["libero_spatial:0"], object_text=True, wam_max_turns=3)
+    env, starts = b.make_vec_env(), b.train_sampler.sample(2, np.random.default_rng(0))
+    obs = env.reset(starts)
+    assert "Bowl: dx=" in b.interface.observation_message(obs[0], 0, None, False)[1]["text"] and b.max_turns == 3
+    a = np.array([3.0, 0.0, -2.0, -1.0])
+    res = env.step([0, 1], [a, a])
+    assert all(r.obs.image.shape == (48, 48, 3) and {"value", "success_prob"} <= set(r.info) for r in res)
+    assert all(np.asarray(r.obs.extras["object_offset"]).shape == (3,) for r in res)
+    trajs = [Trajectory(group_id=0, start_state=s, turns=[Turn(o, "{}", a, r)], end_reason="max_turns")
+             for s, o, r in zip(starts, obs, res)]
+    (scores,) = build_reward("pref_wam_value_reach")([trajs])
+    assert len(scores) == 2
+
+
 def test_native_probe_summarizes_sensitivity_and_rankings():
     import importlib.util
     import os
