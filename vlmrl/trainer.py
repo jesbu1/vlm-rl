@@ -198,6 +198,29 @@ def grip_change_frac(trajs, prefix: str) -> dict:
     return {f"{prefix}/grip_change_frac": float(np.mean(ch))} if ch else {}
 
 
+def reasoning_stats(trajs, prefix: str, min_chars: int = 10) -> dict:
+    """``{prefix}/reason_frac``: the share of replies with at least ``min_chars`` of text before their last ``{...}``
+    (the move of JSON-move protocols: a reason first), ``{prefix}/reason_chars``: those reasons' mean length,
+    ``{prefix}/reply_tokens``: replies' mean sampled tokens (when known). ``{}`` without JSON replies."""
+    pre = []
+    for t in trajs:
+        for tn in t.turns:
+            r = tn.response or ""
+            i = r.rfind("{")
+            if i >= 0:
+                pre.append(len(r[:i].strip()))
+    if not pre:
+        return {}
+    pre = np.asarray(pre)
+    out = {f"{prefix}/reason_frac": float((pre >= min_chars).mean())}
+    if (pre >= min_chars).any():
+        out[f"{prefix}/reason_chars"] = float(pre[pre >= min_chars].mean())
+    ntok = [tn.gen_ntok for t in trajs for tn in t.turns if tn.gen_ntok]
+    if ntok:
+        out[f"{prefix}/reply_tokens"] = float(np.mean(ntok))
+    return out
+
+
 def per_task_success(trajs, prefix: str) -> dict:
     """``{prefix}/task/<env_name>/success`` for eval sets that span several tasks (Metaworld ML10 / ML45), so a benchmark
     score can be read task by task (which tasks the policy solves, which it never does)."""
@@ -549,6 +572,7 @@ class Trainer:
             m.update(per_task_success(trajs, name))
             m.update(goal_estimate_error(trajs, es["bundle"].interface, name))
             m.update(grip_change_frac(trajs, name))
+            m.update(reasoning_stats(trajs, name))
         if self.cfg.eval_sets:
             per = [self.eval_metrics(trajs, "eval") for trajs in by_set.values()]
             m.update({k: float(np.mean([p[k] for p in per])) for k in per[0]})
@@ -857,6 +881,7 @@ class Trainer:
                 **end_reason_fracs(all_trajs, "rollout"),
                 **goal_estimate_error(all_trajs, self.bundle.interface, "rollout", per_task=False),
                 **grip_change_frac(all_trajs, "rollout"),
+                **reasoning_stats(all_trajs, "rollout"),
                 "time/rollout": t1 - t0, "time/train": t2 - t1, **task_m,
             })
             if c.log_samples_every and step % c.log_samples_every == 0:
