@@ -56,6 +56,12 @@ def test_native_trace_format_roundtrip(native_shards):
     assert decode_frames(data.steps["agentview"][:3]).shape == (3, IMG, IMG, 3)
     assert "agentview" not in EpisodeData.load(paths, images=False).steps
     assert data.instruction(1) == "put the thing 1 away" and set(data.eps["kind"]) == {"demo", "noised"}
+    old = str(d / "old.npz")                       # a shard written before a field existed: filled with -1
+    z = dict(np.load(paths[1]))
+    z.pop("ep_env_seed", None)
+    np.savez(old, **z)
+    mixed = EpisodeData.load([paths[0], old], images=False)
+    assert len(mixed.eps["env_seed"]) == mixed.n_episodes and (mixed.eps["env_seed"][-2:] == -1).all()
     img = np.arange(4 * 4 * 3, dtype=np.uint8).reshape(4, 4, 3)
     assert downsample(img, 2).shape == (2, 2, 3) and downsample(img, 2)[0, 0, 0] == round(img[:2, :2, 0].mean())
 
