@@ -35,8 +35,19 @@ def rot_z(deg: float) -> np.ndarray:
     return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
 
 
-# local-frame post-rotations from robosuite's right_hand to the action frame
-FRAMES = {"link8": rot_z(45.0) @ TO_OPENCV, "hand": TO_OPENCV}
+def _orthonormal(M) -> np.ndarray:
+    U, _, Vt = np.linalg.svd(np.asarray(M, np.float64))
+    return U @ np.diag([1.0, 1.0, np.sign(np.linalg.det(U @ Vt))]) @ Vt
+
+
+# local-frame post-rotations from robosuite's right_hand to the action frame. ``hand``: the wrist camera's OpenCV
+# frame (x right, y down, z forward; what cosmos-framework's own LIBERO loader uses); ``link8``: DROID's flange
+# convention; ``fit``: the frame Cosmos3-Edge's inverse dynamics reads LIBERO's hand motion in (scripts/cosmos_idcal.py
+# on 14 training-task groups, 1,475 moving frame pairs: R^2 0.71, read at 0.63x the true speed): the wrist camera's
+# frame turned 180 degrees about its optical axis and tilted about 20 degrees.
+FIT_SCALE = 0.63
+FRAMES = {"link8": rot_z(45.0) @ TO_OPENCV, "hand": TO_OPENCV,
+          "fit": _orthonormal([[-0.036, 0.941, 0.337], [-0.999, -0.025, -0.036], [-0.025, -0.338, 0.941]])}
 
 
 def quat_xyzw_to_mat(q: np.ndarray) -> np.ndarray:
@@ -100,20 +111,36 @@ def grip_value(cmd: np.ndarray, open_is: float = 1.0) -> np.ndarray:
 
 
 def droid_rows(pos: np.ndarray, quat: np.ndarray, grip_cmd: np.ndarray, n_actions: int, fps: float = DROID_FPS,
-               frame: str = "link8", open_is: float = 1.0, clamp: bool = True) -> np.ndarray:
+               frame="hand", open_is: float = 1.0, clamp: bool = True, scale: float = 1.0) -> np.ndarray:
     """A LIBERO trace -> ``n_actions`` normalized 10-D action rows of the DROID domain at ``fps``.
 
     ``pos`` (T + 1, 3, m) and ``quat`` (T + 1, 4, xyzw): the hand before each native step and after the last;
     ``grip_cmd`` (T,): the gripper command of each step. Row k is the transition from frame k to frame k + 1 (frame k
-    at native step ``k * 20 / fps``); its gripper is the command of the step being executed at frame k."""
+    at native step ``k * 20 / fps``); its gripper is the command of the step being executed at frame k.
+    ``frame``: a ``FRAMES`` key or a 3x3 post-rotation; ``scale`` multiplies the translations (e.g. ``FIT_SCALE``)."""
     steps = frame_steps(n_actions + 1, fps)
     p, R = resample(pos, quat, steps)
-    R = R @ FRAMES[frame]
+    R = R @ (FRAMES[frame] if isinstance(frame, str) else np.asarray(frame, np.float64))
     pose = framewise_deltas(p, R)
+    pose[:, :3] *= scale
     g = np.asarray(grip_cmd, np.float64)
     gi = np.minimum(np.floor(steps[:-1] + 1e-6).astype(int), len(g) - 1)
     rows = np.concatenate([pose, grip_value(g[gi], open_is)[:, None]], -1)
     return normalize(rows, clamp=clamp).astype(np.float32)
+
+
+def fit_frame(pred: np.ndarray, true: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """The rotation M and scale s with ``pred ~ s * true @ M`` (row vectors; Kabsch), and the fit's R^2. ``true``:
+    translations in some frame (e.g. the hand's), ``pred``: the same motions as a model reads them (in its action
+    frame), so that the model's frame is ``R_frame @ M``."""
+    pred, true = np.asarray(pred, np.float64), np.asarray(true, np.float64)
+    U, S, Vt = np.linalg.svd(true.T @ pred)
+    d = np.sign(np.linalg.det(U @ Vt))
+    M = U @ np.diag([1.0, 1.0, d]) @ Vt
+    s = float((S * [1.0, 1.0, d]).sum() / max((true ** 2).sum(), 1e-12))
+    res = pred - s * true @ M
+    r2 = 1.0 - float((res ** 2).sum() / max(((pred - pred.mean(0)) ** 2).sum(), 1e-12))
+    return M, s, r2
 
 
 def chunks(rows: np.ndarray, chunk: int = CHUNK) -> list[np.ndarray]:

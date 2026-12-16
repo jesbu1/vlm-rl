@@ -49,6 +49,19 @@ class CosmosFD:
         act = out.action[0].float().numpy() if out.action else None
         return video, act
 
+    def inverse(self, video: np.ndarray, prompt: str, layout: Layout, fps: float, seed: int = 0) -> np.ndarray:
+        """Inverse dynamics: (chunk + 1, H, W, 3) frames -> the (chunk, 10) normalized action rows connecting them."""
+        from diffusers import CosmosActionCondition
+        from PIL import Image
+        torch = self.torch
+        frames = [Image.fromarray(np.asarray(f, np.uint8)) for f in video]
+        cond = CosmosActionCondition(mode="inverse_dynamics", chunk_size=len(frames) - 1, domain_name=self.domain,
+                                     resolution_tier=layout.resolution_tier, video=frames, view_point=layout.view_point)
+        out = self.pipe(prompt=prompt, action=cond, fps=fps, num_inference_steps=self.steps, guidance_scale=1.0,
+                        generator=torch.Generator(device=self.device).manual_seed(int(seed)),
+                        use_system_prompt=False, output_type="np", enable_safety_check=False)
+        return out.action[0].float().numpy()
+
     def rollout(self, image: np.ndarray, chunks: list[np.ndarray], prompt: str, layout: Layout, fps: float,
                 seed: int = 0) -> np.ndarray:
         """Chain chunks; returns (1 + 16 * len(chunks), H, W, 3) frames (the first: chunk 0's regenerated

@@ -132,3 +132,48 @@ def test_group_roundtrip(tmp_path):
     assert g.contact().tolist() == [False, True, True]                      # 0, 2 and 4 cm
     assert g.contact(0.03).tolist() == [False, False, True]
     assert g.moved_object().tolist()[2] == 0
+
+
+def test_fit_frame_recovers_rotation_and_scale():
+    rng = np.random.default_rng(0)
+    d = rng.normal(size=(200, 3))
+    M = A.rot_z(45) @ A.TO_OPENCV
+    pred = 0.7 * d @ M + 0.001 * rng.normal(size=(200, 3))
+    Mf, s, r2 = A.fit_frame(pred, d)
+    assert np.allclose(Mf, M, atol=1e-2) and abs(s - 0.7) < 1e-2 and r2 > 0.99
+    assert np.allclose(A.FRAMES["fit"] @ A.FRAMES["fit"].T, np.eye(3), atol=1e-6)   # a rotation
+    T = 44
+    quat = np.tile(_quat_x180(), (T + 1, 1))
+    pos = np.c_[np.arange(T + 1) * 0.006, np.zeros((T + 1, 2))]
+    half = A.denormalize(A.droid_rows(pos, quat, -np.ones(T), 32, frame="fit", scale=0.5, clamp=False))
+    full = A.denormalize(A.droid_rows(pos, quat, -np.ones(T), 32, frame="fit", clamp=False))
+    assert np.allclose(half[:, :3], 0.5 * full[:, :3], atol=1e-6)
+
+
+def _probe_module():
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "cosmos_probe.py")
+    spec = importlib.util.spec_from_file_location("cosmos_probe", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_probe_aggregate_pools_pairs_and_contact_rows():
+    P = _probe_module()
+    D_good = (1 - np.eye(3)).tolist()                                       # own always closest
+    D_bad = np.eye(3).tolist()                                              # own always farthest
+
+    def rec(split, D, contact):
+        per = {"D": {"dino": D, "psnr": (-np.asarray(D)).tolist()}, "start": {"psnr": [20.0] * 3},
+               "spread_imag": 2.0, "spread_real": 4.0}
+        return {"split": split, "K": 3, "contact": contact, "views": {"agentview": {"10": per}}}
+
+    agg = P.aggregate([rec("train", D_good, [True, False, False]), rec("pro", D_bad, [False, False, True])], [10])
+    a = agg["all"]["agentview/dino/f10"]
+    assert a["n"] == 12 and np.isclose(a["own"], 0.5)
+    assert np.isclose(a["own_contact"], 0.5) and a["n_contact"] == 4
+    assert np.isclose(agg["train"]["agentview/dino/f10"]["own"], 1.0)
+    assert np.isclose(agg["train"]["agentview/psnr/f10"]["own"], 1.0)     # psnr: higher is closer
+    assert agg["train"]["agentview/spread/f10"] == {"imag": 2.0, "real": 4.0}

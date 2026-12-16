@@ -32,6 +32,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 KINDS = ("expert", "random", "turn", "random", "grip", "turn", "random", "random")
+# points on the robot's surface for image readouts (the grip site between the fingertips is often background)
+ROBOT_BODIES = ("robot0_right_hand", "gripper0_leftfinger", "gripper0_rightfinger")
 
 
 def parse_tasks(specs):
@@ -83,6 +85,7 @@ class Recorder:
         self.pos, self.quat, self.fingers, self.objects, self.actions, self.grip = [], [], [], [], [], []
         self.frames = {k: [] for k in slots}
         self.px = {k: [] for k in slots}
+        self.robot, self.robot_px = [], {k: [] for k in slots}
         self.success = False
 
 
@@ -100,12 +103,15 @@ def _row(rec: Recorder, obs, t: int):
         except (KeyError, AttributeError):
             pass
     rec.objects.append(objs)
+    robot = np.stack([np.asarray(sim.data.body_xpos[sim.model.body_name2id(b)], np.float64) for b in ROBOT_BODIES])
+    rec.robot.append(robot.astype(np.float32))
     if t % rec.every == 0:
         pts = np.concatenate([np.asarray(obs["robot0_eef_pos"], np.float64)[None], objs.astype(np.float64)])
         for key, (cam, w, h) in rec.slots.items():
             im = np.asarray(sim.render(width=w, height=h, camera_name=cam))[::-1]
             rec.frames[key].append(encode_jpeg(im))
             rec.px[key].append(project(sim, cam, np.nan_to_num(pts), w, h))
+            rec.robot_px[key].append(project(sim, cam, robot, w, h))
 
 
 def straight_action(d: np.ndarray, grip: float) -> np.ndarray:

@@ -67,9 +67,10 @@ def cmd_imagine(a):
         for j in range(g.K):
             if a.actions == "zero":
                 rows = droid_rows(np.repeat(g["pos"][j][:1], g.steps + 1, 0), np.repeat(g["quat"][j][:1], g.steps + 1, 0),
-                                  np.full(g.steps, g["grip"][j][0]), n_act, a.fps, a.frame, a.open_is)
+                                  np.full(g.steps, g["grip"][j][0]), n_act, a.fps, a.frame, a.open_is, scale=a.scale)
             else:
-                rows = droid_rows(g["pos"][j], g["quat"][j], g["grip"][j], n_act, a.fps, a.frame, a.open_is)
+                rows = droid_rows(g["pos"][j], g["quat"][j], g["grip"][j], n_act, a.fps, a.frame, a.open_is,
+                                  scale=a.scale)
             rows_all.append(rows)
             video = model.rollout(canvas0, chunks(rows), prompt, layout, a.fps, seed=a.seed)
             for k in range(0, len(video), FRAME_STRIDE):
@@ -140,83 +141,144 @@ def cmd_score(a):
         print(name, flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(records, open(a.out, "w"))
+    json.dump(aggregate(records, a.frames), open(os.path.splitext(a.out)[0] + "_summary.json", "w"), indent=1)
     print(summarize(records, a.frames))
 
 
 def track_group(tracker, g: Group, ip: str, layout, a) -> dict:
-    """Track the hand and the most-moved object (per branch; the goal object if none moved) from their projected start
-    positions through each branch's imagined and real agentview videos; returns per branch the end points (pixels of
-    the agentview slot) and the real (projected) end points."""
+    """Hand and object readouts from the agentview: the hand and one object per branch (the one it moved most if it
+    moved any by more than ``--contact-cm``, else the BDDL goal's object) are tracked (CoTracker3, offline) from their
+    projected start positions through every imagined video, and through the real one (the tracker's own error).
+    ``D_hand[f][i][j]``: pixels from branch i's imagined hand to branch j's real (projected) hand at frame f;
+    ``D_obj``: the same for branch i's object."""
     import torch
     cam = "agentview"
     key = slot_keys(layout)[cam]
     real = g.frames(key)
     imag = _imagined(ip, cam, g.K)
-    px = g[f"px_{key}"]                                            # (K, F, 1+M, 2)
     h, w = real.shape[2:4]
+    px = g[f"px_{key}"].astype(np.float64) * [w, h]               # (K, F, 1+M, 2) pixels
+    if f"robot_px_{key}" in g.arrays:                              # the hand body (on the robot's surface)
+        px[:, :, 0] = g[f"robot_px_{key}"][:, :, 0].astype(np.float64) * [w, h]
     names = [str(n) for n in g["obj_names"]]
-    goal = str(g["goal"][0]) if str(g["goal"][0]) in names else None
+    goal = str(g["goal"][0])
+    contact = g.contact(a.contact_cm / 100.0)
     moved = g.moved_object()
-    out = {"hand": {"imag": [], "real_track": [], "real_proj": []}, "obj": {"imag": [], "real_track": [], "real_proj": []},
-           "obj_index": []}
+    oi = np.array([int(moved[j]) if contact[j] or goal not in names else names.index(goal) for j in range(g.K)])
     F = min(real.shape[1], imag.shape[1])
+    tracks = {"imag": np.zeros((g.K, F, 2, 2)), "real": np.zeros((g.K, F, 2, 2))}
     for j in range(g.K):
-        oi = int(moved[j]) if g.contact()[j] or goal is None else names.index(goal)
-        q = np.stack([px[j, 0, 0], px[j, 0, 1 + oi]]) * [w, h]       # (2, 2) start pixels
+        q = np.stack([px[j, 0, 0], px[j, 0, 1 + oi[j]]])
         qs = torch.tensor(np.c_[np.zeros(2), q], dtype=torch.float32, device=a.device)[None]
-        for which, vid in (("imag", imag[j, :F]), ("real_track", real[j, :F])):
+        for which, vid in (("imag", imag[j, :F]), ("real", real[j, :F])):
             v = torch.as_tensor(vid, device=a.device).permute(0, 3, 1, 2)[None].float()
             with torch.no_grad():
                 tr, _ = tracker(v, queries=qs)
-            end = tr[0, :, :, :].cpu().numpy()                         # (F, 2, 2)
-            out["hand"][which].append(end[:, 0].tolist())
-            out["obj"][which].append(end[:, 1].tolist())
-        out["hand"]["real_proj"].append((px[j, :F, 0] * [w, h]).tolist())
-        out["obj"]["real_proj"].append((px[j, :F, 1 + oi] * [w, h]).tolist())
-        out["obj_index"].append(oi)
+            tracks[which][j] = tr[0].cpu().numpy()
+    out = {"obj_index": oi.tolist(), "obj_names": names, "size": [w, h], "D_hand": {}, "D_obj": {},
+           "track_err_hand": {}, "track_err_obj": {}, "move_hand": {}, "move_obj": {}}
+    for f in a.frames:
+        if f >= F:
+            continue
+        ih, io = tracks["imag"][:, f, 0], tracks["imag"][:, f, 1]
+        rh = px[:, f, 0]                                           # (K, 2) real hands
+        ro = np.stack([px[:, f, 1 + oi[i]] for i in range(g.K)], 0)  # (K_i, K_j, 2): branch i's object in branch j
+        out["D_hand"][str(f)] = np.linalg.norm(ih[:, None] - rh[None], axis=-1).tolist()
+        out["D_obj"][str(f)] = np.linalg.norm(io[:, None] - ro, axis=-1).tolist()
+        out["track_err_hand"][str(f)] = np.linalg.norm(tracks["real"][:, f, 0] - rh, axis=-1).tolist()
+        out["track_err_obj"][str(f)] = np.linalg.norm(tracks["real"][:, f, 1] - ro[np.arange(g.K), np.arange(g.K)],
+                                                      axis=-1).tolist()
+        out["move_hand"][str(f)] = np.linalg.norm(rh - px[:, 0, 0], axis=-1).tolist()
+        out["move_obj"][str(f)] = np.linalg.norm(ro[np.arange(g.K), np.arange(g.K)]
+                                                 - px[np.arange(g.K), 0, 1 + oi], axis=-1).tolist()
     return out
 
 
-def summarize(records, frames, views=("agentview", "robot0_eye_in_hand", "sideview")) -> str:
-    """A text table: own-closer / top-1 per split, view, frame and distance; overall and contact rows."""
+def _pool(rs, get, rows_of=None):
+    """Pool own-closer / top-1 over groups: ``get(r)`` -> a distance matrix or None; ``rows_of(r)`` -> the rows to
+    score (default all)."""
     from vlmrl.cosmos import metrics as M
-    lines = []
-    splits = sorted({r["split"] for r in records})
-    for sp in splits + ["all"]:
+    s = n = 0.0
+    t1 = []
+    for r in rs:
+        D = get(r)
+        if D is None:
+            continue
+        D = np.asarray(D, np.float64)
+        rows = rows_of(r) if rows_of else None
+        if rows is not None and not len(rows):
+            continue
+        oc, k = M.own_closer(D, rows)
+        if k:
+            s, n = s + oc * k, n + k
+            t1.append(M.top1(D, rows)[0])
+    return (s / n if n else float("nan")), int(n), (float(np.mean(t1)) if t1 else float("nan"))
+
+
+def aggregate(records, frames, views=("agentview", "robot0_eye_in_hand", "sideview")) -> dict:
+    """{split: {key: {own, n, top1, own_contact, n_contact, own_free, n_free}}} for image distances per view and frame
+    (``<view>/<dist>/f<f>``) and the tracked readouts (``track/hand/f<f>``, ``track/obj/f<f>``)."""
+    out = {}
+    contact_rows = lambda r: [i for i, c in enumerate(r["contact"]) if c]
+    free_rows = lambda r: [i for i, c in enumerate(r["contact"]) if not c]
+    for sp in sorted({r["split"] for r in records}) + ["all"]:
         rs = [r for r in records if sp == "all" or r["split"] == sp]
-        nb = sum(r["K"] for r in rs)
-        nc = sum(sum(r["contact"]) for r in rs)
-        lines.append(f"== {sp}: {len(rs)} groups, {nb} branches ({nc} contact)")
+        res = {"groups": len(rs), "branches": sum(r["K"] for r in rs), "contact": sum(sum(r["contact"]) for r in rs)}
+        getters = {}
         for v in views:
             for f in frames:
-                cells = []
                 for dist in ("mae", "psnr", "dino", "lpips"):
-                    s_all = s_con = 0.0
-                    n_all = n_con = 0
-                    t_all = []
-                    for r in rs:
-                        per = r["views"].get(v, {}).get(str(f))
-                        if not per or dist not in per["D"]:
-                            continue
-                        D = np.asarray(per["D"][dist], np.float64)
-                        D = -D if dist == "psnr" else D
-                        oc, n = M.own_closer(D)
-                        s_all += oc * n
-                        n_all += n
-                        rows = [i for i, c in enumerate(r["contact"]) if c]
-                        if rows:
-                            oc, n = M.own_closer(D, rows)
-                            s_con += oc * n
-                            n_con += n
-                        t_all.append(M.top1(D)[0])
-                    if n_all:
-                        cells.append(f"{dist} {s_all / n_all:.2f}/{(s_con / n_con if n_con else float('nan')):.2f}"
-                                     f" t1 {np.mean(t_all):.2f}")
-                spi = [r["views"][v][str(f)]["spread_imag"] for r in rs if str(f) in r["views"].get(v, {})]
-                spr = [r["views"][v][str(f)]["spread_real"] for r in rs if str(f) in r["views"].get(v, {})]
-                if cells:
-                    lines.append(f"  {v:20s} f{f:<2d} " + " | ".join(cells)
-                                 + f" | spread imag {np.mean(spi):.1f} real {np.mean(spr):.1f}")
+                    def get(r, v=v, f=f, dist=dist):
+                        D = r["views"].get(v, {}).get(str(f), {}).get("D", {}).get(dist)
+                        return None if D is None else (-np.asarray(D) if dist == "psnr" else D)
+                    getters[f"{v}/{dist}/f{f}"] = get
+        for f in frames:
+            getters[f"track/hand/f{f}"] = lambda r, f=f: r.get("track", {}).get("D_hand", {}).get(str(f))
+            getters[f"track/obj/f{f}"] = lambda r, f=f: r.get("track", {}).get("D_obj", {}).get(str(f))
+        for k, get in getters.items():
+            own, n, t1 = _pool(rs, get)
+            if not n:
+                continue
+            oc, nc, _ = _pool(rs, get, contact_rows)
+            of, nf, _ = _pool(rs, get, free_rows)
+            res[k] = {"own": own, "n": n, "top1": t1, "own_contact": oc, "n_contact": nc, "own_free": of, "n_free": nf}
+        for v in views:
+            for f in frames:
+                pv = [r["views"][v][str(f)] for r in rs if str(f) in r["views"].get(v, {})]
+                if pv:
+                    res[f"{v}/spread/f{f}"] = {"imag": float(np.mean([x["spread_imag"] for x in pv])),
+                                               "real": float(np.mean([x["spread_real"] for x in pv]))}
+                    own_psnr = [np.diag(np.asarray(x["D"]["psnr"])) for x in pv]
+                    res[f"{v}/psnr_own/f{f}"] = float(np.mean(np.concatenate(own_psnr)))
+                    res[f"{v}/psnr_start/f{f}"] = float(np.mean(np.concatenate([x["start"]["psnr"] for x in pv])))
+        for f in frames:
+            tr = [r["track"] for r in rs if "track" in r and str(f) in r["track"]["D_hand"]]
+            if tr:
+                own_h = np.concatenate([np.diag(np.asarray(t["D_hand"][str(f)])) for t in tr])
+                own_o = np.concatenate([np.diag(np.asarray(t["D_obj"][str(f)])) for t in tr])
+                res[f"track/err/f{f}"] = {
+                    "hand_imag_px": float(np.median(own_h)), "obj_imag_px": float(np.median(own_o)),
+                    "hand_tracker_px": float(np.median(np.concatenate([t["track_err_hand"][str(f)] for t in tr]))),
+                    "obj_tracker_px": float(np.median(np.concatenate([t["track_err_obj"][str(f)] for t in tr]))),
+                    "hand_move_px": float(np.median(np.concatenate([t["move_hand"][str(f)] for t in tr]))),
+                    "obj_move_px": float(np.median(np.concatenate([t["move_obj"][str(f)] for t in tr])))}
+        out[sp] = res
+    return out
+
+
+def summarize(records, frames) -> str:
+    agg = aggregate(records, frames)
+    lines = []
+    for sp, res in agg.items():
+        lines.append(f"== {sp}: {res['groups']} groups, {res['branches']} branches ({res['contact']} contact)")
+        for k, v in res.items():
+            if isinstance(v, dict) and "own" in v:
+                lines.append(f"  {k:34s} own {v['own']:.2f} (n {v['n']}) top1 {v['top1']:.2f} | contact "
+                             f"{v['own_contact']:.2f} (n {v['n_contact']}) | free {v['own_free']:.2f} (n {v['n_free']})")
+            elif isinstance(v, dict):
+                lines.append(f"  {k:34s} " + " ".join(f"{a} {b:.2f}" for a, b in v.items()))
+            elif isinstance(v, float):
+                lines.append(f"  {k:34s} {v:.2f}")
     return "\n".join(lines)
 
 
@@ -226,7 +288,8 @@ def main():
     q = sub.add_parser("imagine")
     q.add_argument("--groups", required=True)
     q.add_argument("--layout", default="droid", choices=sorted(LAYOUTS))
-    q.add_argument("--frame", default="link8", choices=["link8", "hand"])
+    q.add_argument("--frame", default="hand", choices=["link8", "hand", "fit"])
+    q.add_argument("--scale", type=float, default=1.0, help="translation scale (fit: actions.FIT_SCALE)")
     q.add_argument("--open-is", type=float, default=1.0)
     q.add_argument("--fps", type=float, default=DROID_FPS)
     q.add_argument("--chunks", type=int, default=2)

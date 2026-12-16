@@ -12,6 +12,8 @@ success                (K,) bool               LIBERO's success during the branc
 img_<slot>             (K * F,) bytes          JPEG renders every ``frame_every`` steps (F of them), row-major
 px_<slot>              (K, F, 1+M, 2) f32      the hand, then each object, projected into that render ((u, v) in
                                                [0, 1], u right, v down)
+robot                  (K, N+1, B, 3) f32      points on the robot (``ROBOT_BODIES``: the hand body, the fingers)
+robot_px_<slot>        (K, F, B, 2) f32        their projections
 slot_keys / _cams      (S,) str                ``<camera>_<w>x<h>`` and the camera of each render
 slot_sizes             (S, 2) i32              (w, h)
 obj_names, goal        (M,) / (2,) str         objects; the BDDL goal's first (object, target)
@@ -48,9 +50,13 @@ def save_group(path: str, branches, *, names, goal, kinds, targets, grips, slots
     st = lambda attr: np.stack([np.stack(getattr(b, attr)) for b in branches]).astype(np.float32)
     out = {k: st(k) for k in ("pos", "quat", "fingers", "objects", "actions", "grip")}
     out["success"] = np.array([bool(b.success) for b in branches])
+    if getattr(branches[0], "robot", None):
+        out["robot"] = st("robot")
     for key in slots:
         out[f"img_{key}"] = np.array([f for b in branches for f in b.frames[key]], dtype=bytes)
         out[f"px_{key}"] = np.stack([np.stack(b.px[key]) for b in branches]).astype(np.float32)
+        if getattr(branches[0], "robot_px", None) and branches[0].robot_px.get(key):
+            out[f"robot_px_{key}"] = np.stack([np.stack(b.robot_px[key]) for b in branches]).astype(np.float32)
     out["slot_keys"] = np.array(list(slots))
     out["slot_cams"] = np.array([v[0] for v in slots.values()])
     out["slot_sizes"] = np.array([(v[1], v[2]) for v in slots.values()], np.int32)
