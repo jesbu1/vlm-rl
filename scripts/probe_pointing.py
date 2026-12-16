@@ -89,8 +89,8 @@ def main():
                 tags = proc.post_process_grounding([new.tolist()], out.grounding, inp)[0]
                 pts = next(t for t in tags if t.get("type") == "points")["points"]
                 pt = tuple(float(v) for v in np.asarray(pts, float).reshape(-1, 2)[0])
-            except Exception as e:
-                text += f" [post_process_grounding: {e!r}]"
+            except Exception as err:                                # (not `e`: the entity's name below)
+                text += f" [post_process_grounding: {err!r}]"
         b = e["box"]
         rows.append({"task": task, "name": e["name"], "reply": text[:200], "point": pt, "true": e["px"],
                      "dist": float(np.hypot(pt[0] - e["px"][0], pt[1] - e["px"][1])) if pt else None,
