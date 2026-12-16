@@ -348,6 +348,7 @@ def run_rerender(job):
         if kind == "demo":                                   # recorded states, then the simulated end (as collected)
             T = len(acts)
             last = (T - 1) // BLOCK * BLOCK
+            env.reset()
             for i, r in enumerate(rows):
                 t = int(st["t"][r])
                 if t > last:
