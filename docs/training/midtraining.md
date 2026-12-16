@@ -157,6 +157,10 @@ LIBERO-PLUS 0.74 (96; background 0.81, camera 0.75, language 0.75, layout 0.69, 
 0.56, 16 each). Domain R costs this clone nothing: with the goal objects' offsets in the text (privileged simulator
 state) its moves barely depend on the image, hence the image-only arm (no object lines) for the clones.
 
+**Zero-shot bases** (privileged object lines): Qwen3.5-4B and Molmo3-4B both 0.00 on the main set (192) and
+LIBERO-PLUS (96), answer-only and with the motion prompt; Molmo3 with the motion prompt writes no JSON move in 54% of
+its replies, the Qwen base toggles the gripper on half its moves. The floor every clone starts from.
+
 **Raw pointing on LIBERO frames** (200 frames of the collected demonstrations, "Point to the {object}", against the
 simulator's exact image points; `scripts/probe_pointing.py`):
 
@@ -173,4 +177,13 @@ episodes, 429 successful (0.68), 4,806 turns (stage B's data).
 **Molmo3 in practice:** 410 image tokens per 256x256 frame (Qwen3.5-4B: 66), so protocol samples are about 1.2-1.5x
 longer. vLLM's Molmo3 needs FlashInfer for its bidirectional image prefix, whose prefill kernels are compiled at
 first use (ninja and nvcc, absent from the image; FlashAttention is refused): its evaluations use the trainer's HF
-generation (`ROLLOUT=hf`).
+generation (`ROLLOUT=hf`). Its chat template has no system role (`system_in_user`) and never closes the last
+assistant turn (it writes `<|im_end|>` only when the next user turn opens), so a trained reply would lack its end
+token and the clone would never stop: the policy appends the end-of-turn token to a final reply whenever the template
+leaves it open (`HFPolicy.close_reply`). Its native pointing tokens are pointers of a separate grounding head (their
+log-probabilities are the head's, and earlier answers must be passed back with their grounding indices), so they
+cannot round-trip through the text protocol as is; `reason=locate` uses text coordinates for both bases.
+
+**SFT cost** (one L40S, 480-sample steps): Qwen3.5-4B answer-only 166 s, motion 254-363 s; Molmo3-4B answer-only
+252 s, motion 364-379 s. Motion samples carry about 80 reasoning tokens per reply and every earlier reply's reasoning
+in the text history.
