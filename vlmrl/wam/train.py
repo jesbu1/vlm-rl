@@ -200,6 +200,7 @@ class WAMTrainConfig:
     p_target3d: float = 0.4                       # policy samples steered by the 3-D hand target ...
     p_target2d: float = 0.4                       # ... or by its agentview point; the rest are unsteered
     cam_dropout: float = 0.0                      # cameras after the first zeroed in the input with this prob.
+    latents_on_cpu: bool = False                  # keep the frame latents in host memory (a GPU shared with others)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     eval_every: int = 2500
     sample_steps: int = 20
@@ -352,10 +353,10 @@ class ChunkTransitions:
         cams = list(cfg.cameras)[:mcfg.cameras]
         shape = s[f"latent_{cams[0]}"].shape[1:]
         self.z = torch.empty((N, len(cams), *shape) if mcfg.cameras > 1 else (N, *shape), dtype=torch.float16,
-                             device=device)
+                             device="cpu" if cfg.latents_on_cpu else device)
         for j, cam in enumerate(cams):
             for a in range(0, N, 20000):
-                v = ((T(s[f"latent_{cam}"][a:a + 20000]) - lm) / ls).half()
+                v = ((T(s[f"latent_{cam}"][a:a + 20000]) - lm) / ls).half().to(self.z.device)
                 if mcfg.cameras > 1:
                     self.z[a:a + 20000, j] = v
                 else:
@@ -392,11 +393,12 @@ class ChunkTransitions:
         return len(self.rows)
 
     def batch(self, idx, generator=None):
-        b = {"history": self.z[self.hist[idx]].float(), "z": self.z[self.next[idx]].float(),
+        dev = self.tg3.device
+        zz = lambda rows: self.z[rows.to(self.z.device)].to(dev, non_blocking=True).float()
+        b = {"history": zz(self.hist[idx]), "z": zz(self.next[idx]),
              "state": self.state[self.cur[idx]], "next_state": self.state[self.next[idx]], "past": self.past[idx],
              "act": self.act[idx], "label": self.act[idx], "label_ok": self.label_ok[idx], "goal_ok": self.label_ok[idx],
              "success": self.success[idx], "text": self.text[idx]}
-        dev = self.tg3.device
         k = torch.randint(self.tg3.shape[1], (len(idx),), device=dev, generator=generator)
         u = torch.rand(len(idx), device=dev, generator=generator)
         use3, use2 = (u < self.p3).float()[:, None], ((u >= self.p3) & (u < self.p3 + self.p2)).float()[:, None]
