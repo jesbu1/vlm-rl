@@ -200,6 +200,9 @@ class WAMTrainConfig:
     p_target3d: float = 0.4                       # policy samples steered by the 3-D hand target ...
     p_target2d: float = 0.4                       # ... or by its agentview point; the rest are unsteered
     cam_dropout: float = 0.0                      # cameras after the first zeroed in the input with this prob.
+    steer_label_kinds: list = field(default_factory=lambda: ["straight", "play"])   # traces whose chunks label
+                                                  # steered policy samples only: hindsight-consistent (they went where
+                                                  # the target says) but not the task's behaviour (never unsteered)
     latents_on_cpu: bool = False                  # keep the frame latents in host memory (a GPU shared with others)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     eval_every: int = 2500
@@ -367,9 +370,10 @@ class ChunkTransitions:
         self.hist, self.next, self.cur = T(hist, torch.long), T(rows + R, torch.long), T(rows, torch.long)
         self.act, self.past = na(act), na(past[:, None])                     # [M, L, 7], [M, 1, L, 7]
         pol = np.asarray(data.eps["policy_ok"], np.float32)[ep[rows]] if "policy_ok" in data.eps else np.ones(len(rows))
-        self.label_ok = T(pol)
-        self.success = T(s["success"][rows + R])
         kinds = np.asarray(data.eps["kind"]) if "kind" in data.eps else np.full(data.n_episodes, "demo")
+        steer = np.maximum(pol, np.isin(kinds[ep[rows]], list(cfg.steer_label_kinds)).astype(np.float32))
+        self.label_ok, self.steer_ok = T(pol), T(steer)
+        self.success = T(s["success"][rows + R])
         if mcfg.value_head:                          # discounted chunks to the first success, from the next row
             first_succ = np.full(data.n_episodes, -1)
             for r in np.nonzero(s["success"])[0][::-1]:
@@ -403,6 +407,7 @@ class ChunkTransitions:
         u = torch.rand(len(idx), device=dev, generator=generator)
         use3, use2 = (u < self.p3).float()[:, None], ((u >= self.p3) & (u < self.p3 + self.p2)).float()[:, None]
         b["target"], b["target2d"] = self.tg3[idx, k] * use3, self.tg2[idx, k] * use2
+        b["goal_ok"] = torch.where((use3 + use2)[:, 0] > 0, self.steer_ok[idx], self.label_ok[idx])
         if hasattr(self, "value"):
             b["value"], b["value_ok"] = self.value[idx], self.value_ok[idx]
         return b
