@@ -143,4 +143,34 @@ pointing at the goal objects against the simulator's points.
 
 ## Results
 
-(In progress.)
+All numbers greedy, zero-shot outside the training tasks, the straight-line executor, episodes in brackets.
+
+**Reference: today's answer-only recipe clone** (60 behaviour-cloning steps on the 14 RL tasks, privileged object
+lines):
+
+| set | training tasks | held out | PRO positions | PRO objects | PRO language | all |
+|---|---|---|---|---|---|---|
+| main | 0.84 (56) | 0.54 (24) | 0.41 (56) | 0.71 (28) | 0.71 (28) | 0.64 (192) |
+| main in domain R | 0.88 (56) | 0.67 (24) | 0.45 (56) | 0.68 (28) | 0.61 (28) | 0.66 (192) |
+
+LIBERO-PLUS 0.74 (96; background 0.81, camera 0.75, language 0.75, layout 0.69, light 0.88, robot initial state
+0.56, 16 each). Domain R costs this clone nothing: with the goal objects' offsets in the text (privileged simulator
+state) its moves barely depend on the image, hence the image-only arm (no object lines) for the clones.
+
+**Raw pointing on LIBERO frames** (200 frames of the collected demonstrations, "Point to the {object}", against the
+simulator's exact image points; `scripts/probe_pointing.py`):
+
+| base | replies with a point | median error (fraction of the image side) | inside the object's box |
+|---|---|---|---|
+| Molmo3-4B (its grounding head) | 0.92 | 0.016 | 0.61 |
+| Qwen3.5-4B (JSON `point_2d`) | 0.86 | 0.196 | 0.29 |
+
+**Data** (demonstrations 0-44 of the 122 training tasks): the demonstration source has 5,490 episodes (success flag
+0.985 at the final recorded state) and 70,130 turns of successful episodes (libero_90 47,159, libero_10 9,566,
+libero_goal 4,888, libero_object 4,465, libero_spatial 4,052); the straight-line source on the 14 RL tasks has 630
+episodes, 429 successful (0.68), 4,806 turns (stage B's data).
+
+**Molmo3 in practice:** 410 image tokens per 256x256 frame (Qwen3.5-4B: 66), so protocol samples are about 1.2-1.5x
+longer. vLLM's Molmo3 needs FlashInfer for its bidirectional image prefix, whose prefill kernels are compiled at
+first use (ninja and nvcc, absent from the image; FlashAttention is refused): its evaluations use the trainer's HF
+generation (`ROLLOUT=hf`).
