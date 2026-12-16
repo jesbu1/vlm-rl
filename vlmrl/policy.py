@@ -78,13 +78,30 @@ def _to(v, device):
     return v.to(device) if torch.is_tensor(v) else v
 
 
+def fold_system(messages: list[dict]) -> list[dict]:
+    """A conversation for chat templates without a system role (e.g. Molmo3's: roles must alternate user /
+    assistant): the system message's text goes in front of the first user message's content."""
+    if not messages or messages[0]["role"] != "system":
+        return messages
+    sys_text = " ".join(c.get("text", "") for c in messages[0]["content"] if c.get("type") == "text").strip()
+    rest = [dict(m) for m in messages[1:]]
+    for m in rest:
+        if m["role"] == "user":
+            m["content"] = [{"type": "text", "text": sys_text + "\n\n"}] + list(m["content"])
+            break
+    else:
+        rest.insert(0, {"role": "user", "content": [{"type": "text", "text": sys_text}]})
+    return rest
+
+
 class HFPolicy:
     def __init__(self, model_name: str, device: str | None = None, dtype: str = "auto",
                  attn_implementation: str | None = None, gradient_checkpointing: bool = True,
                  lora_rank: int = 0, lora_alpha: int = 32, lora_targets: str = "all-linear",
                  processor_kwargs: dict | None = None, logprob_chunk: int = 1024,
                  chat_template_kwargs: dict | None = None, freeze: str = "", fp32_master: bool = True,
-                 fp32_frozen: bool = False, device_map: str | None = None, max_memory: dict | None = None):
+                 fp32_frozen: bool = False, device_map: str | None = None, max_memory: dict | None = None,
+                 system_in_user: bool = False):
         """Full fine-tuning (``lora_rank=0``): parameters whose name fully matches the regex ``freeze`` stay
         frozen; with ``fp32_master`` the trainable ones are kept in fp32 while the forward pass runs under
         bf16/fp16 autocast. (Plain bf16 weights silently drop most updates: at lr 1e-6 an Adam step is
@@ -144,6 +161,7 @@ class HFPolicy:
                   + (" (fp32 master weights, autocast forward)" if self._autocast else ""), flush=True)
         self.logprob_chunk = logprob_chunk
         self.chat_template_kwargs = dict(chat_template_kwargs or {})
+        self.system_in_user = system_in_user      # fold the system prompt into the first user turn (fold_system)
         self._prefix_checked = False
         self.stop_ids = self._stop_token_ids()
         self.media_ids = self._media_token_ids()
@@ -246,6 +264,8 @@ class HFPolicy:
             # some processors (e.g. SmolVLM2's) only honour return_tensors at the top level and would otherwise
             # return input_ids / attention_mask as lists; others read it from processor_kwargs: pass both
             pk["return_tensors"] = top["return_tensors"] = "pt"
+        if getattr(self, "system_in_user", False):
+            convs = [fold_system(c) for c in convs]
         return self.processor.apply_chat_template(
             convs, add_generation_prompt=add_generation_prompt, tokenize=True, return_dict=True,
             processor_kwargs=pk, **top, **self.chat_template_kwargs)

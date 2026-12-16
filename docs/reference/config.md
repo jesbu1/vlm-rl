@@ -13,6 +13,12 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | `model` | `str` | `'Qwen/Qwen3-VL-4B-Instruct'` |  |
 | `processor_kwargs` | `dict` | `{}` | e.g. {"max_pixels": 200704} / {"do_image_splitting": false} |
 | `chat_template_kwargs` | `dict` | `{}` | e.g. {"enable_thinking": true} (HF and vLLM) |
+| `system_in_user` | `bool` | `False` | the system prompt in front of the first user turn (chat |
+
+## templates without a system role, e.g. Molmo3's)
+
+| field | type | default | notes |
+|---|---|---|---|
 | `dtype` | `str` | `'auto'` |  |
 | `attn_implementation` | `str \| None` | `null` | e.g. "flash_attention_2" / "sdpa" |
 | `gradient_checkpointing` | `bool` | `True` |  |

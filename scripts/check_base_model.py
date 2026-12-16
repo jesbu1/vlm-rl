@@ -65,10 +65,13 @@ def main():
     p.add_argument("--vllm_url", default=None)
     p.add_argument("--out", default=None)
     p.add_argument("--adapter_dir", default="/tmp/check_base_adapter")
+    p.add_argument("--system_in_user", action="store_true", help="chat templates without a system role")
+    p.add_argument("--chat_template_kwargs", default='{"enable_thinking": false}', help="JSON")
     a = p.parse_args()
     res = {"model": a.model}
+    ctk = json.loads(a.chat_template_kwargs)
     pol = HFPolicy(a.model, lora_rank=a.lora_rank, lora_alpha=a.lora_alpha, lora_targets=a.lora_targets,
-                   chat_template_kwargs={"enable_thinking": False})
+                   chat_template_kwargs=ctk, system_in_user=a.system_in_user)
     names = [n for n, _ in pol.model.named_modules() if re.fullmatch(a.lora_targets, n.replace("base_model.model.", ""))
              or n.endswith(("gate_proj", "up_proj", "down_proj"))]
     lora = [n for n, _ in pol.model.named_parameters() if "lora_A" in n]
@@ -82,6 +85,7 @@ def main():
         reply = s.messages[-1]["content"][0]["text"]
         res[f"reply_tokens_{i}"] = len(pol.tokenizer(reply, add_special_tokens=False)["input_ids"])
         res[f"loss_tokens_{i}"] = float(b["loss_mask"][i].sum())
+        res[f"sequence_tokens_{i}"] = int(b["attention_mask"][i].sum())        # image tokens dominate short ones
     logp, mask = pol.token_logprobs(b)
     loss = -(logp * mask).sum() / mask.sum()
     before = next(x for x in pol.model.parameters() if x.requires_grad).detach().clone()
@@ -94,8 +98,8 @@ def main():
     pol.save(a.adapter_dir)
     if a.vllm_url:
         from vlmrl.vllm_client import VLLMServerGenerator
-        gen = VLLMServerGenerator(a.vllm_url, a.model, a.adapter_dir + "_sync",
-                                  chat_template_kwargs={"enable_thinking": False})
+        gen = VLLMServerGenerator(a.vllm_url, a.model, a.adapter_dir + "_sync", chat_template_kwargs=ctk,
+                                  system_in_user=a.system_in_user)
         gen.sync(pol, 1)
         prompts = [s.messages[:-1] for s in samples]
         outs = gen.generate(prompts, 128, 0.0, 1.0)

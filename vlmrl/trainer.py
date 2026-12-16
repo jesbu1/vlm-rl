@@ -35,6 +35,8 @@ class TrainConfig:
     model: str = "Qwen/Qwen2.5-VL-3B-Instruct"
     processor_kwargs: dict = field(default_factory=dict)  # e.g. {"max_pixels": 200704} / {"do_image_splitting": false}
     chat_template_kwargs: dict = field(default_factory=dict)  # e.g. {"enable_thinking": true} (HF and vLLM)
+    system_in_user: bool = False                        # the system prompt in front of the first user turn (chat
+                                                        # templates without a system role, e.g. Molmo3's)
     dtype: str = "auto"
     attn_implementation: str | None = None             # e.g. "flash_attention_2" / "sdpa"
     gradient_checkpointing: bool = True
@@ -320,7 +322,7 @@ class Trainer:
             gradient_checkpointing=cfg.gradient_checkpointing, lora_rank=cfg.lora_rank,
             lora_alpha=cfg.lora_alpha, lora_targets=cfg.lora_targets, processor_kwargs=cfg.processor_kwargs,
             chat_template_kwargs=cfg.chat_template_kwargs, freeze=cfg.freeze, fp32_master=cfg.fp32_master,
-            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map,
+            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map, system_in_user=cfg.system_in_user,
             max_memory=dict(cfg.device_max_memory) if cfg.device_max_memory else None)
         if cfg.rollout_backend not in ("hf", "vllm"):
             raise ValueError(f"unknown rollout_backend {cfg.rollout_backend!r}")
@@ -342,7 +344,8 @@ class Trainer:
             from vlmrl.vllm_client import VLLMServerGenerator
             self.generator = VLLMServerGenerator(cfg.vllm_url, cfg.model, cfg.vllm_sync_dir or f"{cfg.out_dir}/adapters",
                                                  chat_template_kwargs=cfg.chat_template_kwargs,
-                                                 request_timeout=cfg.vllm_request_timeout)
+                                                 request_timeout=cfg.vllm_request_timeout,
+                                                 system_in_user=cfg.system_in_user)
             self.generator.sync(self.policy, self.start_step)  # serve the initial / resumed policy
         else:
             self.generator = self.policy

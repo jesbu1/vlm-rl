@@ -399,6 +399,18 @@ def test_paraphrased_rationales_are_checked_and_used(tmp_path):
     assert hist[1].startswith("A rewritten note.")                                    # earlier turns use it too
 
 
+def test_fold_system_for_templates_without_a_system_role():
+    from vlmrl.policy import fold_system
+    m = [{"role": "system", "content": [{"type": "text", "text": "Rules."}]},
+         {"role": "user", "content": [{"type": "image", "image": None}, {"type": "text", "text": "Move:"}]},
+         {"role": "assistant", "content": [{"type": "text", "text": "{}"}]}]
+    f = fold_system(m)
+    assert [x["role"] for x in f] == ["user", "assistant"]
+    assert f[0]["content"][0]["text"] == "Rules.\n\n" and f[0]["content"][1]["type"] == "image"
+    assert m[1]["content"][0]["type"] == "image"                  # the input is not modified
+    assert fold_system(m[1:]) == m[1:]
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})

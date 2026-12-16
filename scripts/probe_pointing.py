@@ -76,17 +76,21 @@ def main():
                                              {"type": "text", "text": a.prompt.format(name=e["name"])}]}]
         inp = proc.apply_chat_template(msgs, add_generation_prompt=True, tokenize=True, return_dict=True,
                                        return_tensors="pt").to("cuda")
+        head = hasattr(proc, "post_process_grounding")             # a pointing head (Molmo3): points as tokens
         with torch.no_grad():
-            out = model.generate(**inp, max_new_tokens=64, do_sample=False)
-        new = out[0, inp["input_ids"].shape[1]:]
+            out = model.generate(**inp, max_new_tokens=64, do_sample=False,
+                                 **({"return_dict_in_generate": True} if head else {}))
+        seq = out.sequences if head else out
+        new = seq[0, inp["input_ids"].shape[1]:]
         text = proc.decode(new, skip_special_tokens=False)
         pt = parse_point(text)
-        if pt is None and hasattr(proc, "post_process_points"):          # a pointing head's structured output
-            try:
-                pts = proc.post_process_points(out, inp)
-                pt = tuple(np.asarray(pts[0]["points"][0], float) / SIZE)
-            except Exception:
-                pass
+        if pt is None and head:
+            try:                                                    # fractions of the image, (x, y)
+                tags = proc.post_process_grounding([new.tolist()], out.grounding, inp)[0]
+                pts = next(t for t in tags if t.get("type") == "points")["points"]
+                pt = tuple(float(v) for v in np.asarray(pts, float).reshape(-1, 2)[0])
+            except Exception as e:
+                text += f" [post_process_grounding: {e!r}]"
         b = e["box"]
         rows.append({"task": task, "name": e["name"], "reply": text[:200], "point": pt, "true": e["px"],
                      "dist": float(np.hypot(pt[0] - e["px"][0], pt[1] - e["px"][1])) if pt else None,

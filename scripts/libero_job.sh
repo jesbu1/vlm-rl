@@ -13,7 +13,7 @@
 #      MODEL (Qwen/Qwen3.5-4B), REASON (env_kwargs.reason, default none), MAX_NEW (max_new_tokens; 256 with a
 #      reason, else 64), EXTRA (more Hydra overrides for every eval), FLEXPI_PY / FLEXPI_REPO / FLEXPI_RUN /
 #      LIBERO_PRO / LIBERO_PLUS (set by the image), HDF5 (demonstrations; not needed for evaluation), WANDB_PROJECT
-#      (log every eval run there, named eval-<tag>-<set>; unset: no wandb).
+#      (log every eval run there, named eval-<tag>-<set>; unset: no wandb), VLLM_EXTRA (more `vllm serve` arguments).
 set -uo pipefail
 OUT=$1; SETS=$2; shift 2
 CODE=$(cd "$(dirname "$0")/.." && pwd)
@@ -68,7 +68,7 @@ vlm_eval() {         # $1 tag, $2 adapter, $3 name, $4 episodes, $5 eval tasks (
 }
 
 GPU_UTIL=${GPU_UTIL:-0.42} MAX_LEN=${MAX_LEN:-16384} nohup scripts/launch_vllm.sh "$MODEL" "$VLLM_PORT" "$GPU" \
-    --mm-processor-cache-gb 0 > "$OUT/vllm.log" 2>&1 < /dev/null &
+    --mm-processor-cache-gb 0 ${VLLM_EXTRA:-} > "$OUT/vllm.log" 2>&1 < /dev/null &
 VP=$!
 until curl -sf "http://localhost:$VLLM_PORT/v1/models" > /dev/null; do
   kill -0 $VP 2>/dev/null || { echo "vLLM failed"; tail -30 "$OUT/vllm.log"; exit 1; }
