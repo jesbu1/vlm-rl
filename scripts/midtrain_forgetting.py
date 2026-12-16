@@ -71,13 +71,25 @@ def prepare(out: str):
 
 # ----------------------------------------------------------------------------- scoring
 def letter(text: str) -> str | None:
-    m = re.search(r"\(([A-F])\)", text or "") or re.search(r"\b([A-F])\b", text or "")
-    return m.group(1) if m else None
+    """The chosen option of a reply: a bare letter ("C", "(C) 1", "C."), "the answer is (X)", else the last "(X)"
+    (models that explain first end with their choice); None otherwise (an article "A" is not an answer)."""
+    t = (text or "").strip()
+    m = re.fullmatch(r"\(?([A-F])\)?\.?", t) or re.match(r"\(([A-F])\)", t) or re.match(r"([A-F])[.):](\s|$)", t) \
+        or re.search(r"answer\s*(?:is|:)?\s*\**\s*\(?([A-F])\)", t, re.I)
+    if m:
+        return m.group(1)
+    allp = re.findall(r"\(([A-F])\)", t)
+    return allp[-1] if allp else None
 
 
 def yes_no(text: str) -> str | None:
-    m = re.search(r"\b(yes|no)\b", (text or "").lower())
-    return m.group(1) if m else None
+    """Yes / no: the reply's first word if it is one, "the answer is ...", else the last yes / no in it."""
+    t = (text or "").lower()
+    m = re.match(r"\W*(yes|no)\b", t) or re.search(r"answer\s*(?:is|:)?\s*\**\s*(yes|no)\b", t)
+    if m:
+        return m.group(1)
+    allw = re.findall(r"\b(yes|no)\b", t)
+    return allw[-1] if allw else None
 
 
 def first_point(text: str) -> tuple[float, float] | None:
@@ -145,7 +157,7 @@ def _post(url: str, path: str, body: dict, timeout: float = 600.0) -> dict:
 
 
 def evaluate(bench_dir: str, url: str, model: str, adapters: dict, out: str, limit: int = 0, workers: int = 32,
-             max_tokens: int = 64):
+             max_tokens: int = 384):
     from PIL import Image
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from vlmrl.midtrain.corpus import load_shards
@@ -178,7 +190,7 @@ def evaluate(bench_dir: str, url: str, model: str, adapters: dict, out: str, lim
             _post(url, "/v1/load_lora_adapter", {"lora_name": tag, "lora_path": _fetch(path, cache)})
         with ThreadPoolExecutor(workers) as ex:
             rows = list(ex.map(lambda x: ask(name, *x), items))
-        results[tag] = {"adapter": path, **summarize(rows), "replies": rows[:20]}
+        results[tag] = {"adapter": path, **summarize(rows), "replies": rows}
         print(tag, json.dumps({k: round(v, 3) for k, v in results[tag].items() if isinstance(v, float)}), flush=True)
         with open(out + ".tmp", "w") as f:
             json.dump(results, f, indent=1)
