@@ -344,6 +344,32 @@ def test_dataset_sft_runs_one_pass_logs_saves_and_resumes(tmp_path):
     assert tr3.dataset_sft() == {} and tr3.policy.loaded == str(done)
 
 
+@pytest.mark.slow
+def test_dataset_sft_on_a_real_vlm(tiny_vlm, tmp_path):
+    """Corpus samples (system prompt, text history, the current image; perception questions) through a real
+    processor and model: a finite loss on the replies only, and the adapter moves."""
+    import torch
+    from vlmrl.midtrain.corpus import Corpus
+    from vlmrl.trainer import TrainConfig, Trainer, make_env_bundle
+    rng = np.random.default_rng(3)
+    _write_shard(tmp_path / "eps", [_episode(rng)])
+    corpus = Corpus({"episodes": [str(tmp_path / "eps")], "perception": 1.0})
+    samples = corpus.build(range(len(corpus)), np.random.default_rng(0))
+    assert {s.meta["kind"] for s in samples} == {"protocol", "perception"}
+    cfg = TrainConfig(model="x", env="none", out_dir=str(tmp_path / "run"), lr=1e-3, eval_every=0, steps=0,
+                      micro_batch_size=2, loss_agg="traj_mean")
+    tr = Trainer(cfg, policy=tiny_vlm, bundle=make_env_bundle("none", {}))
+    p = next(p for p in tiny_vlm.model.parameters() if p.requires_grad)
+    before = p.detach().clone()
+    b = tiny_vlm.build_batch(samples[-1:])
+    reply = samples[-1].messages[-1]["content"][0]["text"]
+    n_reply = len(tiny_vlm.tokenizer(reply, add_special_tokens=False)["input_ids"])
+    assert 0 < float(b["loss_mask"].sum()) <= n_reply + 3                  # only the reply (and its end token)
+    m = tr.update_samples(samples)
+    assert np.isfinite(m["train/loss"]) and m["train/sequences"] == len(samples)
+    assert not torch.equal(before, p.detach())
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})
