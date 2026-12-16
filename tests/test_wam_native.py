@@ -175,6 +175,9 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     for proj in ("trust", "project"):                  # Flex-π's recipe on our chunks
         c2 = w.policy(st, np.full((3, 3), 5.0), np.array([1.0, -1.0, 0.0]), "none", project=proj)
         assert c2.shape == (3, 8, 7) and (c2[:2, :, 6] == [[1.0], [-1.0]]).all()
+    for proj in ("flow", "flowsoft", "flowhold"):      # flow-reversal steering
+        c3 = w.policy(st, np.full((3, 3), 5.0), np.array([1.0, -1.0, 0.0]), "none", project=proj)
+        assert c3.shape == (3, 8, 7) and np.isfinite(c3).all() and (c3[:2, :, 6] == [[1.0], [-1.0]]).all()
     from vlmrl.flexpi.steer import GAIN, SPEED, steps_for
     cp = w.policy(st, np.full((3, 3), 5.0), None, "none", project="project", seg=None)
     nst = int(steps_for(np.linalg.norm([0.05] * 3), SPEED, 8))
@@ -256,3 +259,24 @@ def test_native_probe_summarizes_sensitivity_and_rankings():
     r = s["rank_vs_success_then_moves"]
     assert r["wam/value"] == {"accuracy": 1.0, "pairs": 3} and r["wam/obj_reach"]["accuracy"] == 0.5
     assert s["hand_closer_to_own"] == 2 / 3 and s["moved_object"]["moves"] == 0
+
+
+def test_invert_then_sample_returns_the_action():
+    """DDIM inversion with exact (fixed-point) steps and the forward pass from its noise land back on the action."""
+    from vlmrl.wam.model import invert
+    cfg = WAMConfig(latent_channels=4, latent_size=8, chunk=4, cameras=2, action_dim=7, state_dim=14, target_dim=5,
+                    history=2, **TINY)
+    m = WAMDiT(cfg).eval()
+    for blk in m.blocks:
+        torch.nn.init.normal_(blk.ada[-1].weight, std=0.02)
+    B = 2
+    hist, past, st, text = torch.randn(B, 2, 2, 4, 8, 8), torch.randn(B, 1, 4, 7), torch.randn(B, 14), torch.randn(B, 384)
+    noise = (torch.randn(B, 2, 4, 8, 8), torch.randn(B, 14))
+    ab = alpha_bars(cfg)
+    a0 = torch.randn(B, 4, 7) * 0.5
+    err = {}
+    for iters in (0, 5):
+        zz = invert(m, ab, 6, a0, text, hist, past, st, noise, exact_iters=iters)
+        *_, back = sample(m, ab, 6, "policy", text, hist, past, st, action_init=zz, obs_noise=noise)
+        err[iters] = (back - a0).abs().max().item()
+    assert err[5] < 1e-3 and err[5] <= err[0]

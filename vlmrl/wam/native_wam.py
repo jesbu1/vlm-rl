@@ -22,7 +22,7 @@ from typing import Sequence
 import numpy as np
 import torch
 
-from vlmrl.wam.model import VAE, VAEConfig, WAMConfig, WAMDiT, alpha_bars, sample
+from vlmrl.wam.model import VAE, VAEConfig, WAMConfig, WAMDiT, alpha_bars, invert, sample
 from vlmrl.wam.native import downsample, project_agentview, proprio
 from vlmrl.wam.train import NATIVE_HAND, NATIVE_PAD, goal_target
 
@@ -186,13 +186,44 @@ class NativeWAM:
             return ((a - self.a_mean) / self.a_std).to(x0.dtype)
         return fn
 
+    def _flow(self, kind, steps, disp_cm, grip, text, hist, past, st, t3, t2):
+        """Flow-reversal steering of one batch (normalized chunks): see ``policy``."""
+        from vlmrl.flexpi.steer import GAIN, SPEED, steps_for, straight_env
+        cfg, B = self.cfg, hist.shape[0]
+        cams = (cfg.cameras,) if cfg.cameras > 1 else ()
+        noise = (torch.randn((B, *cams, cfg.latent_channels, cfg.latent_size, cfg.latent_size), device=self.dev,
+                             generator=self.gen), torch.randn((B, cfg.state_dim), device=self.dev, generator=self.gen))
+        kw = dict(target=t3, target2d=t2)
+        _, _, _, a0 = sample(self.model, self.ab, steps, "policy", text, hist, past, st, generator=self.gen,
+                             guidance=self.guidance, obs_noise=noise, **kw)
+        disp = np.asarray(disp_cm, np.float64) / 100.0
+        n = steps_for(np.linalg.norm(disp, axis=1), SPEED, self.H)
+        ref = torch.as_tensor(straight_env(disp, n, self.H, GAIN)[..., :3], device=self.dev)
+        xyz = lambda x: torch.cat([(ref - self.a_mean[:3]) / self.a_std[:3], x[..., 3:]], -1).to(x.dtype)
+        abar = xyz(a0)                                     # the path's xyz; the model's orientation and grip
+        z = invert(self.model, self.ab, steps, abar, text, hist, past, st, noise,
+                   exact_iters=0 if kind == "flowsoft" else 3, **kw)
+        _, _, _, a = sample(self.model, self.ab, steps, "policy", text, hist, past, st, generator=self.gen,
+                            guidance=self.guidance, obs_noise=noise, action_init=z,
+                            x0_fn=xyz if kind == "flowhold" else None, **kw)
+        if grip is not None:                               # the commanded grip where there is one (0: the model's)
+            g = torch.as_tensor(np.asarray(grip, np.float32), device=self.dev)
+            raw = a * self.a_std + self.a_mean
+            raw[..., 6] = torch.where(g[:, None] != 0, g[:, None], raw[..., 6])
+            a = (raw - self.a_mean) / self.a_std
+        return a
+
     @torch.no_grad()
     def policy(self, states: list[dict], disp_cm=None, grip=None, mode: str = "3d", steps: int | None = None,
                unconditional: bool = False, project: str | None = None, radius_cm: float = 3.0,
                seg: int | None = 8) -> np.ndarray:
         """Chunks (N, H, 7) of native actions (arm clipped to [-1, 1], gripper -1 / +1). ``project``: ``trust`` /
-        ``project`` the chunks onto the remaining displacement while they are sampled (Flex-π's recipe; ``mode``
-        then chooses the policy underneath: ``none`` unsteered, ``3d`` / ``2d`` steered as well)."""
+        ``project`` the chunks onto the remaining displacement while they are sampled (Flex-π's recipe), or
+        flow-reversal steering (Tang et al. 2026): the policy's own chunk with its xyz replaced by the straight path
+        to the remaining displacement, inverted to noise by the deterministic sampler and denoised again (``flow``:
+        exact reversal, ``flowsoft``: one backward-Euler pass, ``flowhold``: exact, with the xyz held on the path
+        while the rest is regenerated). ``mode`` chooses the policy underneath (``none`` unsteered, ``3d`` / ``2d``
+        steered as well)."""
         out = []
         for i in range(0, len(states), self.bs):
             ss = states[i:i + self.bs]
@@ -204,9 +235,14 @@ class NativeWAM:
             g = None if grip is None else np.asarray(grip)[sl]
             t3, t2 = self.targets(ss, d, g, mode)
             fn = None
+            k = steps or self.policy_steps
+            if project in ("flow", "flowsoft", "flowhold"):
+                a = self._flow(project, k, d, g, text, hist, past, st, t3, t2)
+                out.append((a * self.a_std + self.a_mean).cpu().numpy())
+                continue
             if project is not None:
                 fn = self._projector(d, g, radius_cm if project == "trust" else None, seg)
-            _, _, _, a = sample(self.model, self.ab, steps or self.policy_steps, "policy", text, hist, past, st,
+            _, _, _, a = sample(self.model, self.ab, k, "policy", text, hist, past, st,
                                 generator=self.gen, target=t3, target2d=t2, guidance=self.guidance, x0_fn=fn)
             out.append((a * self.a_std + self.a_mean).cpu().numpy())
         a = np.concatenate(out).astype(np.float32)
@@ -338,7 +374,7 @@ class NativeWAMRuntime:
             return list(w.policy(states, mode="none"))
         disp = np.asarray(steer.disp, np.float64) * 100.0
         grip = np.zeros(len(states)) if steer.grip is None else np.asarray(steer.grip, np.float32)
-        if method in ("wamtrust", "wamproject"):
+        if method in ("wamtrust", "wamproject", "wamflow", "wamflowsoft", "wamflowhold"):
             return list(w.policy(states, disp, grip, self.trust_base, project=method[3:],
                                  radius_cm=100.0 * float(getattr(steer, "radius", 0.03)), seg=steer.seg))
         return list(w.policy(states, disp, grip, "2d" if method == "wam2d" else "3d"))

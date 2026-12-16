@@ -315,13 +315,15 @@ def _ddim(x, v, a, a_prev):
 
 @torch.no_grad()
 def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state, action=None, generator=None,
-           target=None, target2d=None, codes=None, guidance: float = 1.0, x0_fn=None):
+           target=None, target2d=None, codes=None, guidance: float = 1.0, x0_fn=None, action_init=None,
+           obs_noise=None):
     """Deterministic DDIM. ``mode="world"``: ``action`` (normalized) is given clean -> (next latent, next state,
     success logit, None). ``mode="policy"``: the observation stays pure noise -> (None, None, None, move); steered by
     ``target`` / ``target2d`` / ``codes`` when given, with classifier-free ``guidance`` on them (1: none; > 1 follows
     the steering more than the unsteered policy would: v = v_free + w (v_steered - v_free)). ``x0_fn``: edits the
     policy's clean action estimate at every step (normalized; e.g. projected onto a commanded displacement), the
-    rest of the denoising then fitting the model's other channels to it."""
+    rest of the denoising then fitting the model's other channels to it. ``action_init``: the policy's starting action
+    (instead of fresh noise; e.g. ``invert``'s); ``obs_noise``: (z, s), the policy's fixed observation noise."""
     steered = target is not None or target2d is not None or codes is not None
     cfg_on = mode == "policy" and steered and guidance != 1.0
     assert mode in ("world", "policy")
@@ -329,9 +331,10 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
     cfg = model.cfg
     rnd = lambda *shape: torch.randn(shape, device=dev, generator=generator)
     cams = (cfg.cameras,) if cfg.cameras > 1 else ()
-    z = rnd(B, *cams, cfg.latent_channels, cfg.latent_size, cfg.latent_size)
-    s = rnd(B, cfg.state_dim)
-    a = action.clone() if mode == "world" else rnd(B, *((cfg.chunk,) if cfg.chunk > 1 else ()), cfg.action_dim)
+    z = rnd(B, *cams, cfg.latent_channels, cfg.latent_size, cfg.latent_size) if obs_noise is None else obs_noise[0]
+    s = rnd(B, cfg.state_dim) if obs_noise is None else obs_noise[1]
+    a = action.clone() if mode == "world" else (action_init.clone() if action_init is not None else
+                                                rnd(B, *((cfg.chunk,) if cfg.chunk > 1 else ()), cfg.action_dim))
     T = len(ab)
     ts = torch.linspace(T - 1, 0, steps, device=dev).round().long()
     t_max, t0 = torch.full((B,), T - 1, device=dev, dtype=torch.long), torch.zeros(B, device=dev, dtype=torch.long)
@@ -358,6 +361,45 @@ def sample(model: WAMDiT, ab, steps: int, mode: str, text, history, past, state,
     if mode == "world":
         return z, s, logit, None
     return None, None, None, a
+
+
+@torch.no_grad()
+def invert(model: WAMDiT, ab, steps: int, a0, text, history, past, state, obs_noise, exact_iters: int = 0,
+           target=None, target2d=None):
+    """The policy's deterministic DDIM run backwards: the noise that ``sample(..., action_init=noise)`` (same
+    conditioning and ``obs_noise``) maps to the clean action ``a0`` (normalized). Each backward step re-uses the
+    velocity at the less noisy point (one backward-Euler pass, ``exact_iters=0``: soft, the result stays near the
+    model's prior), or refines the noisier point by ``exact_iters`` fixed-point iterations until the forward step
+    from it lands on the less noisy one (exact reversal: the forward pass then tracks ``a0`` tightly)."""
+    B, dev = history.shape[0], history.device
+    T = len(ab)
+    z, s = obs_noise
+    ts = torch.linspace(T - 1, 0, steps, device=dev).round().long().flip(0)          # 0 -> T-1
+    t_max = torch.full((B,), T - 1, device=dev, dtype=torch.long)
+
+    def v_at(a, t):
+        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+            return model(z, a, s, t_max, t.expand(B), text, history, past, state, target=target,
+                         target2d=target2d)[1].float()
+
+    def split(a, v, ab_t):
+        return ab_t.sqrt() * a - (1 - ab_t).sqrt() * v, (1 - ab_t).sqrt() * a + ab_t.sqrt() * v
+
+    # the forward pass ends with a step from level 0 to the clean action: undo it first
+    a0 = a0.clone().float()
+    a = (a0 + (1 - ab[ts[0]]).sqrt() * v_at(a0, ts[0])) / ab[ts[0]].sqrt()
+    for _ in range(exact_iters):
+        a = a + (a0 - split(a, v_at(a, ts[0]), ab[ts[0]])[0])
+    for i in range(len(ts) - 1):
+        t, t1 = ts[i], ts[i + 1]
+        x0, eps = split(a, v_at(a, t), ab[t])
+        nxt = ab[t1].sqrt() * x0 + (1 - ab[t1]).sqrt() * eps
+        for _ in range(exact_iters):                       # forward(nxt) = a, by fixed-point refinement
+            x0n, epsn = split(nxt, v_at(nxt, t1), ab[t1])
+            back = ab[t].sqrt() * x0n + (1 - ab[t]).sqrt() * epsn
+            nxt = nxt + (a - back)
+        a = nxt
+    return a
 
 
 def config_dict(cfg) -> dict:
