@@ -14,7 +14,9 @@
 #      reason, else 64), EXTRA (more Hydra overrides for every eval), FLEXPI_PY / FLEXPI_REPO / FLEXPI_RUN /
 #      LIBERO_PRO / LIBERO_PLUS (set by the image), HDF5 (demonstrations; not needed for evaluation), WANDB_PROJECT
 #      (log every eval run there, named eval-<tag>-<set>; unset: no wandb), VLLM_EXTRA (more `vllm serve` arguments),
-#      ROLLOUT=hf (no vLLM: the trainer's own HF generation, GEN_BATCH per call; for models vLLM cannot serve here).
+#      ROLLOUT=hf (no vLLM: the trainer's own HF generation, GEN_BATCH per call; for models vLLM cannot serve here),
+#      ROLLOUT=external (a vLLM already serving MODEL on VLLM_PORT, e.g. an RL job's: adapters load under their own
+#      names; it is left running).
 set -uo pipefail
 OUT=$1; SETS=$2; shift 2
 CODE=$(cd "$(dirname "$0")/.." && pwd)
@@ -71,7 +73,7 @@ vlm_eval() {         # $1 tag, $2 adapter, $3 name, $4 episodes, $5 eval tasks (
 }
 
 VP=""
-if [ "$ROLLOUT" != hf ]; then
+if [ "$ROLLOUT" = vllm ]; then
   GPU_UTIL=${GPU_UTIL:-0.42} MAX_LEN=${MAX_LEN:-16384} nohup scripts/launch_vllm.sh "$MODEL" "$VLLM_PORT" "$GPU" \
       --mm-processor-cache-gb 0 ${VLLM_EXTRA:-} > "$OUT/vllm.log" 2>&1 < /dev/null &
   VP=$!
