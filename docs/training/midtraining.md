@@ -187,3 +187,32 @@ cannot round-trip through the text protocol as is; `reason=locate` uses text coo
 **SFT cost** (one L40S, 480-sample steps): Qwen3.5-4B answer-only 166 s, motion 254-363 s; Molmo3-4B answer-only
 252 s, motion 364-379 s. Motion samples carry about 80 reasoning tokens per reply and every earlier reply's reasoning
 in the text history.
+
+**Stage B: weighting and stack** (all on the molmo3 stack: transformers 5.27.1, vLLM nightly; privileged object lines;
+turn-limit endings in brackets after the main set):
+
+| clone (stage B only, from the base) | main (192) | main in R (192) | LIBERO-PLUS (96) |
+|---|---|---|---|
+| today's recipe clone (behaviour cloning, 60 steps) | 0.58 (0.23) | | |
+| M0-answer, turns weighted equally | 0.49-0.54 (0.28-0.33) | 0.58 | 0.54 |
+| M0-answer, episodes weighted equally (`sft.weighting=episode`) | 0.60 (0.20) | 0.56 | 0.68 |
+| M0, motion reasoning, turns weighted equally | 0.16 (0.41) | 0.20 | 0.24 |
+| Molmo3-answer, turns weighted equally | 0.45 (0.51) | 0.36 | 0.43 |
+
+- **The stack costs the recipe clone 0.06** (0.64 on the shipped image's vLLM 0.33): every comparison uses one stack.
+- **Weight episodes, not turns.** The straight-line expert's successful episodes run 10-30 turns, the long ones full of
+  re-issued waypoints after slow moves; sampling turns uniformly over-weights that dithering, and the clone stalls
+  (more episodes end at the turn limit). Weighting every episode the same, as behaviour cloning's `traj_mean` does,
+  recovers the recipe clone's level; it is stage B's weighting from here on (stage A stays per turn).
+- **Templated motion reasoning learned from successes hides failures.** M0's transcripts show the gripper closing
+  3 cm beside the bowl, the bowl staying on the table (its object line falls behind the hand), and the reasoning going
+  on "the gripper is closed on the akita black bowl, off the table ... carry it over the plate": in every training
+  episode closing meant holding, so the rationale follows the grip command, not the evidence. Hence the failed-grasp
+  recovery data below.
+
+**Failed-grasp recovery data** (`vlmrl/midtrain/recovery.py`, `sft.recovery`): in failed episodes, a close counts as
+missed when two turns later nothing is held and the object has not come up; every later turn (until something is held
+again) is relabelled from the facts with a generic recovery move (gripper closed and empty: lift 5 cm and open; open
+and empty, not over the object: back to 8 cm above it) and its truthful rationale ("the gripper is closed but empty;
+the bowl is ... The gripper has to open again before it can grasp the bowl"). Failed episodes only, so no state gets
+two labels: 2,616 such turns on the 14 RL tasks, about 22.5k on the 122 training tasks.
