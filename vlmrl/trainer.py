@@ -300,12 +300,14 @@ def goal_estimate_error(trajs, interface, prefix: str, per_task: bool = True) ->
 _CLAIMS_HOLD = re.compile(r"\b(closed on the|held between|holding the|still holding)\b", re.IGNORECASE)
 
 
-def rationale_faithfulness(trajs, interface, prefix: str) -> dict:
-    """For replies that reason before the move (``reason=motion``) on observations with scene facts: does the
-    rationale say the gripper holds something when it does? ``{prefix}/claims_hold_when_empty`` (the share of turns
-    with nothing held whose reply claims a hold: a missed grasp narrated as a success), ``{prefix}/
-    denies_hold_when_held`` (held, but not said) and ``{prefix}/hold_turns`` / ``empty_turns``. ``{}`` otherwise."""
-    if getattr(interface, "reason", None) != "motion":
+def rationale_faithfulness(trajs, interface, prefix: str, min_chars: int = 10) -> dict:
+    """For replies that reason before the move (``reason=motion``, or ``when_needed``'s replies that do: at least
+    ``min_chars`` before the move) on observations with scene facts: does the rationale say the gripper holds
+    something when it does? ``{prefix}/claims_hold_when_empty`` (the share of turns with nothing held whose reply
+    claims a hold: a missed grasp narrated as a success), ``{prefix}/denies_hold_when_held`` (held, but not said) and
+    ``{prefix}/hold_turns`` / ``empty_turns``. ``{}`` otherwise."""
+    reason = getattr(interface, "reason", None)
+    if reason not in ("motion", "when_needed"):
         return {}
     empty_claims, empty, held_missed, held = 0, 0, 0, 0
     for t in trajs:
@@ -313,6 +315,8 @@ def rationale_faithfulness(trajs, interface, prefix: str) -> dict:
             facts = ((turn.obs.extras or {}).get("facts") if turn.obs is not None else None) or None
             if facts is None or not turn.response:
                 continue
+            if reason == "when_needed" and len(turn.response[:max(0, turn.response.rfind("{"))].strip()) < min_chars:
+                continue                                      # a bare move: nothing claimed
             claims = bool(_CLAIMS_HOLD.search(turn.response))
             if facts.get("held") is None:
                 empty += 1
@@ -1072,6 +1076,7 @@ class Trainer:
                 **goal_estimate_error(all_trajs, self.bundle.interface, "rollout", per_task=False),
                 **grip_change_frac(all_trajs, "rollout"),
                 **reasoning_stats(all_trajs, "rollout"),
+                **rationale_faithfulness(all_trajs, self.bundle.interface, "rollout"),
                 "time/rollout": t1 - t0, "time/train": t2 - t1, **task_m,
             })
             if c.log_samples_every and step % c.log_samples_every == 0:

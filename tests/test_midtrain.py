@@ -566,6 +566,28 @@ def test_rationale_faithfulness_counts_hidden_misses():
     assert rationale_faithfulness([tr], LiberoTextInterface(), "eval") == {}
 
 
+def test_when_needed_reasons_from_the_facts_at_decision_points():
+    """``reason=when_needed`` with scene facts: the facts' rationale (``motion``'s) at the episode's start, a grip
+    change or a stall, a bare move otherwise; its faithfulness counts only the replies that reason."""
+    from vlmrl.trainer import rationale_faithfulness
+    from vlmrl.types import Trajectory, Turn
+    wn, mo = LiberoTextInterface(reason="when_needed"), LiberoTextInterface(reason="motion")
+    ex = {"facts": pick_place_facts([0, 0, 10], BOWL, PLATE), "grip": -1.0, "instruction": "put the bowl on the plate"}
+    start = Obs(image=None, state=np.array([0, 0, 0, 1.0]), extras={**ex, "moved": None, "steps": 0})
+    mid = Obs(image=None, state=np.array([0, 0, 0, 1.0]), extras={**ex, "moved": np.array([4.0, 0, 0]), "steps": 3})
+    move, close = np.array([8.0, 0.0, -6.0, 1.0]), np.array([0.0, 0.0, 0.0, -1.0])
+    r = wn.expert_reply(move, start)
+    assert r == mo.expert_reply(move, start) and r.endswith("\n" + wn.format_action(move))
+    assert wn.expert_reply(move, mid) == wn.format_action(move)                   # progress, same grip: no reason
+    assert wn.expert_reply(close, mid) == mo.expert_reply(close, mid)             # a grip change: the facts' reason
+    res = StepResult(obs=start, reward=0.0, terminated=True, info={})
+    claim = "The gripper is closed on the bowl, off the table. Carry it.\n{}"
+    tr = Trajectory(group_id=0, start_state={}, turns=[Turn(obs=start, response=claim, action=None, result=res),
+                                                         Turn(obs=mid, response="{}", action=None, result=res)])
+    m = rationale_faithfulness([tr], wn, "rollout")
+    assert m["rollout/empty_turns"] == 1.0 and m["rollout/claims_hold_when_empty"] == 1.0
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})

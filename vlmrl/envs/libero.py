@@ -156,8 +156,12 @@ class LiberoTextInterface:
             closed = float(ex["grip"]) > 0 if ex.get("grip") is not None else False
             pt = locate_reply(a, ex["facts"], closed) if ex.get("facts") else None
             return (pt + "\n" + move) if pt else move
-        if self.reason == "always" or (self.reason == "when_needed" and self.needs_reason(np.asarray(a, float), obs)):
+        if self.reason == "always":
             return self.rationale(a, obs) + "\n" + move
+        if self.reason == "when_needed" and self.needs_reason(np.asarray(a, float), obs):
+            # with scene facts, the facts' rationale (the same as ``motion``'s, recovery moves included): a short reason
+            # at the episode's decision points only, never contradicting the facts; else the plain one
+            return self.motion_rationale(a, obs) + "\n" + move
         return move
 
     def observation_message(self, obs, turn, last, parse_error):
