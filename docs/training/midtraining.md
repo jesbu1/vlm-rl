@@ -199,7 +199,8 @@ turn-limit endings in brackets after the main set):
 | M0, motion reasoning, turns weighted equally | 0.16 (0.41) | 0.20 | 0.24 |
 | Molmo3-answer, turns weighted equally | 0.45 (0.51) | 0.36 | 0.43 |
 
-- **The stack costs the recipe clone 0.06** (0.64 on the shipped image's vLLM 0.33): every comparison uses one stack.
+- **The stack costs the recipe clone 0.06 on main** (0.64 on the shipped image's vLLM 0.33), 0.18 in domain R and
+  0.16 on LIBERO-PLUS: every comparison uses one stack (see "The serving stack" below for why).
 - **Weight episodes, not turns.** The straight-line expert's successful episodes run 10-30 turns, the long ones full of
   re-issued waypoints after slow moves; sampling turns uniformly over-weights that dithering, and the clone stalls
   (more episodes end at the turn limit). Weighting every episode the same, as behaviour cloning's `traj_mean` does,
@@ -216,3 +217,100 @@ again) is relabelled from the facts with a generic recovery move (gripper closed
 and empty, not over the object: back to 8 cm above it) and its truthful rationale ("the gripper is closed but empty;
 the bowl is ... The gripper has to open again before it can grasp the bowl"). Failed episodes only, so no state gets
 two labels: 2,616 such turns on the 14 RL tasks, about 22.5k on the 122 training tasks.
+
+### Round 1: every paradigm, stage A then stage B
+
+Stage A: 100 steps x 480 samples (48k) on the 122 training tasks, demonstrations : straight-line executions 70:30;
+stage B: the 14 RL tasks' straight-line clone, 60 x 480, episode-weighted. Everything on the molmo3 stack, greedy, the
+straight-line executor, privileged object lines unless "img" (image only). Qwen arms are served by the vLLM nightly,
+Molmo3 arms by the trainer's HF generation, so **Qwen-vs-Molmo3 comparisons cross serving paths**. One evaluation of
+192 episodes moves by about 0.05 between runs of the same adapter (below), so **differences under about 0.07 on the
+main set are not significant**. Turn-limit endings (TL) after each success rate; "hold claims": the share of turns
+with nothing held whose reasoning says the gripper holds something (`rationale_faithfulness`).
+
+| arm | main (192) | TL | main in R (192) | TL | LIBERO-PLUS (96) | TL | hold claims |
+|---|---|---|---|---|---|---|---|
+| recipe clone (reference: behaviour cloning, 60 steps) | 0.58 | 0.23 | 0.48 | 0.25 | 0.58 | 0.18 | |
+| M0-answer (stage B only) | 0.60 | 0.20 | 0.56 | 0.23 | 0.68 | 0.20 | |
+| **M1a** (stage A answer only, then B) | **0.67** | 0.16 | **0.57** | 0.18 | **0.70** | 0.07 | |
+| M2 (stage A motion + perception, then B) | 0.34 | 0.31 | 0.30 | 0.31 | 0.40 | 0.27 | 0.40 |
+| M3 (stage A motion + perception + replay, then B) | 0.24 | 0.35 | 0.32 | 0.30 | 0.35 | 0.35 | 0.42 |
+| M0-motion (stage B only) | 0.16 | 0.41 | 0.14 | 0.33 | 0.19 | 0.43 | 0.39 |
+| Qwen-locate-img (stage B only) | 0.04 | 0.52 | | | 0.05 | 0.51 | |
+| Molmo3-answer | 0.28 | 0.69 | 0.26 | 0.71 | 0.32 | 0.66 | |
+| Molmo3-motion | 0.16 | 0.35 | 0.16 | 0.38 | 0.20 | 0.35 | 0.47 |
+| Molmo3-answer-img | 0.04 | 0.85 | 0.03 | 0.86 | 0.08 | 0.83 | |
+| Molmo3-locate-img | 0.00 | 0.96 | 0.02 | 0.88 | 0.01 | 0.92 | |
+
+M1 (stage A motion, then B), M1-img, M0-answer-img and Qwen-locate-img in domain R did not finish inside the round's
+GPU budget; they are first in the next round's evaluations.
+
+- **Answer-only mid-training helps; it is the paradigm to build on.** M1a over M0-answer (the same stage B without
+  stage A): +0.07 on the main set, from LIBERO-PRO's position swaps (0.54 vs 0.38) and the held-out tasks (0.71 vs
+  0.62), and the fewest turn-limit endings; level in domain R and on LIBERO-PLUS. Over the recipe clone: +0.09 to
+  +0.12 on every set.
+- **Templated motion reasoning in the reply hurts closed-loop steering at this scale**, with any weighting: M0-motion
+  0.16 against M0-answer's 0.60. Stage A recovers part of it (M2 0.34, M3 0.24), perception targets more than replay
+  on top of them, but every motion arm stays far below answer only.
+- **The mechanism: the rationale hides failed grasps.** About 40% of the turns with nothing held carry a rationale that
+  claims a hold (the reverse: under 1%). In every successful training episode closing meant holding, so after a missed
+  grasp the reasoning follows the grip command ("the gripper is closed on the bowl ... carry it over the plate"), not
+  the scene, and the next move follows the reasoning. Faithful rationales for failed grasps (the recovery data above)
+  and reasoning only at decision points (below) target exactly this.
+- **Image-only clones fail at this data scale**, both bases (0.00-0.05): without the object lines they misjudge
+  height, descending a third of the way and closing in the air. Molmo3-locate-img points at the goal object every
+  turn, but its points are far from Molmo3's raw pointing (median error 0.29 of the image side, against 0.016),
+  inflated by the turns after a missed grasp, where it points at the destination while nothing is held.
+- **Molmo3 trails Qwen when it answers directly** (0.28 vs 0.60; it undershoots lateral offsets and closes beside the
+  object) **and ties it with motion reasoning** (0.16 vs 0.16): across serving paths, and with episode weighting the
+  Molmo3 clone did worse than with turn weighting (0.45), unlike Qwen's.
+
+**Forgetting** (CV-Bench 2,638 questions; RoboSpatial-Home configuration 123, compatibility 105, context 122):
+
+| adapter | CV-Bench | Relation | RoboSpatial configuration | compatibility | context | RoboSpatial mean |
+|---|---|---|---|---|---|---|
+| base Qwen3.5-4B | 0.82 | 0.82 | 0.71 | 0.34 | 0.36 | 0.47 |
+| recipe clone | 0.81 | 0.84 | 0.79 | 0.31 | 0.35 | 0.49 |
+| after stage A, motion (a_m1) | 0.82 | 0.89 | 0.84 | 0.47 | 0.10 | 0.47 |
+| after stage A, answer only (a_m1a) | 0.79 | 0.87 | 0.76 | 0.27 | 0.34 | 0.45 |
+| after stage A, + perception (a_m2) | 0.81 | 0.88 | 0.54 | 0.17 | 0.22 | 0.31 |
+| after stage A, + perception + replay (a_m3) | 0.85 | 0.94 | 0.55 | 0.17 | 0.30 | 0.34 |
+| M1a | 0.80 | 0.88 | 0.80 | 0.35 | 0.33 | 0.49 |
+
+- No CV-Bench forgetting anywhere; replay even helps. The first scoring said otherwise (a_m3 0.29): replay teaches
+  the "Answer: A" format and the motion stage A narrates ("The cabinet is below the flowers."), which the parser missed;
+  it now takes both (`scripts/midtrain_forgetting.py`, and `rescore` re-scores saved replies).
+- **Perception targets bias yes/no answers to "No."** (RoboSpatial configuration 0.54 vs 0.71, compatibility 0.17 vs
+  0.34): their holding / touching / relation / success questions are "No." on most frames. Balance yes and no per
+  kind before using them again. a_m1's context score is format drift (it answers placement questions in a counting
+  style, cut off before the point).
+
+### The serving stack
+
+The molmo3 stack (transformers 5.27.1, a vLLM nightly) costs the recipe clone 0.06 on the main set, 0.18 in domain R
+and 0.16 on LIBERO-PLUS. A CPU-only comparison of the two stacks on LIBERO-PLUS frames and the evaluation's prompts:
+
+- **The same:** the image processor (Qwen2VLImageProcessor; a 256x256 frame is exactly its minimum pixel count, so
+  no resize: 64 image tokens, pixel values bit-identical under transformers 5.20.2 and 5.27.1), the chat template
+  token for token, the sampling defaults (Qwen3.5-4B ships no generation config), and the simulator (the molmo3 image
+  is the shipped image plus one layer; commanded vs executed moves agree the same way on both).
+- **Different: vLLM's numerics.** The nightly runs FlashInfer's CuTe-DSL kernels for the 24 Gated DeltaNet
+  (linear attention) layers' prefill on SM8x GPUs, where vLLM 0.33 ran Triton/FLA; hybrid prefix caching and several
+  custom ops changed too. The moves are digits with near-tied tokens, so small logit shifts flip them and the closed
+  loop compounds them.
+- **Greedy vLLM evaluations are not reproducible run to run:** vLLM is not batch-invariant, and the same adapter on
+  the same stack gave different first replies in 4 of 4 matched episodes and 0.54 vs 0.49 on the main set.
+
+Pins for every Qwen evaluation and RL rollout on this stack, to be verified against the shipped numbers (VLLM_EXTRA
+and the environment of `scripts/libero_job.sh`): `--additional-config '{"gdn_prefill_backend": "triton"}'
+--no-enable-prefix-caching` and `VLLM_BATCH_INVARIANT=1` (reproducible greedy decoding).
+
+### Next
+
+RL from the two strongest starting points, with M0-answer as the control: M1a (answer only), and a reasoning arm
+that keeps M1a's strength, **M1a-when-needed**: stage B from M1a's stage A with `reason=when_needed`, whose replies
+carry the facts' rationale (recovery relabels included) only at the episode's decision points (its start, a grip
+change, a move that made no progress) and a bare move otherwise, so the reasoning is faithful by construction and RL
+can keep, lengthen or drop it. Every reasoning run logs its reasoning rate and length and its rationale faithfulness
+(`rollout/` and `eval/` `reason_frac`, `reason_chars`, `claims_hold_when_empty`) against held-out and LIBERO-PLUS
+success.
