@@ -419,3 +419,28 @@ def test_recorded_commands_steer_the_distilled_policy(native_shards, native_ckpt
     assert int(tr.cmd.sum()) == 4 * E and (tr.steer_ok[tr.cmd] == 1).all()
     b = tr.batch(torch.nonzero(tr.cmd).squeeze(1))
     assert (b["target"][:, -1] == 1).all() and (b["target2d"][:, -1] == 0).all() and (b["goal_ok"] == 1).all()
+
+
+def test_policy_self_forcing_rolls_policy_rows_out(native_shards, native_ckpt):
+    """split_batch + p_rollout_policy: the last policy rows get the model's own rollout context (and stay policy
+    samples); the world rows' self-forcing is unchanged."""
+    from vlmrl.wam.train import self_forced
+    d, paths = native_shards
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
+    cfg = _native_cfg(d, paths, native_ckpt[1])
+    cfg.p_rollout, cfg.p_rollout_policy, cfg.rollout_chunks, cfg.rollout_steps = 0.25, 0.5, 3, 2
+    mc = WAMConfig(**ck["model_cfg"])
+    data = EpisodeData.load(paths, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    tr = ChunkTransitions(data, mc, cfg, compute_native_stats(data, cfg), ck["text_table"], "cpu")
+    model = WAMDiT(mc)
+    model.load_state_dict(ck["raw"])
+    idx = torch.tensor([4, 2, 0, 3, 9, 8, 4, 2])                # 4 world rows, then 4 policy rows
+    b = tr.batch(idx)
+    b["world"] = torch.arange(8) < 4
+    real = b["history"].clone()
+    b = self_forced(model, tr, idx, b, alpha_bars(mc), cfg)
+    assert b["rolled"].tolist() == [True, True, False, False, False, False, False, False]
+    assert b["rolled_policy"].tolist() == [False] * 6 + [True, True]          # rows 4 and 2 have chunks before them
+    assert not torch.equal(b["history"][7, -1], real[7, -1]) and torch.equal(b["history"][4:6], real[4:6])
+    cfg.out, cfg.split_batch, cfg.world_only_kinds = str(d / "wam_psf"), True, ["noised"]
+    train_wam(cfg)

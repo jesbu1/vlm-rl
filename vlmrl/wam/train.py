@@ -229,6 +229,10 @@ class WAMTrainConfig:
                                                   # from every trace, the policy samples only from traces not in
                                                   # world_only_kinds: world-only data grows without diluting the policy
     world_only_kinds: list = field(default_factory=lambda: ["wam_move", "flexpi_trust_branch"])
+    p_rollout_policy: float = 0.0                 # split_batch: this fraction of the policy samples (the last rows) get
+                                                  # the model's own rollout context too and stay policy samples (the
+                                                  # executed chunk from imagined frames / state: the executor in
+                                                  # imagination then draws the chunks the real one would)
     distill_rows: int = 0                         # split_batch: this many more policy samples per batch, steered by the
                                                   # recorded commands of traces with a ``<shard>.extras`` (Flex-π's
                                                   # steered execution distilled into the 3-D steering slot; only
@@ -577,15 +581,22 @@ def self_forced(model: WAMDiT, tr: ChunkTransitions, idx, b: dict, ab, cfg: WAMT
     ``wam_loss``, their history not noised: as at inference)."""
     n, D = int(round(len(idx) * cfg.p_rollout)), cfg.rollout_chunks - 1
     b["rolled"] = torch.zeros(len(idx), dtype=torch.bool, device=idx.device)
-    if n == 0 or D <= 0:
+    b["rolled_policy"] = torch.zeros(len(idx), dtype=torch.bool, device=idx.device)
+    if D <= 0:
         return b
-    ch = tr.chain(idx[:n], D)
-    want = torch.randint(1, D + 1, (n,), device=idx.device, generator=generator)
-    depth = torch.minimum(want, (ch >= 0).sum(1) - 1)
-    h, s, p, _ = world_rollout(model, tr, ch, depth, ab, cfg.rollout_steps, b["text"][:n], generator)
-    sel = torch.nonzero(depth > 0).squeeze(1)
-    b["history"][sel], b["state"][sel], b["past"][sel] = h[sel], s[sel], p[sel]
-    b["rolled"][sel] = True
+    npol = int(round((len(idx) - int(b["world"].sum())) * cfg.p_rollout_policy)) if "world" in b else 0
+    for rows, key in ((torch.arange(n, device=idx.device), "rolled"),
+                      (torch.arange(len(idx) - npol, len(idx), device=idx.device), "rolled_policy")):
+        if len(rows) == 0:
+            continue
+        ch = tr.chain(idx[rows], D)
+        want = torch.randint(1, D + 1, (len(rows),), device=idx.device, generator=generator)
+        depth = torch.minimum(want, (ch >= 0).sum(1) - 1)
+        h, s, p, _ = world_rollout(model, tr, ch, depth, ab, cfg.rollout_steps, b["text"][rows], generator)
+        sel = torch.nonzero(depth > 0).squeeze(1)
+        r = rows[sel]
+        b["history"][r], b["state"][r], b["past"][r] = h[sel], s[sel], p[sel]
+        b[key][r] = True
     return b
 
 
@@ -633,7 +644,7 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
             keep = torch.ones(B, 1, hist.shape[2], 1, 1, 1, device=dev)
             keep[:, :, 1:] = (rand(B, 1, 1, 1, 1, 1) >= cfg.cam_dropout).float()
             hist = hist * keep
-        level = rand(B) * cfg.hist_noise * (~rolled).float()
+        level = rand(B) * cfg.hist_noise * (~(rolled | b.get("rolled_policy", torch.zeros_like(rolled)))).float()
         hist = hist + level.view(-1, 1, *ones) * nz(hist)
         p_drop = cfg.text_dropout if cfg.native else torch.where(goal, cfg.goal_text_dropout, cfg.text_dropout)
         text = text * (rand(B) >= p_drop).float()[:, None]
@@ -875,7 +886,7 @@ def train_wam(cfg: WAMTrainConfig) -> str:
         else:
             idx = train_idx[torch.randint(len(train_idx), (cfg.batch,), device=dev)]
             b = tr.batch(idx)
-        if cfg.native and cfg.p_rollout > 0:
+        if cfg.native and (cfg.p_rollout > 0 or cfg.p_rollout_policy > 0):
             b = self_forced(model, tr, idx, b, ab, cfg)
         loss, parts = wam_loss(model, b, ab, cfg)
         opt.zero_grad(set_to_none=True)
