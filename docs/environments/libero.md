@@ -735,6 +735,105 @@ every 10 steps in the simulator, the straight-line controller executing the move
   records. These runs motivate the next WAM: the executor here is a straight line and the WAM imagines it, so neither
   RL nor deployment gets a skilled low-level policy.
 
+## The WAM we deploy: one model that steers and imagines
+
+Flex-π is a strong, steerable low-level prior that cannot imagine; the turn-level WAM above imagines, but what it
+imagines is a straight-line controller. The deployed WAM is **one network that is both the steered low-level policy
+and the imaginer of its own steered execution**, so VLM-RL can run inside the model that is later deployed
+(`vlmrl/wam`, extended rather than forked: `vlmrl/wam/native.py`, `vlmrl/wam/native_wam.py`).
+
+**Model.** `WAMDiT` with `chunk > 1`: the action is a chunk of H = 16 of LIBERO's native 7-D OSC actions (20 Hz,
+0.8 s), one token per step; two cameras (agentview and wrist, 128x128, VAE latents 8x16x16 each, patched with the
+same projection plus a camera embedding); the 14-D state (hand cm, axis-angle, fingers, the BDDL goal's first object
+and its target, cm). The same denoiser, with separate observation / action timesteps, is
+
+* the **policy**: p(chunk | the last two observations a chunk apart, the previous chunk, instruction, steering, state);
+* the **world model**: p(the observation a chunk later (both frames, the state readouts), success, value | the
+  observation, the chunk).
+
+**Steering inputs** (additive conditioning, each absent = zeros, so the unsteered policy is the same network):
+(a) a 3-D hand target (the remaining displacement, cm, plus grip); (b) the same target as a point in the agentview
+image (u, v, plus grip): the camera is known in the simulator, and VLMs ground natively in image coordinates;
+(c) a slot for a few discrete codes (`code_slots`, `code_vocab`; e.g. a VLM's action tokens decoded by the WAM), not
+trained yet: every input enters through its own MLP whose last layer starts at zero, so (c) can be added to the
+trained model with `load_state_dict(strict=False)` without changing it until it is trained. All three are labelled
+by hindsight from the same segments: the steering of a chunk is where the hand (and the grip) actually was 1–4 chunks
+later; 20% of policy samples are unsteered. Classifier-free guidance on the steering input is available at sampling.
+
+**Executing a VLM move** (`Mover` methods `wam`, `wam2d`, `wampolicy`; the simulator server's `--wam`): a closed loop
+of steered chunks, each re-conditioned on the remaining displacement, until the hand is within 1 cm and the gripper is
+commanded as asked, or 4 chunks are done; the move's grip is part of the command. **Imagining it**
+(`imagine_moves`): the same loop with the world mode supplying each next observation.
+
+**Data** (`scripts/libero_native_collect.py`, rows every 4 native steps with the 4 actions after them; frames JPEG;
+training tasks only: LIBERO-90 and libero_spatial / object 0–6, goal 0–9, 10 0–9, demonstrations 0–44, never the
+held-out tasks, LIBERO-PRO or LIBERO-PLUS):
+
+| source | traces | rows | labels |
+|---|---|---|---|
+| LIBERO's human demonstrations (recorded states rendered; the last row simulated) | 5,580 | ~210k | policy (steered and unsteered) |
+| Flex-π-steered episodes and counterfactual branches (the Phase B traces; goal objects by re-simulating their actions; traces whose replayed hand drifts > 1 cm dropped) | 2,487 | 62k | policy |
+| branches from demonstration states: demo actions + noise, smooth random actions, straight-line moves to random targets (48 steps) | 16,740 | ~220k | world; straight-line chunks also label steered policy samples |
+| task-agnostic play (carry / push / poke a random scene object, straight-line moves) | 2,480 | ~100k | world; steered policy samples |
+
+**Training** (`scripts/wam_train.py wam native=true`, one A6000, latents in host memory): the VAE (128x128 → 8x16x16
+per camera), then `big_h16`: d768 / depth 12 / 12 heads with the value head (134M parameters), chunk 16, hindsight
+targets 1–4 chunks ahead, camera dropout 0.2, batch 128, 80,000 steps.
+
+**Go / no-go #1, the steered policy** (`scripts/flexpi_steer_eval.py` with `--wam`; held-out demonstrations 45–46):
+the learned steering stops short of its targets; projecting the chunks while they are sampled (`wamtrust`: Flex-π's
+recipe, a 3 cm ball around the remaining displacement under the OSC gain model; `wamproject`: onto it exactly) reaches
+(median 2.3 cm, 0.96 within 3 cm on random targets) but does not finish tasks: demo waypoints 0.40–0.55 (bar 0.9),
+LIBERO-PRO swaps 0.1–0.4 (bar 0.7). Flow-reversal steering (Tang et al. 2026: the policy's own chunk with its xyz on
+the straight path, inverted by the deterministic sampler and denoised again) reached less and finished less.
+
+**Go / no-go #2, imagining its own steered execution** (`scripts/libero_native_probe.py`): the hand is imagined well
+(about 3 cm, closer to its own command's outcome in 0.95–1.0 of cases), the goal object under contact is not: closer
+to its own command's outcome in 0.5–0.6 of moves (bar 0.8), and no scorer of the imagined outcomes ranks the
+commands like the truth (success after the expert finishes, then fewer moves) in 0.7 of pairs. The error
+decomposition (the world model's one-step error, its error with the real chunks fed in turn, the closed loop's)
+showed compounding (object 3.2 → 7.1 cm over 5 real chunks).
+
+**What did not fix it.**
+
+* *Advantage conditioning* (π1-style: per-task quantiles of A = v − v_prev / γ from the WAM's own value head as a q
+  input with 15% dropout, every chunk a policy label; with observation noise skewed high and contact weighting for
+  the world samples; 30,000 steps): object error 12.6 → 9.4 cm but own-closer unchanged, and the unsteered policy
+  fell from 0.53 to about 0.2 on the waypoint tasks at every q (dropped, 0.5, 0.8, 1.0). An ablation with only the
+  advantage labels reproduced the fall: making every chunk (exploratory, branch, play) an unsteered label dilutes the
+  demonstration prior. The q input carried almost no signal.
+* *Self-forcing* (`p_rollout`: a quarter of every batch are world samples whose context is the model's own rollout of
+  the 1–4 real chunks before them, the loss on the last; original labels, contact weighting; 15,000 steps from
+  big_h16): the open-loop error no longer compounds (object after 4 own chunks 5.2 → 2.8 cm; in the probe 3.8 → 3.6
+  cm over 5 real chunks) and the prior stayed (validation action error 0.062 → 0.064), but contact own-closer stayed
+  0.55 / 0.58 (training / held-out tasks). The commands' real outcomes differ by a median 5.8 cm, the imagined error is
+  5.7 cm, and even where outcomes differ by more than 10 cm own-closer is 0.60: imagination does not separate the
+  commands' contact outcomes.
+* *Closing imagination's loop on the plan* (`imagine_moves(track="plan")`: the commands from the gain model's dead
+  reckoning instead of the imagined hand, so imagination runs as many chunks as reality): no change (0.56).
+
+The object-then-reach scorer on the **real** outcomes ranks only 0.60 / 0.69 against this truth, below the bar even
+with perfect imagination.
+
+**Counterfactual contact data from the executor itself** (`libero_native_collect.py --source wammoves`): from
+recorded states of demonstrations 0–44 of the 122 training tasks (LIBERO-90's milk / orange-juice tasks, which
+duplicate held-out libero_object 7 / 9, left out), the probe's 7 commands executed by the WAM trust-steered and then
+finished by the straight-line controller: 17,080 traces (7.9 GB, ~2.8 h on 8 processes), world-only for the policy
+and value labels for the heads (success under that finisher, the probe's truth). A 10,000-step fine-tune on them
+(self-forcing, original labels; `cf_contact`):
+
+* **Given the executed chunks the world model now tells the commands' contact outcomes apart**: closer to its own
+  command's outcome in 0.77 / 0.85 of contact moves (training / held-out tasks), 0.93 / 0.87 of pairs whose real
+  outcomes differ by more than 5 cm and 0.98 / 0.95 above 10 cm.
+* **Closed-loop imagination does not** (0.56 / 0.66; 0.59 / 0.64 above 5 cm): the imagined executor runs 3.3 chunks
+  where the real one stops after 1.2–1.8 (the imagined hand, about 3 cm off, rarely lands inside the 3 cm stop ball),
+  so it keeps pushing the object. Starting every policy sample from the same noise (`fixed_noise`: the first chunk
+  is then the real one) does not change this (0.56 / 0.64).
+* **The value scorer's ceiling** (the success and value heads on the real outcomes) rose from 0.66 / 0.67 to
+  0.71 / 0.71, at the bar; on imagined outcomes the same scorer ranks 0.55 / 0.50.
+* The unsteered policy fell to 0.25 on the waypoint tasks: wammoves are 63% of the transitions, so the policy saw
+  fewer labelled rows (`split_batch` keeps the policy's share fixed for the next round).
+
 ## Cosmos3-Edge as the world-action model
 
 [NVIDIA Cosmos3-Edge](https://huggingface.co/nvidia/Cosmos3-Edge) is the fallback track for the deployed WAM: a 4B
@@ -991,7 +1090,15 @@ python scripts/flexpi_steer_eval.py waypoints $FP --wam ... --hdf5-dir <hdf5> --
     --methods wam wam2d wampolicy straight --suite libero_spatial --tasks 0 1 2 3 4 5 6 7 8 9 --out wp.jsonl
 python scripts/flexpi_steer_eval.py scripted $FP --wam ... --source demo --suite libero_spatial_swap ...
 python scripts/libero_native_probe.py --wam runs/libero_native/wam/wam.pt --libero-root <LIBERO-PRO> \
-    --hdf5-dir <hdf5> --set heldout --tasks libero_spatial:7-9 libero_object:7-9 --states 6 --out probe.json
+    --hdf5-dir <hdf5> --set heldout --tasks libero_spatial:7-9 libero_object:7-9 --states 6 --out probe.json \
+    [--method wamtrust --imagine trust]                    # the real executor and imagination, both trust-steered
+# self-forcing fine-tune (the world mode on its own 2-5 chunk rollouts), then counterfactual moves the WAM executes
+python scripts/wam_train.py wam native=true init=runs/libero_native/wam/wam.pt data='data/libero_native/*/*.npz' \
+    out=runs/libero_native/sf steps=15000 lr=1.0e-4 warmup=500 latents_on_cpu=true moved_weight=4 moved_obj_weight=3 \
+    p_rollout=0.25 rollout_chunks=5 rollout_steps=10 chunk=16 goal_horizon=4 cam_dropout=0.2
+python scripts/libero_native_collect.py --source wammoves --wam runs/libero_native/sf/wam.pt --libero-root <LIBERO-PRO> \
+    --hdf5-dir <hdf5> --out data/libero_native/wammoves --tasks <training tasks> --demos 0-44 --per-shard 23 \
+    --wam-states 10 --workers 8 --gpus 0
 python scripts/train.py experiment=libero_flexpi env_kwargs.reason=always env_kwargs.scene_notes=true \
     max_new_tokens=256 bc_steps=60 steps=0 out_dir=runs/clone_reason_always           # arm A's clone (B: when_needed)
 python -m vlmrl.flexpi.server $SRV --method wam --wam runs/libero_native/wam/wam.pt --port 8766 &

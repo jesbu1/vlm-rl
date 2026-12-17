@@ -16,6 +16,9 @@ Sources (``--source``):
   (``straight``). World-model data only.
 * ``play``: task-agnostic play from a demonstration's initial scene (``vlmrl.wam.data.PlayPolicy``: carry / push / poke
   a random scene object, turn-level moves executed by the straight-line controller). World-model data only.
+* ``wammoves``: from demonstration states, the probe's counterfactual commands executed by the WAM itself (``--wam``,
+  trust-steered), each then finished by the straight-line controller along the demonstration's waypoints (world-model
+  data, and value labels: success under that finisher).
 * ``rerender`` (with ``--domain``): existing native shards (``--from``) re-rendered in a visual domain
   (``vlmrl.flexpi.domain``): demonstrations from their recorded states, every other trace by replaying its stored
   actions from the same start and env seed (``--like`` the source collection's arguments; Flex-π traces: the server's
@@ -317,6 +320,80 @@ def run_play(job):
     return traces
 
 
+def run_wammoves(job):
+    """Counterfactual moves executed by the WAM itself (world-model and value data): from a demonstration state, each
+    of the probe's commands (``libero_wam_probe.MOVES``: the waypoint expert's next move, turned 90 / 180 degrees,
+    half / one and a half its length, random, the other grip) executed by the WAM trust-steered (``--wam``: the chunks
+    imagination has to predict), then LIBERO's straight-line controller finishing the task along the demonstration's
+    remaining waypoints (at most ``--finish-moves``), all recorded. A trace's success (and when) is the probe's truth
+    for its command, and the value head's label."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import h5py
+    from libero.libero import benchmark
+    from libero_wam_collect import Expert
+    from libero_wam_probe import MOVES, perturb
+
+    from vlmrl.flexpi.libero_sim import Mover, close_env, eef, restore, snapshot, waypoints
+    from vlmrl.flexpi.server import VLM_TO_WORLD, budget
+    from vlmrl.wam.native import SIZE, NativeTrace
+    from vlmrl.wam.native_wam import NativeWAMRuntime
+    rng = np.random.default_rng(job["seed"])
+    suite, tid = job["suite"], job["task_id"]
+    rt = NativeWAMRuntime(job["wam"], policy_steps=10, seed=job["seed"])
+    env, text, _ = native_env(suite, tid, job["seed"], domain=job.get("domain"))
+    names = goal_entities(env)
+    observe = rt.inputs_from_libero                     # no camera observations at every step: the WAM's frames
+    render = lambda c: np.asarray(env.env.sim.render(width=2 * SIZE, height=2 * SIZE, camera_name=c))   # rendered
+    rt.inputs_from_libero = lambda obs, e: observe({**obs, "agentview_image": render("agentview"),     # per chunk
+                                                    "robot0_eye_in_hand_image": render("robot0_eye_in_hand")}, e)
+    task = benchmark.get_benchmark_dict()[suite]().get_task(tid)
+    with h5py.File(os.path.join(job["hdf5_dir"], suite, f"{task.name}_demo.hdf5")) as f:
+        ks = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))
+        demos = [(k, f["data"][ks[k]]["states"][:], f["data"][ks[k]]["obs/ee_pos"][:], f["data"][ks[k]]["actions"][:, 6])
+                 for k in job["demos"] if k < len(ks)]
+    to_world = lambda m, p: p + VLM_TO_WORLD @ m[:3] / 100.0
+    libero_grip = lambda m: 0.0 if abs(m[3]) < 1e-6 else (1.0 if m[3] < 0 else -1.0)
+    traces = []
+    for _ in range(job["wam_states"]):
+        k, states, ee, g = demos[int(rng.integers(len(demos)))]
+        t = int(rng.integers(5, max(6, len(states) - 20)))
+        env.reset()
+        o0 = restore(env, states[t], grip=float(g[t - 1]))
+        wps = [(p, q) for p, q, i in waypoints(ee, g, index=True) if i > t]
+        grip0 = 1.0 if g[t - 1] > 0 else -1.0
+        snap = snapshot(env)
+        ref = Expert(wps).move(eef(o0), grip0)
+        for mi, kind in enumerate(MOVES):
+            mv = perturb(ref, kind, rng, job["max_delta"])
+            o = restore(env, snap)
+            tr = NativeTrace(f"{suite}:{tid}", text, "wam_move", {"policy_ok": 0, "demo": k, "start": t, "move": mi})
+            rec = Rows(env, tr, names)
+            rec.t = t
+            rec.row(o)
+            mover = Mover(env, text, "wamtrust", rt, max_steps=job["max_steps"])
+            fin = Mover(env, text, "straight", max_steps=job["max_steps"])
+            for m in (mover, fin):
+                m._step = lambda a, m=m: (rec.step(a), setattr(m, "success", m.success or
+                                                               bool(env.env._check_success())))[0]
+            mover.grip = grip0
+            r = mover.move(o, to_world(mv, eef(o)), libero_grip(mv) or None)
+            tr.meta["move_end"] = rec.t
+            ex = Expert(wps)
+            ex.move(eef(o), grip0)                         # the command replaced the expert's first move
+            o, steps, n, done = r.obs, r.steps, 1, bool(mover.success)
+            fin.grip = mover.grip
+            while not done and n < job["finish_moves"] + 1 and steps < budget(suite):
+                e = ex.move(eef(o), fin.grip)
+                rr = fin.move(o, to_world(np.r_[np.clip(e[:3], -job["max_delta"], job["max_delta"]), e[3]], eef(o)),
+                              libero_grip(e) or None)
+                o, steps, n, done = rr.obs, steps + rr.steps, n + 1, bool(fin.success)
+            tr.meta["finish_moves"] = n if done else -1
+            rec.finish(fin.grip)
+            traces.append(tr)
+    close_env(env)
+    return traces
+
+
 def trace_start(env, kind, states, acts, t0):
     """Reset ``env`` to where a trace of this kind started (as its source collected it); returns the observation."""
     from vlmrl.flexpi.libero_sim import restore, settle
@@ -396,7 +473,7 @@ def run_job(job):
     elif job["source"] == "rerender":
         traces, drift = run_rerender(job)
     else:
-        traces = {"demos": run_demos, "branch": run_branch, "play": run_play}[job["source"]](job)
+        traces = {"demos": run_demos, "branch": run_branch, "play": run_play, "wammoves": run_wammoves}[job["source"]](job)
     for t in traces:
         t.meta.setdefault("env_seed", job.get("env_seed", job["seed"]) if job["source"] != "rerender" else job["seed"])
     save_native(path, traces, np.asarray(VLM_TO_WORLD, np.float32))
@@ -428,7 +505,7 @@ def collection_jobs(source: str, a, demo_ids, common) -> list[dict]:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--source", choices=["demos", "flexpi", "branch", "play", "rerender"], required=True)
+    p.add_argument("--source", choices=["demos", "flexpi", "branch", "play", "rerender", "wammoves"], required=True)
     p.add_argument("--domain", default=None, help="render in this visual domain (vlmrl.flexpi.domain: R)")
     p.add_argument("--from", dest="source_glob", default="", help="rerender: the native shards to re-render")
     p.add_argument("--like", default="demos", choices=["demos", "flexpi", "branch", "play"],
@@ -447,6 +524,11 @@ def main():
     p.add_argument("--branch-steps", type=int, default=32)
     p.add_argument("--play-moves", type=int, default=12)
     p.add_argument("--play-steps", type=int, default=160)
+    p.add_argument("--wam", default="", help="wammoves: the WAM checkpoint executing the commands")
+    p.add_argument("--wam-states", type=int, default=6, help="wammoves: start states per shard (7 traces each)")
+    p.add_argument("--finish-moves", type=int, default=15, help="wammoves: the finisher's moves at most")
+    p.add_argument("--max-delta", type=float, default=15.0, help="wammoves: cm, the commands' length at most")
+    p.add_argument("--max-steps", type=int, default=64, help="wammoves: simulator steps per move")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--gpus", default="0", help="renderers' GPUs (cycled); 'none' for the physics-only flexpi source")
     p.add_argument("--seed", type=int, default=0)
@@ -457,7 +539,9 @@ def main():
     gpus = [None] if a.gpus == "none" else [int(g) for g in a.gpus.split(",")]
     common = {"repo": a.repo, "libero_root": a.libero_root, "hdf5_dir": a.hdf5_dir, "source": a.source,
               "max_drift": a.max_drift, "branches": a.branches, "branch_steps": a.branch_steps,
-              "play_moves": a.play_moves, "play_steps": a.play_steps, "domain": a.domain}
+              "play_moves": a.play_moves, "play_steps": a.play_steps, "domain": a.domain, "wam": a.wam,
+              "wam_states": a.wam_states, "finish_moves": a.finish_moves, "max_delta": a.max_delta,
+              "max_steps": a.max_steps}
     jobs = collection_jobs(a.source if a.source != "rerender" else a.like, a, demo_ids, common)
     for i, j in enumerate(jobs):
         j["seed"] = a.seed * 100003 + i            # the env's seed (it places the fixtures): kept by a re-render

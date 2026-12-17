@@ -219,6 +219,24 @@ class WAMTrainConfig:
                                                   # t = (T - 1) * (1 - u ** p) (the model must use the chunk)
     moved_weight: float = 1.0                     # world samples whose chunk moves the goal object (> 1 cm) weighted so
     moved_obj_weight: float = 1.0                 # ... and, in them, the object's state dims weighted so
+    p_rollout: float = 0.0                        # self-forcing (native): this fraction of the batch are world samples
+                                                  # whose context (history frames, state, previous chunk) is the model's
+                                                  # own world rollout of the 1 .. rollout_chunks - 1 real chunks before
+                                                  # them, the loss on the real outcome from there
+    rollout_chunks: int = 5                       # the longest rollout trained (chunks, the trained one included)
+    rollout_steps: int = 10                       # DDIM steps of the rollout's world samples (as at inference)
+    split_batch: bool = False                     # native: a fixed share of world samples (p_world of the batch) drawn
+                                                  # from every trace, the policy samples only from traces not in
+                                                  # world_only_kinds: world-only data grows without diluting the policy
+    world_only_kinds: list = field(default_factory=lambda: ["wam_move", "flexpi_trust_branch"])
+    p_rollout_policy: float = 0.0                 # split_batch: this fraction of the policy samples (at random) get
+                                                  # the model's own rollout context too and stay policy samples (the
+                                                  # executed chunk from imagined frames / state: the executor in
+                                                  # imagination then draws the chunks the real one would)
+    distill_rows: int = 0                         # split_batch: this many more policy samples per batch, steered by the
+                                                  # recorded commands of traces with a ``<shard>.extras`` (Flex-π's
+                                                  # steered execution distilled into the 3-D steering slot; only
+                                                  # chunks inside one command)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
     max_gpu_gb: float | None = None               # hard cap on this process's GPU memory (a GPU shared with others:
@@ -327,7 +345,8 @@ def goal_target(offset_cm, grip) -> np.ndarray:
 
 NATIVE_PAD = np.array([0, 0, 0, 0, 0, 0, -1.0], np.float32)      # before the first chunk: still, gripper open
 NATIVE_HAND, NATIVE_OBJ = slice(0, 3), slice(8, 11)               # state dims: the hand, the goal object (cm)
-VALUE_KINDS = ("demo", "flexpi_clean", "flexpi_dart", "flexpi_explore", "flexpi_policy")   # traces run to the end
+VALUE_KINDS = ("demo", "flexpi_clean", "flexpi_dart", "flexpi_explore", "flexpi_policy",   # traces run to the end
+               "wam_move")
 
 
 def native_state(steps: dict) -> np.ndarray:
@@ -386,6 +405,9 @@ class ChunkTransitions:
         self.state = T(np.nan_to_num(st))                                      # all rows; unknown -> the mean
         na = lambda a: (T(a) - T(stats["action_mean"])) / T(stats["action_std"])
         self.hist, self.next, self.cur = T(hist, torch.long), T(rows + R, torch.long), T(rows, torch.long)
+        pos = np.full(N, -1)
+        pos[rows] = np.arange(len(rows))
+        self.prev_tr = T(np.where(prev >= first[rows], pos[np.maximum(prev, 0)], -1), torch.long)   # the chunk before
         self.act, self.past = na(act), na(past[:, None])                     # [M, L, 7], [M, 1, L, 7]
         pol = np.asarray(data.eps["policy_ok"], np.float32)[ep[rows]] if "policy_ok" in data.eps else np.ones(len(rows))
         kinds = np.asarray(data.eps["kind"]) if "kind" in data.eps else np.full(data.n_episodes, "demo")
@@ -410,7 +432,16 @@ class ChunkTransitions:
             a, b = native_targets(s["eef"][end] - s["eef"][rows], s["eef_px"][end], acts[end - 1, BLOCK - 1, 6])
             t3.append(a)
             t2.append(b)
-        self.tg3, self.tg2 = T(np.stack(t3, 1)), T(np.stack(t2, 1))           # [M, S, 5], [M, S, 4]
+        tg3 = np.stack(t3, 1)
+        self.cmd = T(np.zeros(len(rows), bool), torch.bool)
+        if "cmd_id" in s:                                 # recorded commands: the 3-D target toward the command's
+            cid = s["cmd_id"]                             # end, every horizon (only chunks inside one command)
+            inside = (cid[rows] >= 0) & (cid[rows + R - 1] == cid[rows]) & np.isfinite(s["cmd_tgt"][rows]).all(1)
+            c3 = goal_target(s["cmd_tgt"][rows] - s["eef"][rows], s["cmd_grip"][rows])
+            tg3[inside] = c3[inside][:, None]
+            self.cmd = T(inside, torch.bool)
+            self.steer_ok = torch.maximum(self.steer_ok, self.cmd.float())
+        self.tg3, self.tg2 = T(tg3), T(np.stack(t2, 1))                       # [M, S, 5], [M, S, 4]
         self.p3, self.p2 = cfg.p_target3d, cfg.p_target2d
         ob = np.asarray(s["objects"], np.float32)[:, 0]                       # the goal object's motion per chunk
         self.moved = T(np.nan_to_num(np.linalg.norm(ob[rows + R] - ob[rows], axis=1)))
@@ -423,6 +454,19 @@ class ChunkTransitions:
     def __len__(self):
         return len(self.rows)
 
+    def context(self, idx):
+        """The real context of transitions ``idx``: history frames, state, previous chunk (copies)."""
+        z = self.z[self.hist[idx].to(self.z.device)].to(self.tg3.device, non_blocking=True).float()
+        return z, self.state[self.cur[idx]], self.past[idx]
+
+    def chain(self, idx, depth: int) -> torch.Tensor:
+        """[n, depth + 1] transitions: the ``depth`` chunks before ``idx`` in its trace, then ``idx`` (-1 before the
+        trace's start)."""
+        out = [idx]
+        for _ in range(depth):
+            out.append(torch.where(out[-1] >= 0, self.prev_tr[out[-1].clamp_min(0)], -1))
+        return torch.stack(out[::-1], 1)
+
     def batch(self, idx, generator=None):
         dev = self.tg3.device
         zz = lambda rows: self.z[rows.to(self.z.device)].to(dev, non_blocking=True).float()
@@ -432,7 +476,9 @@ class ChunkTransitions:
              "success": self.success[idx], "text": self.text[idx]}
         k = torch.randint(self.tg3.shape[1], (len(idx),), device=dev, generator=generator)
         u = torch.rand(len(idx), device=dev, generator=generator)
-        use3, use2 = (u < self.p3).float()[:, None], ((u >= self.p3) & (u < self.p3 + self.p2)).float()[:, None]
+        c = self.cmd[idx]                                 # command rows: always steered by their command (3-D)
+        use3 = ((u < self.p3) | c).float()[:, None]
+        use2 = ((u >= self.p3) & (u < self.p3 + self.p2) & ~c).float()[:, None]
         b["target"], b["target2d"] = self.tg3[idx, k] * use3, self.tg2[idx, k] * use2
         b["goal_ok"] = torch.where((use3 + use2)[:, 0] > 0, self.steer_ok[idx], self.label_ok[idx])
         if hasattr(self, "value"):
@@ -442,6 +488,38 @@ class ChunkTransitions:
             keep = (torch.rand(len(idx), device=dev, generator=generator) >= self.adv_dropout).float()
             b["adv"] = torch.stack([self.adv_q[idx] * keep, keep], 1)
         return b
+
+
+def command_targets(paths) -> dict:
+    """Per row of the shards (in order), the command in progress from ``<shard>.extras`` (``scripts/flexpi_native.py``:
+    ``cmd``, ``ep_moves`` (dx, dy, dz) cm in the VLM's move frame + grip (< 0 close), ``ep_move_steps`` cumulative):
+    ``cmd_id`` (-1: none / no extras), ``cmd_tgt`` the commanded hand position (world cm: the hand where the command
+    started, interpolated between rows, plus the move) and ``cmd_grip`` (+1 open, -1 close, 0 keep)."""
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    ids, tgts, grips = [], [], []
+    for p in paths:
+        with np.load(p, allow_pickle=False) as d:
+            ep, t, eef = d["episode"], d["t"].astype(np.float64), d["eef"].astype(np.float64)
+        n = len(ep)
+        cid, tgt, grip = np.full(n, -1, np.int64), np.full((n, 3), np.nan, np.float32), np.zeros(n, np.float32)
+        if os.path.exists(p + ".extras"):
+            with open(p + ".extras", "rb") as f, np.load(f, allow_pickle=False) as x:
+                cmd, moves, ms = x["cmd"].astype(np.int64), x["ep_moves"], x["ep_move_steps"]
+            for e in np.unique(ep):
+                r = np.nonzero(ep == e)[0]
+                for m in np.unique(cmd[r][cmd[r] >= 0]):
+                    if not np.isfinite(moves[e, m]).all():
+                        continue
+                    t_start = t[r[0]] + (0 if m == 0 else ms[e, m - 1])
+                    hand = np.array([np.interp(t_start, t[r], eef[r, j]) for j in range(3)])
+                    rm = r[cmd[r] == m]
+                    cid[rm], tgt[rm] = m, hand + VLM_TO_WORLD @ moves[e, m, :3]
+                    g = moves[e, m, 3]
+                    grip[rm] = 0.0 if abs(g) < 1e-6 else (-1.0 if g < 0 else 1.0)
+        ids.append(cid)
+        tgts.append(tgt)
+        grips.append(grip)
+    return {"cmd_id": np.concatenate(ids), "cmd_tgt": np.concatenate(tgts), "cmd_grip": np.concatenate(grips)}
 
 
 def compute_native_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
@@ -471,6 +549,58 @@ def compute_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
             "action_mean": a.mean(0), "action_std": np.maximum(a.std(0), 0.1)}
 
 
+@torch.no_grad()
+def world_rollout(model: WAMDiT, tr: ChunkTransitions, chain: torch.Tensor, depth: torch.Tensor, ab, steps: int,
+                  text, generator=None):
+    """The model's own world rollout of each row's last ``depth`` real chunks of ``chain`` ([n, D + 1],
+    ``ChunkTransitions.chain``): from the real context of chain[:, D - depth], world samples given the executed
+    chunks, each pushed into the context as inference does (the frames into the history, the predicted state, the
+    chunk as the previous one). Returns the context of chain[:, D] (history, state, past) and every step's predicted
+    state [n, D, S] (NaN before a row's start)."""
+    n, D = chain.shape[0], chain.shape[1] - 1
+    hist, state, past = tr.context(chain[torch.arange(n, device=chain.device), D - depth])
+    preds = torch.full((n, D, state.shape[1]), float("nan"), device=state.device)
+    was = model.training
+    model.eval()
+    for j in range(D):
+        a = torch.nonzero(j >= D - depth).squeeze(1)
+        if len(a) == 0:
+            continue
+        act = tr.act[chain[a, j]]
+        z, s, _, _ = sample(model, ab, steps, "world", text[a], hist[a], past[a], state[a], action=act,
+                            generator=generator)
+        hist[a] = torch.cat([hist[a][:, 1:], z[:, None].to(hist.dtype)], 1)
+        state[a], past[a], preds[a, j] = s, act[:, None], s
+    model.train(was)
+    return hist, state, past, preds
+
+
+def self_forced(model: WAMDiT, tr: ChunkTransitions, idx, b: dict, ab, cfg: WAMTrainConfig, generator=None) -> dict:
+    """Self-forcing: the first ``p_rollout`` of the batch get the model's own rollout context (``world_rollout``,
+    1 .. rollout_chunks - 1 chunks, capped at the trace's start); ``b["rolled"]`` marks them (world samples in
+    ``wam_loss``, their history not noised: as at inference)."""
+    n, D = int(round(len(idx) * cfg.p_rollout)), cfg.rollout_chunks - 1
+    b["rolled"] = torch.zeros(len(idx), dtype=torch.bool, device=idx.device)
+    b["rolled_policy"] = torch.zeros(len(idx), dtype=torch.bool, device=idx.device)
+    if D <= 0:
+        return b
+    nw = int(b["world"].sum()) if "world" in b else len(idx)
+    npol = int(round((len(idx) - nw) * cfg.p_rollout_policy))
+    pol = nw + torch.randperm(len(idx) - nw, device=idx.device, generator=generator)[:npol]   # any policy rows
+    for rows, key in ((torch.arange(n, device=idx.device), "rolled"), (pol.sort().values, "rolled_policy")):
+        if len(rows) == 0:
+            continue
+        ch = tr.chain(idx[rows], D)
+        want = torch.randint(1, D + 1, (len(rows),), device=idx.device, generator=generator)
+        depth = torch.minimum(want, (ch >= 0).sum(1) - 1)
+        h, s, p, _ = world_rollout(model, tr, ch, depth, ab, cfg.rollout_steps, b["text"][rows], generator)
+        sel = torch.nonzero(depth > 0).squeeze(1)
+        r = rows[sel]
+        b["history"][r], b["state"][r], b["past"][r] = h[sel], s[sel], p[sel]
+        b[key][r] = True
+    return b
+
+
 def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, generator=None, train: bool = True):
     """Cosmo's objective with world / policy samples (see the module docstring). Returns (total, parts)."""
     B, dev = len(b["z"]), b["z"].device
@@ -479,7 +609,11 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
     t_obs = torch.randint(T, (B,), device=dev, generator=generator)
     t_act = torch.randint(T, (B,), device=dev, generator=generator)
     u = rand(B)
-    world = u < cfg.p_world
+    rolled = b.get("rolled", torch.zeros(B, dtype=torch.bool, device=dev))
+    f = rolled.float().mean()                   # self-forced rows: world samples; the rest keep p_world overall
+    world = rolled | (u < ((cfg.p_world - f) / (1 - f).clamp_min(1e-6)).clamp_min(0.0))
+    if "world" in b:                            # split_batch: the batch says which rows are world samples
+        world = b["world"] | rolled
     if cfg.native:                              # every other sample: the executed chunk, steered (or not) by the batch
         policy, goal = torch.zeros_like(world), ~world
     else:
@@ -511,7 +645,7 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
             keep = torch.ones(B, 1, hist.shape[2], 1, 1, 1, device=dev)
             keep[:, :, 1:] = (rand(B, 1, 1, 1, 1, 1) >= cfg.cam_dropout).float()
             hist = hist * keep
-        level = rand(B) * cfg.hist_noise
+        level = rand(B) * cfg.hist_noise * (~(rolled | b.get("rolled_policy", torch.zeros_like(rolled)))).float()
         hist = hist + level.view(-1, 1, *ones) * nz(hist)
         p_drop = cfg.text_dropout if cfg.native else torch.where(goal, cfg.goal_text_dropout, cfg.text_dropout)
         text = text * (rand(B) >= p_drop).float()[:, None]
@@ -595,6 +729,23 @@ def validate_native(model: WAMDiT, tr: ChunkTransitions, idx: torch.Tensor, ab, 
     if vpred is not None and "value" in b:
         m = b["value_ok"] > 0
         out["val/value_mae"] = (vpred - b["value"]).abs()[m].mean().item() if m.any() else float("nan")
+    D = max(1, cfg.rollout_chunks - 1)          # open-loop rollouts of the D real chunks before the rows: the state
+    ch = tr.chain(idx, D)                       # error after 1 .. D own chunks; the object's where it moved > 1 cm
+    full = torch.nonzero((ch >= 0).all(1)).squeeze(1)
+    if len(full):
+        ch = ch[full]
+        _, _, _, preds = world_rollout(model, tr, ch, torch.full((len(full),), D, device=dev), ab, cfg.rollout_steps,
+                                       b["text"][full], g)
+        truth = torch.stack([tr.state[tr.next[ch[:, j]]] for j in range(D)], 1)
+        d, s0 = (preds - truth) * s_std, tr.state[tr.cur[ch[:, 0]]]
+        moved = ((truth[:, -1] - s0) * s_std)[:, NATIVE_OBJ].norm(dim=1) > 1.0
+        for j in range(D):
+            out[f"val/roll{j + 1}_hand_err_cm"] = d[:, j, NATIVE_HAND].norm(dim=1).mean().item()
+            out[f"val/roll{j + 1}_obj_err_cm"] = d[:, j, NATIVE_OBJ].norm(dim=1).mean().item()
+        nan = float("nan")
+        out[f"val/roll{D}_moved_obj_err_cm"] = d[moved, -1][:, NATIVE_OBJ].norm(dim=1).mean().item() if moved.any() else nan
+        out[f"val/roll{D}_moved_copy_err_cm"] = (((s0 - truth[:, -1]) * s_std)[moved][:, NATIVE_OBJ].norm(dim=1).mean().item()
+                                              if moved.any() else nan)
     model.train()
     return out
 
@@ -656,6 +807,8 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     cams = list(cfg.cameras) if cfg.native else None
     prepare_latents(cfg.data, vae, tag, dev, cameras=cams)
     data = EpisodeData.load(cfg.data, images=False, latents=tag, cameras=cams)
+    if cfg.native and cfg.distill_rows:          # recorded commands of traces with extras (Flex-π's server traces)
+        data.steps.update(command_targets(cfg.data))
     if cfg.adv_tag:                              # per-row advantage quantiles (scripts/wam_advantage.py)
         data.steps["adv_q"] = np.concatenate([np.load(side_path(p, "adv", cfg.adv_tag)) for p in cfg.data])
     tasks = cfg.tasks or (init["tasks"] if init else None)
@@ -680,6 +833,15 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     tr = (ChunkTransitions if cfg.native else Transitions)(data, mcfg, cfg, stats, text_table, dev)
     is_val = torch.as_tensor(val_ep[data.steps["episode"][tr.rows]], device=dev)
     train_idx = torch.nonzero(~is_val).squeeze(1)
+    if cfg.native and cfg.split_batch:          # the policy sub-batch: rows of traces that are not world-only
+        kinds = np.asarray(data.eps["kind"]) if "kind" in data.eps else np.full(data.n_episodes, "demo")
+        pol_rows = ~np.isin(kinds[data.steps["episode"][tr.rows]], list(cfg.world_only_kinds))
+        policy_idx = torch.nonzero(~is_val & torch.as_tensor(pol_rows, device=dev)).squeeze(1)
+        n_world = int(round(cfg.batch * cfg.p_world))
+        distill_idx = torch.nonzero(~is_val & tr.cmd).squeeze(1)
+        assert cfg.distill_rows == 0 or len(distill_idx), "distill_rows: no rows with recorded commands"
+        assert len(policy_idx) and cfg.p_rollout * (cfg.batch + cfg.distill_rows) <= n_world, \
+            "split_batch: policy rows, and self-forcing inside the world share"
     val_idx = torch.nonzero(is_val).squeeze(1)
     if len(val_idx) == 0:
         val_idx = train_idx[:256]
@@ -710,12 +872,24 @@ def train_wam(cfg: WAMTrainConfig) -> str:
         torch.save({**meta, "step": step, "model": ema.state_dict(), "raw": model.state_dict()}, os.path.join(cfg.out, name))
 
     t0, run = time.time(), {}
+    if init:                                     # the starting checkpoint's metrics on the same validation rows
+        _log(log, {"step": 0, **validate(ema, tr, val_idx, ab, cfg, stats)})
     for step in range(1, cfg.steps + 1):
         lr = cfg.lr * min(1.0, step / max(1, cfg.warmup)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * step / cfg.steps)))
         for gr in opt.param_groups:
             gr["lr"] = lr
-        idx = train_idx[torch.randint(len(train_idx), (cfg.batch,), device=dev)]
-        loss, parts = wam_loss(model, tr.batch(idx), ab, cfg)
+        if cfg.native and cfg.split_batch:
+            idx = torch.cat([train_idx[torch.randint(len(train_idx), (n_world,), device=dev)],
+                             policy_idx[torch.randint(len(policy_idx), (cfg.batch - n_world,), device=dev)],
+                             distill_idx[torch.randint(max(1, len(distill_idx)), (cfg.distill_rows,), device=dev)]])
+            b = tr.batch(idx)
+            b["world"] = torch.arange(len(idx), device=dev) < n_world       # self-forcing takes the first rows
+        else:
+            idx = train_idx[torch.randint(len(train_idx), (cfg.batch,), device=dev)]
+            b = tr.batch(idx)
+        if cfg.native and (cfg.p_rollout > 0 or cfg.p_rollout_policy > 0):
+            b = self_forced(model, tr, idx, b, ab, cfg)
+        loss, parts = wam_loss(model, b, ab, cfg)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

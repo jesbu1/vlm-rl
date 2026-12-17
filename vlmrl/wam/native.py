@@ -47,7 +47,10 @@ CAMERAS = ("agentview", "wrist")
 NATIVE_STEP = {"eef": np.float32, "eef_px": np.float32, "rot": np.float32, "fingers": np.float32, "objects": np.float32,
                "actions": np.float32, "success": bool, "t": np.int32}
 NATIVE_EP_STR = ("env_name", "instruction", "kind")
-NATIVE_EP_NUM = {"policy_ok": np.int8, "demo": np.int64, "start": np.int64, "noise": np.float32, "env_seed": np.int64}
+NATIVE_EP_NUM = {"policy_ok": np.int8, "demo": np.int64, "start": np.int64, "noise": np.float32, "env_seed": np.int64,
+                 "move": np.int8, "move_end": np.int64, "finish_moves": np.int64}   # wam_move traces: the command's
+                                                  # kind (libero_wam_probe.MOVES), where its execution ended (step t),
+                                                  # the finisher's moves (-1: did not succeed)
 
 
 def encode_jpeg(img: np.ndarray, quality: int = 95) -> bytes:

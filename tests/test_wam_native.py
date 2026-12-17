@@ -186,6 +186,15 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     end2, info2 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
                                 max_chunks=2, project="trust", trace=tr)
     assert info2["chunks"].max() <= 3 and len(tr) >= 1 and all(len(t[0]) == len(t[1]) for t in tr)
+    wf = NativeWAM(native_ckpt[0], device="cpu", sample_steps=2, policy_steps=2, fixed_noise=True)
+    sf = wf.init([obs[0]] * 2, ["put the thing 0 away"] * 2)
+    f1 = wf.policy(sf, np.full((2, 3), 5.0), np.zeros(2), "3d", project="trust")
+    f2 = wf.policy(sf[:1], np.full((1, 3), 5.0), np.zeros(1), "3d", project="trust")
+    assert np.array_equal(f1[0], f1[1]) and np.allclose(f1[0], f2[0], atol=1e-5)   # fixed noise: a function of the inputs
+    # the loop closed on the plan (the chunks' displacement under the gain model): one projected chunk gets there
+    _, info3 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
+                             max_chunks=2, project="trust", track="plan")
+    assert info3["reached"].all() and info3["chunks"][1] == 1
     rt = NativeWAMRuntime(native_ckpt[0], device="cpu", policy_steps=2)
     reqs = [{**o, "prev": None} for o in obs[:2]] + [{**obs[2], "prev": (obs[0]["frames"], c[0])}]
     out = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wam2d"))
@@ -200,8 +209,10 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
     rec = [(obs[0], c[0], None), (obs[1], c[1][:5], None)]          # a real move of two chunks, the last one short
-    e1h, e1o, eth, eto = probe.chunk_errors(w, rec, obs[2], "put the thing 0 away")
+    e1h, e1o, eth, eto, p_real, v_real, tf_end = probe.chunk_errors(w, rec, obs[2], "put the thing 0 away")
+    assert len(tf_end) == 14
     assert len(e1h) == len(e1o) == len(eth) == len(eto) == 2 and probe._pad(c[1][:5], 8).shape == (8, 7)
+    assert 0 <= p_real <= 1 and 0 <= v_real <= 1                    # the heads on the real outcome
 
 
 def test_native_wam_drives_the_libero_wam_env(native_shards, native_ckpt, tmp_path):
@@ -261,6 +272,16 @@ def test_native_probe_summarizes_sensitivity_and_rankings():
     assert r["wam/value"] == {"accuracy": 1.0, "pairs": 3} and r["wam/obj_reach"]["accuracy"] == 0.5
     assert s["rank_vs_reference_distance"]["wam/value"]["pairs"] == 3
     assert s["hand_closer_to_own"] == 2 / 3 and s["moved_object"]["moves"] == 0
+    # discrimination by the real outcomes' gap: "a" moved its object 12 cm from "b"'s outcome, imagined near its own
+    pr = [{"state": "s", "move": "a", "obj_moved_real": 12.0, "real_obj": [12.0, 0, 0], "imag_obj": [10.0, 0, 0]},
+          {"state": "s", "move": "b", "obj_moved_real": 0.0, "real_obj": [0.0, 0, 0], "imag_obj": [9.0, 0, 0]},
+          {"state": "s", "move": "c", "obj_moved_real": 3.0, "real_obj": [3.0, 0, 0], "imag_obj": [0.0, 0, 0]}]
+    pc = m.pair_closer(pr)
+    assert pc["gt10cm"] == {"closer_to_own": 1.0, "pairs": 1} and pc["gt5cm"] == {"closer_to_own": 1.0, "pairs": 3}
+    assert pc["gt0cm"] == {"closer_to_own": 0.75, "pairs": 4}          # c's imagined object is nearer b's outcome
+    for r, tf in zip(pr, ([11.0, 0, 0], [0.0, 0, 0], [3.0, 0, 0])):  # imagined given the executed chunks
+        r["tf_imag_obj"] = tf
+    assert m.pair_closer(pr, "tf_imag_obj")["gt0cm"] == {"closer_to_own": 1.0, "pairs": 4}
 
 
 def test_invert_then_sample_returns_the_action():
@@ -313,3 +334,115 @@ def test_advantage_quantiles_and_the_contact_fine_tune(native_shards, native_ckp
     *_, act = sample(model, alpha_bars(mc), 2, "policy", text, hist, past, st, adv=torch.tensor([[1.0, 1.0]] * B),
                      adv_guidance=1.5)
     assert act.shape == (B, 8, 7)
+
+
+def test_self_forcing_trains_the_world_mode_on_its_own_rollouts(native_shards, native_ckpt):
+    """Self-forcing: the chunks before a row in its trace; the model's rollout of them replaces the real context of
+    the first ``p_rollout`` of the batch (the frames pushed into the history, the predicted state, the executed chunk
+    as the previous one); a fine-tune trains with it and logs the open-loop rollout errors."""
+    import os
+
+    from vlmrl.wam.train import self_forced, wam_loss, world_rollout
+    d, paths = native_shards
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
+    cfg = _native_cfg(d, paths, native_ckpt[1])
+    cfg.p_rollout, cfg.rollout_chunks, cfg.rollout_steps = 0.5, 3, 2
+    mc = WAMConfig(**ck["model_cfg"])
+    data = EpisodeData.load(paths, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    tr = ChunkTransitions(data, mc, cfg, compute_native_stats(data, cfg), ck["text_table"], "cpu")
+    # transitions 0..4 are rows 0..4 of the first trace, a chunk 2 rows: row 4's chain is rows 0, 2, 4
+    assert tr.chain(torch.tensor([4, 0]), 3).tolist() == [[-1, 0, 2, 4], [-1, -1, -1, 0]]
+    model = WAMDiT(mc)
+    model.load_state_dict(ck["raw"])
+    ab = alpha_bars(mc)
+    ch = tr.chain(torch.tensor([4, 2]), 2)
+    _, _, _, preds = world_rollout(model, tr, ch, torch.tensor([2, 1]), ab, 2, tr.text[[4, 2]])
+    assert preds.shape == (2, 2, 14) and torch.isnan(preds[1, 0]).all() and torch.isfinite(preds[0]).all()
+    idx = torch.tensor([4, 2, 0, 3])
+    b = tr.batch(idx)
+    real_hist, real_state = b["history"].clone(), b["state"].clone()
+    torch.manual_seed(0)
+    b = self_forced(model, tr, idx, b, ab, cfg)
+    assert b["rolled"].tolist() == [True, True, False, False]      # row 0 has no chunk before it
+    assert torch.equal(b["history"][1, 0], real_hist[1, 0]) and not torch.equal(b["history"][1, -1], real_hist[1, -1])
+    assert torch.equal(b["past"][1], tr.past[2]) and not torch.equal(b["state"][1], real_state[1])
+    assert torch.equal(b["history"][2:], real_hist[2:])
+    loss, _ = wam_loss(model, b, ab, cfg)
+    assert torch.isfinite(loss)
+    cfg.init, cfg.out = native_ckpt[0], str(d / "wam_sf")
+    train_wam(cfg)
+    log = [__import__("json").loads(x) for x in open(d / "wam_sf" / "log.jsonl")]
+    assert {"val/roll1_obj_err_cm", "val/roll2_hand_err_cm", "val/roll2_moved_obj_err_cm"} <= set(log[-1])
+    cfg.out, cfg.split_batch, cfg.world_only_kinds = str(d / "wam_split"), True, ["noised"]   # fixed policy / world shares
+    train_wam(cfg)
+    assert os.path.exists(d / "wam_split" / "wam.pt")
+
+
+def test_recorded_commands_steer_the_distilled_policy(native_shards, native_ckpt, tmp_path):
+    """Flex-π traces with extras (``scripts/flexpi_native.py``): the command in progress at each row becomes the 3-D
+    steering target (the hand where the command started plus the move, VLM frame -> world) of the chunks inside it,
+    always steered, never unsteered; ``distill_rows`` adds them to every batch next to the fixed policy share."""
+    import shutil
+
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    from vlmrl.wam.train import command_targets
+    d, paths = native_shards
+    src = str(tmp_path / "fp.npz")
+    shutil.copy(paths[0], src)
+    z = np.load(src)
+    E = len(z["ep_kind"])
+    cmd = np.tile(np.array([0, 0, 0, 0, 1, 1, -1], np.int8), E)                    # 7 rows per trace, t = 4 r
+    moves = np.full((E, 4, 4), np.nan, np.float32)
+    moves[:, 0], moves[:, 1] = [3.0, 0.0, -2.0, 0.0], [0.0, 4.0, 0.0, -1.0]
+    steps = np.full((E, 4), -1, np.int32)
+    steps[:, :2] = [16, 24]
+    with open(src + ".extras", "wb") as f:
+        np.savez(f, cmd=cmd, ep_moves=moves, ep_move_steps=steps)
+    c = command_targets([src, paths[1]])
+    n0 = len(z["episode"])
+    assert len(c["cmd_id"]) == n0 + len(np.load(paths[1])["episode"]) and (c["cmd_id"][n0:] == -1).all()
+    eef = z["eef"]
+    assert np.allclose(c["cmd_tgt"][0], eef[0] + VLM_TO_WORLD @ [3.0, 0.0, -2.0], atol=1e-4)
+    assert np.allclose(c["cmd_tgt"][4], eef[4] + VLM_TO_WORLD @ [0.0, 4.0, 0.0], atol=1e-4)    # started at t = 16
+    assert c["cmd_grip"][4] == -1.0 and c["cmd_grip"][0] == 0.0
+    cfg = _native_cfg(d, [src, paths[1]], native_ckpt[1])
+    cfg.init, cfg.out, cfg.split_batch, cfg.distill_rows, cfg.world_only_kinds = (
+        native_ckpt[0], str(tmp_path / "distill"), True, 2, ["noised"])
+    cfg.batch, cfg.p_rollout = 8, 0.0
+    train_wam(cfg)                                   # (also caches the copy's latents)
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
+    data = EpisodeData.load(cfg.data, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    data.steps.update(command_targets(cfg.data))
+    tr = ChunkTransitions(data, WAMConfig(**ck["model_cfg"]), cfg, compute_native_stats(data, cfg), ck["text_table"],
+                          "cpu")
+    # chunks of 2 rows inside a command: rows 0-2 (command 0) and 4 (command 1) of each of the first shard's traces
+    assert int(tr.cmd.sum()) == 4 * E and (tr.steer_ok[tr.cmd] == 1).all()
+    b = tr.batch(torch.nonzero(tr.cmd).squeeze(1))
+    assert (b["target"][:, -1] == 1).all() and (b["target2d"][:, -1] == 0).all() and (b["goal_ok"] == 1).all()
+
+
+def test_policy_self_forcing_rolls_policy_rows_out(native_shards, native_ckpt):
+    """split_batch + p_rollout_policy: the last policy rows get the model's own rollout context (and stay policy
+    samples); the world rows' self-forcing is unchanged."""
+    from vlmrl.wam.train import self_forced
+    d, paths = native_shards
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
+    cfg = _native_cfg(d, paths, native_ckpt[1])
+    cfg.p_rollout, cfg.p_rollout_policy, cfg.rollout_chunks, cfg.rollout_steps = 0.25, 0.5, 3, 2
+    mc = WAMConfig(**ck["model_cfg"])
+    data = EpisodeData.load(paths, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    tr = ChunkTransitions(data, mc, cfg, compute_native_stats(data, cfg), ck["text_table"], "cpu")
+    model = WAMDiT(mc)
+    model.load_state_dict(ck["raw"])
+    idx = torch.tensor([4, 2, 0, 3, 9, 8, 4, 2])                # 4 world rows, then 4 policy rows
+    b = tr.batch(idx)
+    b["world"] = torch.arange(8) < 4
+    real = b["history"].clone()
+    b = self_forced(model, tr, idx, b, alpha_bars(mc), cfg)
+    assert b["rolled"].tolist() == [True, True, False, False, False, False, False, False]
+    rp = b["rolled_policy"]
+    assert not rp[:4].any() and 1 <= int(rp.sum()) <= 2                         # 2 of the 4 policy rows, at random
+    assert all(not torch.equal(b["history"][i, -1], real[i, -1]) for i in torch.nonzero(rp).squeeze(1).tolist())
+    assert all(torch.equal(b["history"][i], real[i]) for i in range(4, 8) if not rp[i])
+    cfg.out, cfg.split_batch, cfg.world_only_kinds = str(d / "wam_psf"), True, ["noised"]
+    train_wam(cfg)
