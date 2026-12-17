@@ -225,6 +225,10 @@ class WAMTrainConfig:
                                                   # them, the loss on the real outcome from there
     rollout_chunks: int = 5                       # the longest rollout trained (chunks, the trained one included)
     rollout_steps: int = 10                       # DDIM steps of the rollout's world samples (as at inference)
+    split_batch: bool = False                     # native: a fixed share of world samples (p_world of the batch) drawn
+                                                  # from every trace, the policy samples only from traces not in
+                                                  # world_only_kinds: world-only data grows without diluting the policy
+    world_only_kinds: list = field(default_factory=lambda: ["wam_move", "flexpi_trust_branch"])
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
     max_gpu_gb: float | None = None               # hard cap on this process's GPU memory (a GPU shared with others:
@@ -549,6 +553,8 @@ def wam_loss(model: WAMDiT, b: dict, ab: torch.Tensor, cfg: WAMTrainConfig, gene
     rolled = b.get("rolled", torch.zeros(B, dtype=torch.bool, device=dev))
     f = rolled.float().mean()                   # self-forced rows: world samples; the rest keep p_world overall
     world = rolled | (u < ((cfg.p_world - f) / (1 - f).clamp_min(1e-6)).clamp_min(0.0))
+    if "world" in b:                            # split_batch: the batch says which rows are world samples
+        world = b["world"] | rolled
     if cfg.native:                              # every other sample: the executed chunk, steered (or not) by the batch
         policy, goal = torch.zeros_like(world), ~world
     else:
@@ -766,6 +772,12 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     tr = (ChunkTransitions if cfg.native else Transitions)(data, mcfg, cfg, stats, text_table, dev)
     is_val = torch.as_tensor(val_ep[data.steps["episode"][tr.rows]], device=dev)
     train_idx = torch.nonzero(~is_val).squeeze(1)
+    if cfg.native and cfg.split_batch:          # the policy sub-batch: rows of traces that are not world-only
+        kinds = np.asarray(data.eps["kind"]) if "kind" in data.eps else np.full(data.n_episodes, "demo")
+        pol_rows = ~np.isin(kinds[data.steps["episode"][tr.rows]], list(cfg.world_only_kinds))
+        policy_idx = torch.nonzero(~is_val & torch.as_tensor(pol_rows, device=dev)).squeeze(1)
+        n_world = int(round(cfg.batch * cfg.p_world))
+        assert len(policy_idx) and cfg.p_rollout <= cfg.p_world, "split_batch: policy rows, and self-forcing in the world share"
     val_idx = torch.nonzero(is_val).squeeze(1)
     if len(val_idx) == 0:
         val_idx = train_idx[:256]
@@ -802,8 +814,14 @@ def train_wam(cfg: WAMTrainConfig) -> str:
         lr = cfg.lr * min(1.0, step / max(1, cfg.warmup)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * step / cfg.steps)))
         for gr in opt.param_groups:
             gr["lr"] = lr
-        idx = train_idx[torch.randint(len(train_idx), (cfg.batch,), device=dev)]
-        b = tr.batch(idx)
+        if cfg.native and cfg.split_batch:
+            idx = torch.cat([train_idx[torch.randint(len(train_idx), (n_world,), device=dev)],
+                             policy_idx[torch.randint(len(policy_idx), (cfg.batch - n_world,), device=dev)]])
+            b = tr.batch(idx)
+            b["world"] = torch.arange(cfg.batch, device=dev) < n_world      # self-forcing takes the first rows
+        else:
+            idx = train_idx[torch.randint(len(train_idx), (cfg.batch,), device=dev)]
+            b = tr.batch(idx)
         if cfg.native and cfg.p_rollout > 0:
             b = self_forced(model, tr, idx, b, ab, cfg)
         loss, parts = wam_loss(model, b, ab, cfg)

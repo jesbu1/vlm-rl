@@ -340,6 +340,8 @@ def test_self_forcing_trains_the_world_mode_on_its_own_rollouts(native_shards, n
     """Self-forcing: the chunks before a row in its trace; the model's rollout of them replaces the real context of
     the first ``p_rollout`` of the batch (the frames pushed into the history, the predicted state, the executed chunk
     as the previous one); a fine-tune trains with it and logs the open-loop rollout errors."""
+    import os
+
     from vlmrl.wam.train import self_forced, wam_loss, world_rollout
     d, paths = native_shards
     ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
@@ -371,3 +373,6 @@ def test_self_forcing_trains_the_world_mode_on_its_own_rollouts(native_shards, n
     train_wam(cfg)
     log = [__import__("json").loads(x) for x in open(d / "wam_sf" / "log.jsonl")]
     assert {"val/roll1_obj_err_cm", "val/roll2_hand_err_cm", "val/roll2_moved_obj_err_cm"} <= set(log[-1])
+    cfg.out, cfg.split_batch, cfg.world_only_kinds = str(d / "wam_split"), True, ["noised"]   # fixed policy / world shares
+    train_wam(cfg)
+    assert os.path.exists(d / "wam_split" / "wam.pt")
