@@ -81,7 +81,8 @@ def to_openai_messages(messages: list[dict]) -> list[dict]:
 
 class VLLMServerGenerator:
     def __init__(self, url: str, base_model: str, adapter_dir: str, max_workers: int = 256,
-                 chat_template_kwargs: dict | None = None, request_timeout: float = 600.0):
+                 chat_template_kwargs: dict | None = None, request_timeout: float = 600.0,
+                 system_in_user: bool = False):
         self.url = url.rstrip("/")
         self.base_model = base_model
         self.adapter_dir = adapter_dir
@@ -94,9 +95,13 @@ class VLLMServerGenerator:
         self.pool = ThreadPoolExecutor(max_workers)
         self.chat_template_kwargs = dict(chat_template_kwargs or {})
         self.request_timeout = request_timeout    # seconds per generation request (long thinking needs more)
+        self.system_in_user = system_in_user      # fold the system prompt into the first user turn
 
     def _one(self, msgs, max_new_tokens, temperature, top_p):
         greedy = temperature <= 0
+        if getattr(self, "system_in_user", False):
+            from vlmrl.policy import fold_system
+            msgs = fold_system(msgs)
         payload = {"model": self.current, "messages": to_openai_messages(msgs), "max_tokens": max_new_tokens,
                    "temperature": 0.0 if greedy else temperature, "top_p": 1.0 if greedy else top_p,
                    "top_k": -1, "n": 1, "logprobs": True, "return_tokens_as_token_ids": True}

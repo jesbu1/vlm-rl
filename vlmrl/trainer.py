@@ -9,6 +9,7 @@ step:
 """
 from __future__ import annotations
 
+import collections
 import dataclasses
 import importlib
 import json
@@ -34,6 +35,8 @@ class TrainConfig:
     model: str = "Qwen/Qwen2.5-VL-3B-Instruct"
     processor_kwargs: dict = field(default_factory=dict)  # e.g. {"max_pixels": 200704} / {"do_image_splitting": false}
     chat_template_kwargs: dict = field(default_factory=dict)  # e.g. {"enable_thinking": true} (HF and vLLM)
+    system_in_user: bool = False                        # the system prompt in front of the first user turn (chat
+                                                        # templates without a system role, e.g. Molmo3's)
     dtype: str = "auto"
     attn_implementation: str | None = None             # e.g. "flash_attention_2" / "sdpa"
     gradient_checkpointing: bool = True
@@ -88,6 +91,15 @@ class TrainConfig:
     bc_rationale: bool = False                          # prefix each expert reply with a reason written by the rollout model
     bc_rationale_tokens: int = 64
     bc_rationale_temperature: float = 0.3
+    # dataset SFT (mid-training; docs/training/midtraining.md): maximum likelihood on a fixed corpus of samples
+    # (vlmrl.midtrain.corpus.CorpusConfig: collected episodes as protocol samples, perception, replay), before
+    # behaviour cloning and RL, on fresh runs. Saves ckpt_sft; resumable (resume_sft/)
+    sft: dict = field(default_factory=dict)
+    sft_steps: int = 0                                  # optimizer steps (0 = off; -1 = one pass over the corpus)
+    sft_batch: int = 64                                 # samples per step
+    sft_lr: float = 0.0                                 # lr during SFT (0 = lr); warmup: lr_warmup_steps
+    sft_lr_end: float = 1.0                             # the lr decays linearly to this fraction of it by the last step
+    sft_save_every: int = 0                             # also keep ckpt_sft_step<N> every N steps (0 = only the end)
     micro_batch_size: int = 1                           # sequences per forward/backward
     device_map: str | None = None                       # e.g. "balanced": split the model over the visible GPUs (27B+)
     device_max_memory: dict = field(default_factory=dict)  # with device_map: weights per GPU, e.g. {0: 20GiB, 1: 44GiB}
@@ -134,7 +146,8 @@ ENV_REGISTRY = {"pointmaze": "vlmrl.envs.pointmaze:make_pointmaze", "metaworld":
                 # Metaworld policy code (X-as-Policies): one turn, the reply is a program run in closed loop
                 "xap_metaworld": "vlmrl.envs.xap:make_xap_metaworld",
                 "libero_wam": "vlmrl.envs.libero_wam:make_libero_wam",
-                "libero_flexpi_wam": "vlmrl.envs.libero_wam:make_libero_flexpi_wam"}
+                "libero_flexpi_wam": "vlmrl.envs.libero_wam:make_libero_flexpi_wam",
+                "none": "vlmrl.envs.null:make_null_env"}       # dataset SFT only (no simulator)
 
 
 def make_env_bundle(name: str, kwargs: dict) -> EnvBundle:
@@ -198,6 +211,46 @@ def grip_change_frac(trajs, prefix: str) -> dict:
     return {f"{prefix}/grip_change_frac": float(np.mean(ch))} if ch else {}
 
 
+def reasoning_stats(trajs, prefix: str, min_chars: int = 10) -> dict:
+    """``{prefix}/reason_frac``: the share of replies with at least ``min_chars`` of text before their last ``{...}``
+    (the move of JSON-move protocols: a reason first), ``{prefix}/reason_chars``: those reasons' mean length,
+    ``{prefix}/reply_tokens``: replies' mean sampled tokens (when known). ``{}`` without JSON replies."""
+    pre = []
+    for t in trajs:
+        for tn in t.turns:
+            r = tn.response or ""
+            i = r.rfind("{")
+            if i >= 0:
+                pre.append(len(r[:i].strip()))
+    if not pre:
+        return {}
+    pre = np.asarray(pre)
+    out = {f"{prefix}/reason_frac": float((pre >= min_chars).mean())}
+    if (pre >= min_chars).any():
+        out[f"{prefix}/reason_chars"] = float(pre[pre >= min_chars].mean())
+    ntok = [tn.gen_ntok for t in trajs for tn in t.turns if tn.gen_ntok]
+    if ntok:
+        out[f"{prefix}/reply_tokens"] = float(np.mean(ntok))
+    return out
+
+
+def per_task_reasoning(trajs, prefix: str) -> dict:
+    """``{prefix}/task/<env_name>/reason_frac`` (``reasoning_stats`` per task, for eval sets over many tasks), so a
+    category's success can be read against how much the policy reasons there."""
+    by: dict[str, list] = {}
+    for t in trajs:
+        name = (t.start_state or {}).get("env_name") if isinstance(t.start_state, dict) else None
+        if name is not None:
+            by.setdefault(str(name), []).append(t)
+    if len(by) < 2:
+        return {}
+    out = {}
+    for k, ts in sorted(by.items()):
+        r = reasoning_stats(ts, f"{prefix}/task/{k}")
+        out.update({key: v for key, v in r.items() if key.endswith("reason_frac")})
+    return out
+
+
 def per_task_success(trajs, prefix: str) -> dict:
     """``{prefix}/task/<env_name>/success`` for eval sets that span several tasks (Metaworld ML10 / ML45), so a benchmark
     score can be read task by task (which tasks the policy solves, which it never does)."""
@@ -244,6 +297,73 @@ def goal_estimate_error(trajs, interface, prefix: str, per_task: bool = True) ->
     return m
 
 
+_CLAIMS_HOLD = re.compile(r"\b(closed on the|held between|holding the|still holding)\b", re.IGNORECASE)
+
+
+def rationale_faithfulness(trajs, interface, prefix: str, min_chars: int = 10) -> dict:
+    """For replies that reason before the move (``reason=motion``, or ``when_needed``'s replies that do: at least
+    ``min_chars`` before the move) on observations with scene facts: does the rationale say the gripper holds
+    something when it does? ``{prefix}/claims_hold_when_empty`` (the share of turns with nothing held whose reply
+    claims a hold: a missed grasp narrated as a success), ``{prefix}/denies_hold_when_held`` (held, but not said) and
+    ``{prefix}/hold_turns`` / ``empty_turns``. ``{}`` otherwise."""
+    reason = getattr(interface, "reason", None)
+    if reason not in ("motion", "when_needed"):
+        return {}
+    empty_claims, empty, held_missed, held = 0, 0, 0, 0
+    for t in trajs:
+        for turn in t.turns:
+            facts = ((turn.obs.extras or {}).get("facts") if turn.obs is not None else None) or None
+            if facts is None or not turn.response:
+                continue
+            if reason == "when_needed" and len(turn.response[:max(0, turn.response.rfind("{"))].strip()) < min_chars:
+                continue                                      # a bare move: nothing claimed
+            claims = bool(_CLAIMS_HOLD.search(turn.response))
+            if facts.get("held") is None:
+                empty += 1
+                empty_claims += claims
+            else:
+                held += 1
+                held_missed += not claims
+    if not (empty or held):
+        return {}
+    out = {f"{prefix}/empty_turns": float(empty), f"{prefix}/hold_turns": float(held)}
+    if empty:
+        out[f"{prefix}/claims_hold_when_empty"] = empty_claims / empty
+    if held:
+        out[f"{prefix}/denies_hold_when_held"] = held_missed / held
+    return out
+
+
+def point_error(trajs, interface, prefix: str) -> dict:
+    """For interfaces whose replies point at the next goal entity (``interface.states_point``; LIBERO
+    ``reason=locate``) on observations with scene facts: ``{prefix}/point_err``, the median distance between the
+    stated and the true image point (fraction of the image side), ``{prefix}/point_in_box`` (the stated point inside
+    the entity's box) and ``{prefix}/point_missing_frac``. ``{}`` otherwise."""
+    if not getattr(interface, "states_point", False):
+        return {}
+    errs, inbox, n, missing = [], [], 0, 0
+    for t in trajs:
+        for turn in t.turns:
+            e = interface.point_truth(turn.obs) if turn.obs is not None else None
+            if e is None or not e.get("px"):
+                continue
+            n += 1
+            p = interface.point_estimate(turn.response)
+            if p is None:
+                missing += 1
+                continue
+            errs.append(float(np.hypot(p[0] - e["px"][0], p[1] - e["px"][1])))
+            b = e.get("box")
+            inbox.append(bool(b and b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]))
+    if not n:
+        return {}
+    m = {f"{prefix}/point_missing_frac": missing / n}
+    if errs:
+        m[f"{prefix}/point_err"] = float(np.median(errs))
+        m[f"{prefix}/point_in_box"] = float(np.mean(inbox))
+    return m
+
+
 def adaptive_task_weights(success: dict, names, floor: float) -> dict:
     """Sampling weight per task: p(1-p) of its estimated success p (0.25, the maximum, for tasks not seen yet), so tasks
     the policy always or never solves are drawn less; mixed with ``floor`` of uniform so none is starved."""
@@ -269,7 +389,7 @@ class Trainer:
             gradient_checkpointing=cfg.gradient_checkpointing, lora_rank=cfg.lora_rank,
             lora_alpha=cfg.lora_alpha, lora_targets=cfg.lora_targets, processor_kwargs=cfg.processor_kwargs,
             chat_template_kwargs=cfg.chat_template_kwargs, freeze=cfg.freeze, fp32_master=cfg.fp32_master,
-            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map,
+            fp32_frozen=cfg.fp32_frozen, device_map=cfg.device_map, system_in_user=cfg.system_in_user,
             max_memory=dict(cfg.device_max_memory) if cfg.device_max_memory else None)
         if cfg.rollout_backend not in ("hf", "vllm"):
             raise ValueError(f"unknown rollout_backend {cfg.rollout_backend!r}")
@@ -291,7 +411,8 @@ class Trainer:
             from vlmrl.vllm_client import VLLMServerGenerator
             self.generator = VLLMServerGenerator(cfg.vllm_url, cfg.model, cfg.vllm_sync_dir or f"{cfg.out_dir}/adapters",
                                                  chat_template_kwargs=cfg.chat_template_kwargs,
-                                                 request_timeout=cfg.vllm_request_timeout)
+                                                 request_timeout=cfg.vllm_request_timeout,
+                                                 system_in_user=cfg.system_in_user)
             self.generator.sync(self.policy, self.start_step)  # serve the initial / resumed policy
         else:
             self.generator = self.policy
@@ -308,10 +429,22 @@ class Trainer:
             run_id = open(id_file).read().strip() if cfg.resume and os.path.exists(id_file) else uuid.uuid4().hex[:8]
             with open(id_file, "w") as f:
                 f.write(run_id)
-            self.wandb = wandb.init(project=project, entity=entity, name=cfg.wandb_run_name,
-                                    group=cfg.wandb_group, tags=[t for t in cfg.wandb_tags.split(",") if t],
-                                    config=dataclasses.asdict(cfg), dir=cfg.out_dir, id=run_id, resume="allow")
-            self.backfill_wandb()
+            kw = dict(project=project, entity=entity, name=cfg.wandb_run_name, group=cfg.wandb_group,
+                      tags=[t for t in cfg.wandb_tags.split(",") if t], config=dataclasses.asdict(cfg), dir=cfg.out_dir,
+                      id=run_id, resume="allow")
+            try:
+                self.wandb = wandb.init(**kw)
+            except Exception as e:  # noqa: BLE001 - a wandb outage (HTTP 500 at init) must not kill a run
+                # the failed run still holds its id in this process's wandb service, so a second init (even offline)
+                # is refused: run without wandb (metrics.jsonl and the episode dumps are written either way)
+                print(f"[warn] wandb.init failed ({e!r}); running without wandb", flush=True)
+                try:
+                    wandb.teardown()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.wandb = None
+            if self.wandb:
+                self.backfill_wandb()
         if pending is not None:  # crashed after checkpointing this step but before logging it
             self.log(self.start_step, pending)
 
@@ -441,6 +574,28 @@ class Trainer:
         if not trajs:
             return {"train/skipped": 1.0}
         samples = to_samples(trajs, c.max_images, c.max_frames)
+        m = self.update_samples(samples)
+        # rollout engine vs trainer on the same trained replies. On-policy (the forward pass above runs before the
+        # optimizer step) the two mean log-probs should match: a growing gap means the engine is not sampling from
+        # these weights (sync) or the re-tokenized replies are not the sampled tokens (tok_ratio far from 1)
+        gen = [(tu.gen_logp, tu.gen_ntok) for t in trajs for tu in t.turns if tu.gen_logp is not None]
+        n_gen = sum(n for _, n in gen)
+        diag = {}
+        if n_gen:
+            vlogp = sum(x for x, _ in gen) / n_gen
+            diag = {"rollout/vllm_logp": vlogp, "train/logp_gap": m["train/mean_logp"] - vlogp,
+                    "train/tok_ratio": m["train/tokens"] / n_gen}
+        # how often re-tokenizing a reply's text would not give the sampled ids (training uses the sampled ids
+        # whenever the engine reports them; this measures what the old text path would have trained instead)
+        with_ids = [s for s in samples if s.gen_ids and s.train_msg_idx == [len(s.messages) - 1]]
+        if with_ids and hasattr(pol, "retok_differs"):
+            diag["rollout/retok_mismatch"] = float(np.mean([pol.retok_differs(s) for s in with_ids]))
+        return {**diag, **m}
+
+    def update_samples(self, samples) -> dict:
+        """One optimizer update (``ppo_epochs`` passes) on these samples (their advantages set): the token-mean
+        REINFORCE loss, or maximum likelihood when every advantage is +1 (behaviour cloning, dataset SFT)."""
+        c, pol = self.cfg, self.policy
         samples.sort(key=lambda s: len(s.messages))  # length-bucketing -> less padding per micro-batch
         if c.loss_agg not in ("token_mean", "traj_mean"):
             raise ValueError(f"unknown loss_agg {c.loss_agg!r}")
@@ -498,23 +653,7 @@ class Trainer:
                 self.opt.step()
             else:
                 print("[warn] non-finite grad norm, skipping step")
-        # rollout engine vs trainer on the same trained replies. On-policy (the forward pass above runs before the
-        # optimizer step) the two mean log-probs should match: a growing gap means the engine is not sampling from
-        # these weights (sync) or the re-tokenized replies are not the sampled tokens (tok_ratio far from 1)
-        gen = [(tu.gen_logp, tu.gen_ntok) for t in trajs for tu in t.turns if tu.gen_logp is not None]
-        n_gen = sum(n for _, n in gen)
-        diag = {}
-        if n_gen:
-            vlogp = sum(x for x, _ in gen) / n_gen
-            diag = {"rollout/vllm_logp": vlogp,
-                    "train/logp_gap": stats["logp_sum"] / max(n_tok, 1) / c.ppo_epochs - vlogp,
-                    "train/tok_ratio": n_tok / n_gen}
-        # how often re-tokenizing a reply's text would not give the sampled ids (training uses the sampled ids
-        # whenever the engine reports them; this measures what the old text path would have trained instead)
-        with_ids = [s for s in samples if s.gen_ids and s.train_msg_idx == [len(s.messages) - 1]]
-        if with_ids and hasattr(pol, "retok_differs"):
-            diag["rollout/retok_mismatch"] = float(np.mean([pol.retok_differs(s) for s in with_ids]))
-        return {**diag, "train/lr": float(self.opt.param_groups[0]["lr"]),
+        return {"train/lr": float(self.opt.param_groups[0]["lr"]),
                 "train/loss": stats["loss"] / c.ppo_epochs, "train/grad_norm": float(gn),
                 "train/tokens": n_tok, "train/sequences": len(samples),
                 "train/mean_logp": stats["logp_sum"] / max(n_tok, 1) / c.ppo_epochs,
@@ -548,7 +687,11 @@ class Trainer:
             m.update(self.eval_metrics(trajs, name))
             m.update(per_task_success(trajs, name))
             m.update(goal_estimate_error(trajs, es["bundle"].interface, name))
+            m.update(point_error(trajs, es["bundle"].interface, name))
+            m.update(rationale_faithfulness(trajs, es["bundle"].interface, name))
             m.update(grip_change_frac(trajs, name))
+            m.update(reasoning_stats(trajs, name))
+            m.update(per_task_reasoning(trajs, name))
         if self.cfg.eval_sets:
             per = [self.eval_metrics(trajs, "eval") for trajs in by_set.values()]
             m.update({k: float(np.mean([p[k] for p in per])) for k in per[0]})
@@ -768,6 +911,79 @@ class Trainer:
             out["bc/dagger_last_success"] = succ[-1]
         return out
 
+    def dataset_sft(self) -> dict:
+        """``sft_steps`` maximum-likelihood updates on a fixed corpus (``sft``: a ``vlmrl.midtrain.corpus.
+        CorpusConfig``), ``sft_batch`` samples each, in random order without repeats within a pass over the corpus
+        (``sft_steps=-1``: exactly one pass). Runs before behaviour cloning and RL on fresh runs; saves ``ckpt_sft``
+        (reusable via ``init_adapter``; a restarted run that finds it loads it and skips SFT) and resumes from
+        ``resume_sft/`` (every 25 steps). The lr warms up over ``lr_warmup_steps`` and decays linearly to
+        ``sft_lr_end`` of ``sft_lr`` by the last step. Per-step metrics go to ``sft_metrics.jsonl`` (and to wandb when
+        the run does nothing else: ``steps=0``, ``eval_every=0``)."""
+        from vlmrl.midtrain.corpus import Corpus
+        c = self.cfg
+        done = f"{c.out_dir}/ckpt_sft"
+        if os.path.exists(f"{done}/adapter_model.safetensors"):
+            self.policy.load_adapter_weights(done)
+            print(f"[sft] {done} exists: loaded, SFT skipped", flush=True)
+            return {}
+        corpus = Corpus(c.sft)
+        n = len(corpus)
+        if not n:
+            raise ValueError("the SFT corpus is empty")
+        steps = c.sft_steps if c.sft_steps > 0 else -(-n // c.sft_batch)
+        rng = np.random.default_rng(30_000 + c.seed)
+        order, start = rng.permutation(n), 0
+        rdir = f"{c.out_dir}/resume_sft"
+        if os.path.exists(f"{rdir}/state.pt"):
+            st = torch.load(f"{rdir}/state.pt", weights_only=False)
+            named = dict(self.policy.model.named_parameters())
+            with torch.no_grad():
+                for k, v in st["trainable"].items():
+                    named[k].copy_(v.to(named[k].device, named[k].dtype))
+            self.opt.load_state_dict(st["opt"])
+            rng.bit_generator.state, order, start = st["rng"], np.asarray(st["order"]), int(st["step"])
+            print(f"[sft] resuming after step {start} of {steps}", flush=True)
+        kl_coef, c.kl_coef = c.kl_coef, 0.0
+        base = c.sft_lr or c.lr
+        only_sft = not c.steps and not c.eval_every
+        last, t0 = {}, time.time()
+        print(f"[sft] {n} items ({dict(corpus.stats)}), {steps} steps x {c.sft_batch}", flush=True)
+        for i in range(start, steps):
+            if len(order) < c.sft_batch:          # the next pass, in a new order (no repeats within a pass)
+                order = np.concatenate([order, rng.permutation(n)])
+            ids, order = order[:c.sft_batch], order[c.sft_batch:]
+            samples = corpus.build(ids, rng)
+            self._lr_base = base * (1.0 - (1.0 - c.sft_lr_end) * i / max(1, steps - 1))
+            last = self.update_samples(samples) if samples else {"train/skipped": 1.0}
+            kinds = collections.Counter(s.meta.get("kind") for s in samples)
+            row = {"step": i + 1, **{f"sft/{k[6:]}": v for k, v in last.items() if k.startswith("train/")},
+                   **{f"sft/frac_{k}": v / max(1, len(samples)) for k, v in kinds.items()},
+                   "sft/sec": time.time() - t0}
+            t0 = time.time()
+            with open(f"{c.out_dir}/sft_metrics.jsonl", "a") as f:
+                f.write(json.dumps(row) + "\n")
+            print(f"[sft] step {i + 1}/{steps}: loss {last.get('train/loss', float('nan')):.4f}, "
+                  f"mean log-prob {last.get('train/mean_logp', float('nan')):.3f}, {row['sft/sec']:.1f} s", flush=True)
+            if self.wandb and only_sft:
+                self.wandb.log({k: v for k, v in row.items() if k != "step"}, step=i + 1, commit=True)
+            if c.sft_save_every and (i + 1) % c.sft_save_every == 0:
+                self.policy.save(f"{c.out_dir}/ckpt_sft_step{i + 1}")
+            if (i + 1) % 25 == 0 and i + 1 < steps:
+                os.makedirs(rdir, exist_ok=True)
+                torch.save({"step": i + 1, "opt": self.opt.state_dict(), "rng": rng.bit_generator.state,
+                            "order": order, "trainable": {k: p.detach().cpu() for k, p in
+                                                          self.policy.model.named_parameters() if p.requires_grad}},
+                           f"{rdir}/state.pt.tmp")
+                os.replace(f"{rdir}/state.pt.tmp", f"{rdir}/state.pt")
+        self._lr_base, c.kl_coef = None, kl_coef
+        with open(f"{c.out_dir}/sft_data.json", "w") as f:        # what the corpus held (per source / kind / suite)
+            json.dump({"items": n, "steps": steps, "batch": c.sft_batch, **dict(corpus.stats)}, f, indent=1)
+        self.policy.save(done)
+        if self.generator is not self.policy:
+            self.generator.sync(self.policy, 0)
+        return {"sft/steps": steps, "sft/items": n, "sft/mean_logp": last.get("train/mean_logp", 0.0),
+                **{f"sft/data/{k}": float(v) for k, v in corpus.stats.items()}}
+
     RATIONALE_HINT = ("The correct move here is {move}. In one short sentence (at most 25 words), say where the gripper is "
                       "relative to the object and the goal, and what it has to do next for the task. Do not judge, repeat "
                       "or question the move. Write only the sentence, no JSON.")
@@ -824,7 +1040,9 @@ class Trainer:
         wam = getattr(self.env, "wam", None)
         if c.wam_refresh_sets and hasattr(wam, "restore"):          # a resumed run continues with its refreshed WAM
             wam.restore(os.path.join(c.out_dir, "wam_refresh"))
+        sft = self.dataset_sft() if c.sft_steps and self.start_step == 0 else {}
         bc = self.behaviour_clone() if c.bc_steps and self.start_step == 0 else {}
+        bc = {**sft, **bc}
         if c.kl_ref == "clone":                  # set after BC (or on resume), before the first RL step loads the ref
             assert c.bc_steps and c.kl_coef > 0, "kl_ref=clone needs bc_steps > 0 and kl_coef > 0"
             self.policy.ref_path = f"{c.out_dir}/ckpt_bc"
@@ -857,6 +1075,8 @@ class Trainer:
                 **end_reason_fracs(all_trajs, "rollout"),
                 **goal_estimate_error(all_trajs, self.bundle.interface, "rollout", per_task=False),
                 **grip_change_frac(all_trajs, "rollout"),
+                **reasoning_stats(all_trajs, "rollout"),
+                **rationale_faithfulness(all_trajs, self.bundle.interface, "rollout"),
                 "time/rollout": t1 - t0, "time/train": t2 - t1, **task_m,
             })
             if c.log_samples_every and step % c.log_samples_every == 0:

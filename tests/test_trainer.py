@@ -573,6 +573,44 @@ def test_grip_change_frac_counts_moves_that_toggle_the_gripper():
     assert grip_change_frac([make_traj(n_turns=1)], "rollout") == {}
 
 
+def test_reasoning_stats_counts_replies_with_a_reason_before_the_move():
+    from conftest import make_traj
+    from vlmrl.trainer import reasoning_stats
+
+    t = make_traj(n_turns=3)
+    for tn, r in zip(t.turns, ['The bowl is left. {"dx": 1}', '{"dx": 2}', 'ok {"dx": 0}']):
+        tn.response, tn.gen_ntok = r, 10
+    m = reasoning_stats([t], "eval/all")
+    assert m["eval/all/reason_frac"] == pytest.approx(1 / 3) and m["eval/all/reason_chars"] == len("The bowl is left.")
+    assert m["eval/all/reply_tokens"] == 10 and reasoning_stats([make_traj()], "x") == {}
+    from vlmrl.trainer import per_task_reasoning
+    u = make_traj(n_turns=1)
+    u.turns[0].response = '{"dx": 1}'
+    t.start_state, u.start_state = {"env_name": "libero_spatial:0"}, {"env_name": "libero_object:7"}
+    pt = per_task_reasoning([t, u], "eval/all")
+    assert pt == {"eval/all/task/libero_spatial:0/reason_frac": pytest.approx(1 / 3),
+                  "eval/all/task/libero_object:7/reason_frac": 0.0}
+
+
+def test_libero_interface_reasons_always_or_when_needed():
+    from vlmrl.envs.libero import LiberoTextInterface
+    from vlmrl.types import Obs
+    objs = [{"name": "bowl", "offset": np.array([10.0, 0.0, -5.0])}, {"name": "plate", "offset": np.array([0.0, 8.0, 0.0])}]
+    start = Obs(state=np.array([0, 0, 0, 1.0]), extras={"objects": objs, "moved": None})
+    mid = Obs(state=np.array([0, 0, 0, 1.0]), extras={"objects": objs, "moved": np.array([4.0, 0.0, 0.0])})
+    move = np.array([10.0, 0.0, -5.0, 1.0])
+    al, wn = LiberoTextInterface(object_text=True, reason="always"), LiberoTextInterface(object_text=True, reason="when_needed")
+    r = al.expert_reply(move, mid)
+    assert r.startswith("The bowl is 11 cm away, to the right and below") and "Next: move the open gripper to the bowl" in r
+    assert al.parse_action(r).tolist() == move.tolist()
+    assert wn.expert_reply(move, mid) == wn.format_action(move)                 # nothing to explain
+    assert wn.expert_reply(move, start) != wn.format_action(move)               # the start
+    close = np.array([0.0, 0.0, 0.0, -1.0])
+    assert "close it on the bowl" in wn.expert_reply(close, mid)                 # a grip change
+    assert "short sentences" in al.system_prompt({"instruction": "x"}) and "When it helps" in wn.system_prompt(
+        {"instruction": "x"}) and "only how far" in LiberoTextInterface().system_prompt({"instruction": "x"})
+
+
 def test_goal_estimate_error_compares_stated_and_true_goal_offsets():
     """Median distance (cm) between the goal a reply states and the true offset, per task and overall; replies
     without an estimate count as missing; interfaces that never state a goal give nothing."""

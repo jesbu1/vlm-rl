@@ -17,11 +17,15 @@ workers keep stepping the slots already answered.
 
 Clients name a ``session`` (``RemoteVecEnv`` uses one per instance) and a ``group``; a reset ends the other sessions
 of its group (one rollout at a time per client), so give the trainer a single eval set (``vlmrl.envs.libero``'s
-balanced eval sampler covers many tasks); another group (a data collection) can share the server. ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning).
+balanced eval sampler covers many tasks); another group (a data collection) can share the server. ``/env/expert``: the move toward the slot's next demonstration waypoint (for behaviour cloning). ``/env/demo_plan``: the
+waypoint expert's turns along recorded demonstrations (the start step and move of each; mid-training transcripts).
 Start states: ``{"suite", "task_id", "init": i}`` (the benchmark's i-th start state, optionally ``"expert_demo": k``,
 the k-th demonstration retargeted to it) or ``{"suite", "task_id", "demo": k}`` (the k-th hdf5 demonstration's initial
 scene, or with ``"t"`` its recorded state at step t; its remaining waypoints are the expert); ``"controller"``
-overrides ``--method`` for that slot (e.g. ``straight`` for cheap expert episodes).
+overrides ``--method`` for that slot (e.g. ``straight`` for cheap expert episodes); ``"all_goals": true`` lists every
+goal entity in the object lines (also those of ``open`` / ``close`` / ``turnon`` goals: a drawer, the stove; only
+tasks with such goals change); ``"facts": true`` adds ``extras["facts"]``, exact scene facts for mid-training labels
+(``vlmrl.flexpi.facts``: contacts, the held object, goal predicates, image points and boxes).
 
 Observations also carry the task's goal objects relative to the hand (``objects``: name + offset in the move frame,
 cm; LIBERO's object-state observation, for the objects of the BDDL goal), and ``info["goal_progress"]``: how much of
@@ -70,6 +74,16 @@ def goal_objects(goal_state, hand: np.ndarray) -> list[dict]:
     return objs
 
 
+def entity_objects(entities, hand: np.ndarray) -> list[dict]:
+    """``goal_objects`` for a list of ``(BDDL name, position)``: every goal entity relative to the hand, named in
+    words (one line per distinct name), in the move frame (cm)."""
+    objs = []
+    for name, pos in entities:
+        if readable(name) not in [x["name"] for x in objs]:
+            objs.append({"name": readable(name), "offset": (VLM_TO_WORLD.T @ (pos - hand) * 100.0).astype(np.float32)})
+    return objs
+
+
 def budget(suite: str) -> int:
     return SUITE_STEPS.get("_".join(suite.split("_")[:2]), 400)
 
@@ -81,6 +95,7 @@ class _Slot:
         self.state = self.obs = None
         self.steps, self.moved, self.success, self.waypoints, self.wp = 0, np.zeros(3), False, [], 0
         self.goals, self.d0 = [], None
+        self.facts, self.all_goals, self.z0 = False, False, {}   # start-state options "facts" / "all_goals"
         self.trace = None                                 # recorded steps (start state "record": true)
 
 
@@ -91,8 +106,12 @@ class _Worker:
         from vlmrl.flexpi.runtime import FlexPi, add_paths
         add_paths(cfg["repo"], cfg.get("libero_root"))
         self.cfg = cfg
-        self.fp = FlexPi(cfg["repo"], cfg["ckpt"], intrinsics=cfg["intrinsics"], load_model=False, device="cpu",
-                         libero_root=cfg.get("libero_root"))
+        if cfg.get("wam"):                  # the native-chunk WAM executes the moves: inputs only here, no model
+            from vlmrl.wam.native_wam import NativeWAMRuntime
+            self.fp = NativeWAMRuntime(None, horizon=cfg["wam_horizon"], size=cfg["wam_size"])
+        else:
+            self.fp = FlexPi(cfg["repo"], cfg["ckpt"], intrinsics=cfg["intrinsics"], load_model=False, device="cpu",
+                             libero_root=cfg.get("libero_root"))
         self.envs: collections.OrderedDict = collections.OrderedDict()       # key -> (env, text, inits)
         self.slots: dict[int, _Slot] = {}
         self.gens: dict = {}
@@ -107,7 +126,8 @@ class _Worker:
         else:
             while len(self.envs) >= self.cfg["envs_per_worker"]:
                 close_env(self.envs.popitem(last=False)[1][0])          # no other reference may outlive the close
-            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False)
+            self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False,
+                                         domain=self.cfg.get("domain"))
         make_current(self.envs[key][0])
         return self.envs[key]
 
@@ -143,11 +163,18 @@ class _Worker:
         o = s.obs
         env = self.env(s.key)[0]
         p = eef(o)
-        objs = goal_objects(zip(s.goals, self._goal_state(env, s)), p)
+        if s.all_goals:                                   # every goal entity, also a drawer's region or the stove
+            from vlmrl.flexpi.facts import goal_entity_positions
+            objs = entity_objects(goal_entity_positions(env), p)
+        else:
+            objs = goal_objects(zip(s.goals, self._goal_state(env, s)), p)
         state = np.r_[p * 100.0, float(np.clip(o["robot0_gripper_qpos"][0] / 0.04, 0, 1))].astype(np.float32)
-        return {"image": vlm_image(o, self.cfg.get("image_size", 256)), "state": state,
-                "extras": {"moved": s.moved.astype(np.float32), "grip": s.mover.grip, "instruction": s.text,
-                           "steps": s.steps, "objects": objs}}
+        extras = {"moved": s.moved.astype(np.float32), "grip": s.mover.grip, "instruction": s.text,
+                  "steps": s.steps, "objects": objs}
+        if s.facts:                                       # exact scene facts for mid-training labels (never shown)
+            from vlmrl.flexpi.facts import scene_facts
+            extras["facts"] = scene_facts(env, o, s.z0)
+        return {"image": vlm_image(o, self.cfg.get("image_size", 256)), "state": state, "extras": extras}
 
     def progress(self, s: _Slot, env) -> float:
         d = np.array([np.linalg.norm(o - t) for o, t in self._goal_state(env, s)])
@@ -161,6 +188,8 @@ class _Worker:
                                              snapshot, waypoints)
         out = []
         for sid, st in items:
+            want = st.get("domain") or "S"
+            assert want == (self.cfg.get("domain") or "S"), f"a start for domain {want} on a {self.cfg.get('domain') or 'S'} server"
             key = (st["suite"], int(st["task_id"]))
             env, text, inits = self.env(key)
             c = self.cfg
@@ -190,6 +219,10 @@ class _Worker:
                     s.waypoints = retarget(waypoints(ee, g), there, here)
             s.goals = pick_place_goals(env)
             s.d0 = np.array([np.linalg.norm(o - t) for o, t in self._goal_state(env, s)])
+            s.facts, s.all_goals = bool(st.get("facts")), bool(st.get("all_goals"))
+            if s.facts:
+                from vlmrl.flexpi.facts import initial_heights
+                s.z0 = initial_heights(env)
             s.state = snapshot(env)
             if st.get("record"):
                 self._start_trace(s, st)
@@ -309,6 +342,20 @@ class _Worker:
                 target, g = s.waypoints[min(s.wp, len(s.waypoints) - 1)]
                 s.wp = min(s.wp + 1, len(s.waypoints))
             out.append((sid, np.r_[VLM_TO_WORLD.T @ (np.asarray(target) - p) * 100.0, -1.0 if g > 0 else 1.0]))
+        return out
+
+    def plan(self, items):
+        """``demo_plan`` of demonstrations ``(suite, task_id, k)``: ``{"t": turn start steps, "t_next": where each
+        turn ends, "moves": [n, 4] the expert's moves (VLM frame cm, grip < 0 close), "T": the demonstration's
+        length}``."""
+        from vlmrl.flexpi.libero_sim import demo_plan
+        out = []
+        for suite, tid, k in items:
+            _, ee, g = self.demo((suite, int(tid)), int(k))
+            pl = demo_plan(ee, g)
+            moves = np.array([np.r_[VLM_TO_WORLD.T @ d * 100.0, -1.0 if q > 0 else 1.0] for _, d, q, _ in pl])
+            out.append({"t": [p[0] for p in pl], "t_next": [p[3] for p in pl], "moves": moves.reshape(-1, 4),
+                        "T": len(ee)})
         return out
 
     def drop(self, sids):
@@ -491,7 +538,7 @@ class LiberoServer:
                 while reqs and len(batch) < self.max_batch and reqs[0][1][5] == method:
                     batch.append(reqs.popleft())
                 r = [v for _, v in batch]
-                steer = None if method == "policy" else Steer(
+                steer = None if method in ("policy", "wampolicy") else Steer(
                     disp=np.stack([x[2] for x in r]), n=np.array([x[3] for x in r]), grip=np.array([x[4] for x in r]),
                     method=method, seg=self.cfg["replan"], radius=self.cfg["radius"])
                 tc = time.time()
@@ -516,6 +563,16 @@ class LiberoServer:
             items[self.owner[sid]].append(sid)
         moves = {sid: m for rep in self._scatter("expert", items).values() for sid, m in rep}
         return {"actions": np.stack([moves[s] for s in sids])}
+
+    def env_demo_plan(self, msg):
+        """The waypoint expert's turn plan along recorded demonstrations (``msg["demos"]``: ``[suite, task_id, k]``),
+        spread over the workers."""
+        demos = [tuple(d) for d in msg["demos"]]
+        items = collections.defaultdict(list)
+        for i, d in enumerate(demos):
+            items[i % len(self.conns)].append(d)
+        it = {w: iter(r) for w, r in self._scatter("plan", items).items()}
+        return {"plans": [next(it[i % len(self.conns)]) for i in range(len(demos))]}
 
     def env_trace(self, msg):
         """The recorded steps of slots reset with ``"record": true`` (see ``_Worker._start_trace``)."""
@@ -567,18 +624,32 @@ def main():
     p.add_argument("--render-gpus", default=None, help="comma-separated GPUs for the workers' renderers (cycled)")
     p.add_argument("--reserve", default=None, help="workers set aside for a client group, e.g. collect:8")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--wam", default=None, help="a native-chunk WAM checkpoint executing the moves (--method wam, "
+                                               "wam2d or wampolicy) instead of Flex-π")
+    p.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
+    p.add_argument("--wam-trust-base", default="none", help="wamtrust / wamproject: the policy projected (none / 3d)")
+    p.add_argument("--wam-guidance", type=float, default=1.0)
+    p.add_argument("--domain", default=None, help="render in a visual domain (vlmrl.flexpi.domain: R); default S")
     a = p.parse_args()
     from vlmrl.envs.remote import serve
-    from vlmrl.flexpi.runtime import FlexPi
-    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
-                load_model=a.method != "straight")
+    from vlmrl.flexpi.runtime import FlexPi, add_paths
+    if a.wam:
+        from vlmrl.wam.native_wam import NativeWAMRuntime
+        add_paths(a.repo, a.libero_root)
+        fp = NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, trust_base=a.wam_trust_base, guidance=a.wam_guidance)
+    else:
+        fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
+                    load_model=a.method != "straight")
     cfg = {"repo": a.repo, "ckpt": a.ckpt, "intrinsics": a.intrinsics, "libero_root": a.libero_root,
            "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan,
-           "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker}
+           "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker,
+           "domain": a.domain, "wam": a.wam, "wam_horizon": getattr(fp, "horizon", None), "wam_size": getattr(getattr(fp, "wam", None),
+                                                                                        "size", None)}
     gpus = [int(g) for g in a.render_gpus.split(",")] if a.render_gpus else None
     reserve = {g: int(n) for g, n in (x.split(":") for x in a.reserve.split(","))} if a.reserve else None
     srv = LiberoServer(fp, cfg, a.workers, a.max_batch, a.gather, gpus, reserve)
     serve({"/env/reset": srv.env_reset, "/env/step": srv.env_step, "/env/expert": srv.env_expert,
+           "/env/demo_plan": srv.env_demo_plan,
            "/env/trace": srv.env_trace, "/tasks": srv.tasks, "/info": srv.info}, a.port, threaded=bool(reserve))
 
 

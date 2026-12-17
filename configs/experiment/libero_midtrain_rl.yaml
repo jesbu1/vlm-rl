@@ -1,0 +1,17 @@
+# @package _global_
+# GRPO from a mid-trained clone (docs/training/midtraining.md, evaluation 3): the LIBERO RL setup of libero_flexpi
+# (online, in the real simulator, the 14 training tasks' demonstration starts 0-44, success + a quarter of the goal
+# objects' progress, lr 2e-6, 6 groups x 8) with the straight-line executor every paradigm is compared on (a
+# vlmrl.flexpi.server started with --method straight) and motion reasoning on (256 new tokens). The clone, the
+# server's URL and group are passed at submit time; the plateau rule (scripts/libero_eval_summary.py) stops it.
+#   python scripts/train.py experiment=libero_midtrain_rl init_adapter=<ckpt_sft> env_kwargs.url=http://localhost:8795
+defaults:
+  - libero_flexpi
+env_kwargs:
+  reason: motion
+max_new_tokens: 256
+bc_steps: 0
+steps: 300
+eval_every: 10
+wandb_group: midtrain-rl
+out_dir: runs/midtrain_rl

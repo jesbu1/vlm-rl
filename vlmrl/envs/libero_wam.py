@@ -128,5 +128,6 @@ def make_libero_wam(wam: str = "vlmrl.wam.adapter:make_wam", wam_kwargs: dict | 
     kw = dict(wam_kwargs or {})
     model = factory(cfg=cfg, **kw) if "cfg" in inspect.signature(factory).parameters else factory(**kw)
     return EnvBundle(make_vec_env=lambda: WorldModelVecEnv(model, carry_keys=("env_name",), obs_fn=libero_obs),
-                     interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text),
+                     interface=LiberoTextInterface(cfg.max_delta, cfg.include_state, cfg.object_text, cfg.reason,
+                                                   cfg.scene_notes),
                      train_sampler=starts, eval_sampler=starts, max_turns=wam_max_turns)

@@ -1,0 +1,14 @@
+# @package _global_
+# Ai2's Molmo3-4B (Molmo3ForConditionalGeneration, Apache-2.0): Qwen3-4B-Instruct-2507 (36 layers, no thinking mode)
+# with a SigLIP 2 so400m vision encoder and a pointing / segmentation head (unused by our text actions). LoRA on the
+# language model's 36 MLPs, as qwen35_4b_lora_mlp (the multimodal projector's own gate / up / down projections stay
+# frozen). Needs transformers >= 5.26 and vLLM's Molmo3 (docker/Dockerfile.molmo3; vLLM needs
+# --max-num-batched-tokens >= 10368, its largest image). Its chat template has no system role: the system prompt goes
+# in front of the first user turn.
+model: allenai/Molmo3-4B
+lora_rank: 64
+lora_alpha: 128
+lora_targets: '.*language_model.*\.(gate_proj|up_proj|down_proj)'
+lr: 2.0e-5
+chat_template_kwargs: {}
+system_in_user: true

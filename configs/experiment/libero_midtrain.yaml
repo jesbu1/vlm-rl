@@ -1,0 +1,35 @@
+# @package _global_
+# Mid-training the steering VLM by dataset SFT (docs/training/midtraining.md): maximum likelihood on a fixed corpus of
+# simulator-labelled LIBERO samples (vlmrl.midtrain.corpus: protocol turns with motion reasoning, perception targets,
+# general replay); no simulator (env=none), no rollout engine. Stage A (mid-training on the 122 training tasks) and
+# stage B (the 14 RL tasks' clone, the same for every paradigm: 60 steps of 640 straight-line expert turns at 5e-5,
+# the behaviour-cloning recipe's scale) are runs of this preset with different corpora. Episode and replay paths
+# (local dirs or s3:// prefixes) are passed at submit time, e.g.
+#   python scripts/train.py experiment=libero_midtrain "sft.episodes=[<demos>,<straight>]" out_dir=runs/mid_a1
+#   python scripts/train.py experiment=libero_midtrain "sft.episodes=[<straight>]" \
+#       "sft.tasks=[libero_spatial:0-6,libero_object:0-6]" sft_steps=60 init_adapter=runs/mid_a1/ckpt_sft out_dir=...
+defaults:
+  - override /policy: qwen35_4b_lora_mlp
+env: none
+env_kwargs: {}
+rollout_backend: hf
+steps: 0
+eval_every: 0
+save_every: 0
+log_samples_every: 0
+resume_every: 0
+max_images: 1                # the protocol's context: the current image, every earlier turn's text
+loss_agg: traj_mean          # one sample = one trajectory: every sample weighs the same
+micro_batch_size: 4
+lr: 5e-5
+sft_steps: -1                # one pass over the corpus
+sft_batch: 640
+sft_lr: 5e-5
+sft_lr_end: 1.0
+sft:
+  episodes: ???
+  reason: motion
+  success_only: true
+  max_turn: 48
+  interface: {object_text: true, max_delta: 15.0}
+out_dir: runs/midtrain

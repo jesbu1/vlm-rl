@@ -437,6 +437,101 @@ meanwhile, the same one-step recipe with the simulator as a perfect world model 
 the outcome scored by `demo_patch`), which would separate the reward and the one-move design from the world model's
 fidelity.
 
+## Our world-action model on LIBERO
+
+Instead of making Flex-π a world model, train our own (`vlmrl/wam`, the Metaworld WAM: `docs/wam.md`) on LIBERO. It is
+action-conditioned by construction (every step is conditioned on the given move) and learns from data with diverse
+moves collected in the simulator. Flex-π drops out: the VLM's moves are executed by LIBERO's straight-line OSC
+controller in data collection and in the simulator evaluations (deterministic given the state, about 5x cheaper than
+`trust`, and what the clone was trained with).
+
+**Data** (`scripts/libero_wam_collect.py`, the `vlmrl.wam.data` episode format: agentview 256x256 upright, hand xyz
+(cm, world) + gripper opening, the BDDL goal's first object and its target relative to the hand in the move frame,
+the move, the waypoint expert's move, LIBERO's success): every LIBERO task except the held-out ones (LIBERO-90 and
+libero_spatial 0–6, libero_object 0–6, libero_goal 0–9, libero_10 0–9: 124 tasks; never libero_spatial / object 7–9,
+LIBERO-PRO or LIBERO-PLUS), 250 episodes each from demonstrations 0–44 (45–49 stay out for the probes). Starts: a
+demonstration's initial scene (35%), a benchmark start state with a demonstration retargeted to it (35%), or a
+demonstration's recorded state mid-way, 4 episodes from each such branch point with a varied first move (30%).
+Policies: half the episodes task-agnostic play (`PlayPolicy`: carry / push / poke a scene object drawn per episode),
+half the waypoint expert with `NoiseMix` noise and random moves. Moves up to 15 cm, at most 20 turns (30 for
+LIBERO-90 / libero_10). **31,000 episodes, 630,890 transitions, about 4,500 successes (14%), 51 GB, in 3.7 hours on 62
+processes.** Task metadata (instruction, goal object, target): `libero_wam_collect.py --meta`.
+
+**Training** (`scripts/wam_train.py`, the Metaworld recipe unchanged; one A6000): the VAE (256x256 → 8x32x32 latents,
+20,000 steps, 15 min: 26.6 dB on held-out frames), then the WAM at d768 / depth 12 / 12 heads with the value head
+(132M parameters; batch 128, 50,000 steps at 0.38 s, 5.3 hours; moves clipped to 15 cm). Its validation (512 held-out
+transitions) at 5k / 25k / 50k steps: latent MSE 0.426 / 0.342 / 0.284 (repeating the frame: 0.412), hand error 3.3 /
+1.7 / 1.2 cm, goal object 2.9 / 1.6 / 1.2 cm, value MAE 0.049 / 0.043 / 0.035.
+
+**Go / no-go probes** (`scripts/libero_wam_probe.py`, before any RL). Start states: for the training tasks, recorded
+states of demonstrations 45–49 (never in the WAM's data); for the held-out tasks (libero_spatial / object 7–9) and
+LIBERO-PRO's position swaps of the training tasks, zero-shot (the swaps: benchmark start states, a demonstration
+retargeted to them). From each state, 7 moves (the waypoint expert's; turned 90° / 180°; half / one and a half its
+length; a random 5–15 cm move; the expert's with the other grip), each executed in the simulator by the straight-line
+controller as one full move (as a WAM step is defined) and then the waypoint expert finishing the task (at most 15
+moves): the ground truth is **success, then fewer moves to success**; a second truth is how far the outcome (hand +
+goal objects) is from where the expert's own move lands. The WAM imagines each move once from the same observation.
+A reward ranks a pair right when it prefers the truly better move (pairs whose truth differs; a tie counts half);
+`real/` scores the simulator's outcome, the ceiling a faithful WAM would reach.
+
+**Probe results** (the final WAM; 8 states per task; pairs against the success-then-moves truth):
+
+| | training tasks | held-out tasks (zero-shot) | LIBERO-PRO positions (zero-shot) |
+|---|---|---|---|
+| states / moves / pairs | 112 / 784 / 1,268 | 48 / 336 / 569 | 112 / 784 / 596 |
+| the expert finishes after the probed move (success) | 0.74 | 0.68 | 0.41 |
+| *sensitivity:* imagined frame closer to its own move's outcome | 0.88 | 0.81 | 1.00 |
+| PSNR to its own / the other moves' outcomes / repeating the start frame (dB) | 22.5 / 21.3 / 22.4 | 22.1 / 21.4 / 22.3 | 25.2 / 23.3 / 24.9 |
+| predicted hand closer to its own outcome (error, own / other, cm) | 0.99 (1.4 / 7.5) | 0.99 (1.8 / 7.9) | 1.00 (0.8 / 13.7) |
+| goal object, when the move moved it (position error, own / other, cm) | 0.88 (3.2 / 9.2) | 0.87 (3.6 / 9.6) | – (first moves move nothing) |
+| *rewards (imagined / real outcome):* the value head | **0.73** | **0.68** | 0.79 |
+| value, then object, then reach (`pref_wam_value_reach`) | **0.73** | **0.69** | 0.82 |
+| object, then reach (`pref_wam_obj_reach`) | 0.61 / 0.63 | 0.64 / 0.66 | **0.87** / 0.89 |
+| object distance to its target (`pref_wam_obj`) | 0.55 / 0.57 | 0.58 / 0.58 | 0.49 / 0.50 |
+| success head | 0.51 | 0.48 | 0.73 |
+| `demo_patch` (DINOv3 per patch vs the demonstration's state where the expert's move ends) | 0.51 / 0.66 | 0.51 / 0.68 | – |
+| `action_align` (the move vs the true expert's; no outcome) | 0.72 | 0.69 | 0.92 |
+
+* **Go.** The WAM imagines the given move: its predicted hand is closer to that move's real outcome than to any
+  other move's 99–100% of the time, the moved object 87–88%, the frame 81–100%, on held-out tasks and LIBERO-PRO's
+  swapped scenes as on the training tasks. Rewards on its predicted state are within 0.02 of the same rewards on the
+  simulator's outcome.
+* **The pixels are its weak part:** imagined frames are no closer to the real outcome (PSNR) than the unchanged start
+  frame, and `demo_patch` on them is at chance (0.51), where on real outcomes it ranks 0.66–0.68 (0.85–0.88 against
+  the reference-distance truth). Rewards on the predicted state need no pixels.
+* **The value head ranks one-move pairs about as well as the true expert's move does** (0.73 / 0.68 against
+  `action_align`'s 0.72 / 0.69), and it is the only outcome reward that prefers a grasp to the same move without it
+  (expert vs other grip: 0.78 on the training tasks; object distance 0.43, object + reach 0.47): one move of grasping
+  never moves the object, so object-distance rewards cannot credit it (on Metaworld, one-step `pref_wam_obj` learned to
+  skip grasps: 0.89 / 0.35 → 0.24 / 0.23). On LIBERO-PRO's first moves (approaches from the benchmark start) reach
+  ranks best (0.87).
+* No outcome reward prefers the expert's move to the same move one and a half times as long (0.43–0.63 on the training
+  tasks): overshooting by 50% rarely costs the expert's finish anything.
+
+The arms (`configs/experiment/libero_wam.yaml`, one imagined move from recorded states of the training tasks'
+collected episodes, 48 groups of 8 per step, from the clone): **`pref_wam_value_reach`** (primary) and
+`pref_wam_obj_reach`; plain `pref_wam_obj` is not run.
+
+**One-step RL** (Qwen3.5-4B LoRA from the clone, GRPO, lr 2e-6; evaluation: 96 greedy episodes on the main set
+every 10 steps in the simulator, the straight-line controller executing the moves; run to the plateau rule):
+
+| step | `pref_wam_value_reach`: main | training tasks | held-out | `pref_wam_obj_reach`: main | training tasks | held-out |
+|---|---|---|---|---|---|---|
+| 0 (the clone) | 0.63 | 0.89 | 0.67 | 0.68 | 0.89 | 0.50 |
+| 40 | 0.58 | 0.82 | 0.67 | 0.26 | 0.39 | 0.17 |
+| 80 | 0.69 | – | – | 0.20 | – | – |
+| 120 (plateau) | 0.66 | 0.79 (step 100) | 0.58 (step 100) | 0.16 (step 110) | 0.32 (step 100) | 0.17 (step 100) |
+
+* **Value-first holds the clone's level and does not improve it** (main set 0.63 → 0.66 at the plateau, within the
+  ±0.05 of 96 episodes); **object-then-reach collapses** (0.68 → 0.16).
+* **Both learn to stop changing the gripper in imagination:** the share of imagined moves that open or close the
+  gripper falls from 0.25 to 0 by step 50–70 (in the simulator's evaluations it stays at 0.3, the clone's habit). A
+  one-move episode cannot show what a grasp is for, so even the value head's preference for grasping (0.78 in the
+  probe) is not enough once the policy finds moves the heads like more.
+* The multi-move variant (4 imagined moves per episode, `wam_max_turns=4`) was run by the coordinator; see the
+  records. These runs motivate the next WAM: the executor here is a straight line and the WAM imagines it, so neither
+  RL nor deployment gets a skilled low-level policy.
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
@@ -513,6 +608,45 @@ python scripts/flexpi_reward_probe.py judge --out runs/reward_probe --vllm_url h
 python -m vlmrl.flexpi.wam $FP --adapter wm_lora.pt --starts <starts> --value value.pt --port 8780 &
 python scripts/train.py experiment=libero_flexpi_wam env_kwargs.starts_dir=<starts> init_adapter=<clone> \
     reward=demo_patch eval_every=0 out_dir=runs/libero_flexpi_wam       # evaluate the checkpoints in the simulator after
+
+# our turn-level WAM (straight-line executor): data, VAE, WAM, the go / no-go probe, one-step RL
+python scripts/libero_wam_collect.py --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --out data/libero_wam/train \
+    --tasks libero_90:0-89 libero_spatial:0-6 libero_object:0-6 libero_goal:0-9 libero_10:0-9 --episodes 250 --workers 60
+python scripts/libero_wam_collect.py --meta --out data/libero_wam/tasks.json --tasks ...     # instruction, object, target
+python scripts/wam_train.py vae data='data/libero_wam/train/*.npz' out=runs/libero_wam/vae.pt vae.image_size=256
+python scripts/wam_train.py wam data='data/libero_wam/train/*.npz' vae=runs/libero_wam/vae.pt out=runs/libero_wam/wam \
+    model.d_model=768 model.depth=12 model.heads=12 model.value_head=true max_delta=15
+python scripts/libero_wam_probe.py --wam runs/libero_wam/wam/wam.pt --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> \
+    --set heldout --tasks libero_spatial:7-9 libero_object:7-9 --states 8 --out probe_heldout.json
+python -m vlmrl.flexpi.server $SRV --method straight --workers 28 --render-gpus 0,0,0,1 --port 8765 &
+python scripts/train.py experiment=libero_wam env_kwargs.wam_kwargs.checkpoint=runs/libero_wam/wam/wam.pt \
+    env_kwargs.dataset_kwargs.paths='data/libero_wam/train/libero_spatial_*.npz,...' \
+    env_kwargs.task_meta=data/libero_wam/tasks.json +env_kwargs.server_group=<run> init_adapter=<clone>
+
+# the deployed WAM (native chunks): traces, VAE, WAM, steering evals (go / no-go #1), imagination probe (#2), RL
+python scripts/libero_native_collect.py --source demos --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> \
+    --out data/libero_native/demos --tasks <training tasks> --demos 0-44 --workers 8 --gpus 0
+python scripts/libero_native_collect.py --source flexpi --traces '<episodes>/*.npz,<branches>/*.npz' ... --gpus none
+python scripts/libero_native_collect.py --source branch --branches 3 --branch-steps 48 ...      # world-model data
+python scripts/libero_native_collect.py --source play --demos 0-19 ...                          # world-model data
+python scripts/wam_train.py vae data='data/libero_native/demos/*.npz,data/libero_native/flexpi/*.npz' \
+    out=runs/libero_native/vae.pt vae.image_size=128
+python scripts/wam_train.py wam native=true data='data/libero_native/*/*.npz' vae=runs/libero_native/vae.pt \
+    out=runs/libero_native/wam chunk=16 goal_horizon=4 model.d_model=768 model.depth=12 model.heads=12 \
+    model.value_head=true steps=80000 cam_dropout=0.2 [latents_on_cpu=true max_gpu_gb=14]   # a shared GPU
+python scripts/flexpi_steer_eval.py reach $FP --libero-root <LIBERO-PRO> --wam runs/libero_native/wam/wam.pt \
+    --methods wam wam2d straight --suites libero_spatial libero_goal --tasks 0 1 2 3 4 5 6 --out reach.jsonl
+python scripts/flexpi_steer_eval.py waypoints $FP --wam ... --hdf5-dir <hdf5> --demo-start 45 --demos 2 \
+    --methods wam wam2d wampolicy straight --suite libero_spatial --tasks 0 1 2 3 4 5 6 7 8 9 --out wp.jsonl
+python scripts/flexpi_steer_eval.py scripted $FP --wam ... --source demo --suite libero_spatial_swap ...
+python scripts/libero_native_probe.py --wam runs/libero_native/wam/wam.pt --libero-root <LIBERO-PRO> \
+    --hdf5-dir <hdf5> --set heldout --tasks libero_spatial:7-9 libero_object:7-9 --states 6 --out probe.json
+python scripts/train.py experiment=libero_flexpi env_kwargs.reason=always env_kwargs.scene_notes=true \
+    max_new_tokens=256 bc_steps=60 steps=0 out_dir=runs/clone_reason_always           # arm A's clone (B: when_needed)
+python -m vlmrl.flexpi.server $SRV --method wam --wam runs/libero_native/wam/wam.pt --port 8766 &
+python scripts/train.py experiment=libero_native_wam env_kwargs.wam_kwargs.checkpoint=runs/libero_native/wam/wam.pt \
+    env_kwargs.dataset_kwargs.paths='data/libero_native/demos/*.npz' env_kwargs.task_meta=data/libero_wam/tasks.json \
+    env_kwargs.url=http://localhost:8766 env_kwargs.reason=always init_adapter=runs/clone_reason_always/ckpt_bc
 ```
 
 LIBERO-PRO: clone it and copy its Hugging Face `bddl_files` / `init_files` into `libero/libero/` (its README); pass the
