@@ -183,7 +183,8 @@ def run_task(job):
         tg = np.stack([to_world(m, eef(o0)) * 100.0 for m in moves.values()])
         proj = None if a["imagine"] == "none" else a["imagine"]
         end, info = imagine_moves(w, st0, tg, [libero_grip(m) for m in moves.values()],
-                                  a["trust_base"] if proj else "3d", a["tol_cm"], a["max_chunks"], project=proj)
+                                  a["trust_base"] if proj else "3d", a["tol_cm"], a["max_chunks"], project=proj,
+                                  track=a["track"])
         objs0 = ent()
         ref_out = real["expert"]                           # the second truth: distance to the expert move's outcome
         for j, kind in enumerate(moves):
@@ -286,6 +287,8 @@ def main():
     p.add_argument("--max-delta", type=float, default=15.0)
     p.add_argument("--max-steps", type=int, default=64, help="simulator steps per move")
     p.add_argument("--max-chunks", type=int, default=4, help="imagined chunks per move")
+    p.add_argument("--track", choices=["world", "plan"], default="world",
+                   help="imagination's hand for the loop's commands and stop: the imagined one, or the plan's")
     p.add_argument("--tol-cm", type=float, default=1.0)
     p.add_argument("--sample-steps", type=int, default=10)
     p.add_argument("--policy-steps", type=int, default=10)

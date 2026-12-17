@@ -186,6 +186,10 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     end2, info2 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
                                 max_chunks=2, project="trust", trace=tr)
     assert info2["chunks"].max() <= 3 and len(tr) >= 1 and all(len(t[0]) == len(t[1]) for t in tr)
+    # the loop closed on the plan (the chunks' displacement under the gain model): one projected chunk gets there
+    _, info3 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
+                             max_chunks=2, project="trust", track="plan")
+    assert info3["reached"].all() and info3["chunks"][1] == 1
     rt = NativeWAMRuntime(native_ckpt[0], device="cpu", policy_steps=2)
     reqs = [{**o, "prev": None} for o in obs[:2]] + [{**obs[2], "prev": (obs[0]["frames"], c[0])}]
     out = rt.chunks(reqs, ["x"] * 3, Steer(disp=np.full((3, 3), 0.05), n=np.full(3, 8), grip=np.ones(3), method="wam2d"))
