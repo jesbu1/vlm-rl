@@ -34,7 +34,7 @@ def _fp(a):
         add_paths(a.repo, a.libero_root)
         return NativeWAMRuntime(a.wam, policy_steps=a.wam_steps, seed=a.seed, no_wrist=a.wam_no_wrist,
                                 guidance=a.wam_guidance, trust_base=a.wam_trust_base, q=a.wam_q,
-                                q_guidance=a.wam_q_guidance)
+                                q_guidance=a.wam_q_guidance, fixed_noise=a.wam_fixed_noise)
     from vlmrl.flexpi.runtime import FlexPi
     return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
 
@@ -294,6 +294,7 @@ def main():
         s.add_argument("--wam-trust-base", default="none", help="wamtrust / wamproject: the policy projected (none / 3d)")
         s.add_argument("--wam-q", type=float, default=None, help="the advantage quantile asked for (adv_input WAMs)")
         s.add_argument("--wam-q-guidance", type=float, default=1.0)
+        s.add_argument("--wam-fixed-noise", action="store_true", help="the WAM policy from the same noise every chunk")
         s.add_argument("--demo-start", type=int, default=0, help="the first demonstration used (45: held out of "
                                                                  "the WAM's data)")
     sp = sub.choices["policy"]

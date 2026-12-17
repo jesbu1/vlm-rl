@@ -186,6 +186,11 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     end2, info2 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
                                 max_chunks=2, project="trust", trace=tr)
     assert info2["chunks"].max() <= 3 and len(tr) >= 1 and all(len(t[0]) == len(t[1]) for t in tr)
+    wf = NativeWAM(native_ckpt[0], device="cpu", sample_steps=2, policy_steps=2, fixed_noise=True)
+    sf = wf.init([obs[0]] * 2, ["put the thing 0 away"] * 2)
+    f1 = wf.policy(sf, np.full((2, 3), 5.0), np.zeros(2), "3d", project="trust")
+    f2 = wf.policy(sf[:1], np.full((1, 3), 5.0), np.zeros(1), "3d", project="trust")
+    assert np.array_equal(f1[0], f1[1]) and np.allclose(f1[0], f2[0], atol=1e-5)   # fixed noise: a function of the inputs
     # the loop closed on the plan (the chunks' displacement under the gain model): one projected chunk gets there
     _, info3 = imagine_moves(w, st, np.stack([s["state"][:3] for s in st]) + [3.0, 0.0, -2.0], [1.0, 0.0, -1.0],
                              max_chunks=2, project="trust", track="plan")

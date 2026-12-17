@@ -67,12 +67,15 @@ class NativeWAM:
 
     def __init__(self, checkpoint: str | dict, device: str | None = None, sample_steps: int = 10, policy_steps: int = 10,
                  seed: int = 0, batch: int = 256, no_wrist: bool = False, guidance: float = 1.0,
-                 q: float | None = None, q_guidance: float = 1.0):
+                 q: float | None = None, q_guidance: float = 1.0, fixed_noise: bool = False):
         """``no_wrist``: the cameras after the first zeroed in the input (as in training's ``cam_dropout``), to measure
         what the wrist camera adds. ``guidance``: classifier-free guidance on the steering input (``model.sample``).
         ``q``: the advantage quantile the policy is asked for (``adv_input`` models; e.g. 1.0), with classifier-free
-        ``q_guidance``."""
+        ``q_guidance``. ``fixed_noise``: every policy sample starts from the same noise (the deterministic sampler then
+        makes the chunk a function of its inputs: the executor in the simulator and in imagination draw the same
+        chunk from the same observation)."""
         self.no_wrist, self.guidance, self.q, self.q_guidance = no_wrist, guidance, q, q_guidance
+        self.fixed_noise, self.noise_seed, self._fixed = fixed_noise, seed, None
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False) if isinstance(checkpoint, str) else checkpoint
         self.dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.cfg = WAMConfig(**ck["model_cfg"])
@@ -147,6 +150,19 @@ class NativeWAM:
             return {}
         tok = [self.q, 1.0] if self.q >= 0 else [0.0, 0.0]
         return {"adv": torch.tensor([tok] * B, device=self.dev), "adv_guidance": self.q_guidance}
+
+    def _noise(self, B: int) -> dict:
+        """``fixed_noise``: the policy's starting action and observation noise, the same for every row and call."""
+        if not self.fixed_noise:
+            return {}
+        if self._fixed is None:
+            c, g = self.cfg, torch.Generator(device=self.dev).manual_seed(self.noise_seed)
+            cams = (c.cameras,) if c.cameras > 1 else ()
+            rnd = lambda *shape: torch.randn(shape, device=self.dev, generator=g)
+            self._fixed = (rnd(1, c.chunk, c.action_dim), rnd(1, *cams, c.latent_channels, c.latent_size, c.latent_size),
+                           rnd(1, c.state_dim))
+        a, z, s = (x.expand(B, *x.shape[1:]).clone() for x in self._fixed)
+        return {"action_init": a, "obs_noise": (z, s)}
 
     def _batch(self, states):
         hist = torch.stack([s["z"] for s in states])
@@ -256,7 +272,7 @@ class NativeWAM:
                 fn = self._projector(d, g, radius_cm if project == "trust" else None, seg)
             _, _, _, a = sample(self.model, self.ab, k, "policy", text, hist, past, st,
                                 generator=self.gen, target=t3, target2d=t2, guidance=self.guidance, x0_fn=fn,
-                                **self._adv(len(ss)))
+                                **self._adv(len(ss)), **self._noise(len(ss)))
             out.append((a * self.a_std + self.a_mean).cpu().numpy())
         a = np.concatenate(out).astype(np.float32)
         a[..., :6] = np.clip(a[..., :6], -1, 1)
@@ -356,13 +372,13 @@ class NativeWAMRuntime:
 
     def __init__(self, checkpoint: str | None, device: str | None = None, policy_steps: int = 10, seed: int = 0,
                  horizon: int | None = None, size: int | None = None, no_wrist: bool = False, guidance: float = 1.0,
-                 trust_base: str = "none", q: float | None = None, q_guidance: float = 1.0):
+                 trust_base: str = "none", q: float | None = None, q_guidance: float = 1.0, fixed_noise: bool = False):
         """``checkpoint=None``: inputs only (a simulator worker), with the model's ``horizon`` and frame ``size``.
         ``trust_base``: the policy the ``wamtrust`` / ``wamproject`` methods project (``none``: unsteered; ``3d``:
         steered toward the command too)."""
         self.trust_base = trust_base
         self.wam = NativeWAM(checkpoint, device=device, policy_steps=policy_steps, seed=seed, no_wrist=no_wrist,
-                             guidance=guidance, q=q, q_guidance=q_guidance) if checkpoint else None
+                             guidance=guidance, q=q, q_guidance=q_guidance, fixed_noise=fixed_noise) if checkpoint else None
         self.horizon = self.wam.H if self.wam else int(horizon)
         self.size = self.wam.size if self.wam else int(size)
 

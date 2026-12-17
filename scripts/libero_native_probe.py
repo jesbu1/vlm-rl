@@ -141,7 +141,7 @@ def run_task(job):
     suite, tid = job["suite"], job["task_id"]
     rng = np.random.default_rng(job["seed"])
     rt = NativeWAMRuntime(a["wam"], policy_steps=a["policy_steps"], seed=job["seed"], trust_base=a["trust_base"],
-                          q=a["q"], q_guidance=a["q_guidance"])
+                          q=a["q"], q_guidance=a["q_guidance"], fixed_noise=a["fixed_noise"])
     w = rt.wam
     w.sample_steps = a["sample_steps"]
     executor = rt
@@ -357,6 +357,8 @@ def main():
     p.add_argument("--trust-base", default="none", help="the policy projected by trust / project: none | 3d")
     p.add_argument("--q", type=float, default=None, help="the advantage quantile asked for (adv_input WAMs)")
     p.add_argument("--q-guidance", type=float, default=1.0)
+    p.add_argument("--fixed-noise", action="store_true",
+                   help="the WAM policy from the same noise every chunk (the real and the imagined executor alike)")
     p.add_argument("--finish-moves", type=int, default=15)
     p.add_argument("--max-delta", type=float, default=15.0)
     p.add_argument("--max-steps", type=int, default=64, help="simulator steps per move")
