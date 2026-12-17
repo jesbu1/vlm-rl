@@ -232,7 +232,18 @@ def main():
             if res is not None:                  # groups are numbered per collection directory: made unique
                 res[1]["group"] = dirs[os.path.dirname(os.path.abspath(path))] * 1_000_000 + res[1]["group"]
                 by_task[res[1]["env_name"]].append(res)
+    sizes = defaultdict(int)                     # whole counterfactual groups only: every state keeps all its branches
+    for items in by_task.values():
+        for _, e in items:
+            sizes[e["group"]] += 1
+    full = max(set(sizes.values()), key=list(sizes.values()).count) if sizes else 0
+    dropped = 0
+    for task in list(by_task):
+        keep = [it for it in by_task[task] if it[1]["group"] < 0 or sizes[it[1]["group"]] >= full]
+        dropped += len(by_task[task]) - len(keep)
+        by_task[task] = keep
     summary = {"traces_in": len(paths), "traces_out": 0, "rows": 0, "shards": 0, "contact_rows": 0, "moved_rows": 0,
+               "group_size": full, "dropped_incomplete": dropped, "states": sum(1 for g, n in sizes.items() if n >= full),
                "per_task": {}}
     for task, items in sorted(by_task.items()):
         suite, tid = task.split(":")
