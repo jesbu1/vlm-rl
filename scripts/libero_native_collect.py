@@ -333,15 +333,19 @@ def run_wammoves(job):
     from libero_wam_collect import Expert
     from libero_wam_probe import MOVES, perturb
 
-    from vlmrl.flexpi.libero_sim import Mover, close_env, eef, libero_task, restore, snapshot, waypoints
+    from vlmrl.flexpi.libero_sim import Mover, close_env, eef, restore, snapshot, waypoints
     from vlmrl.flexpi.server import VLM_TO_WORLD, budget
-    from vlmrl.wam.native import NativeTrace
+    from vlmrl.wam.native import SIZE, NativeTrace
     from vlmrl.wam.native_wam import NativeWAMRuntime
     rng = np.random.default_rng(job["seed"])
     suite, tid = job["suite"], job["task_id"]
     rt = NativeWAMRuntime(job["wam"], policy_steps=10, seed=job["seed"])
-    env, text, _ = libero_task(suite, tid, job["seed"], hard_reset=False, domain=job.get("domain"))
+    env, text, _ = native_env(suite, tid, job["seed"], domain=job.get("domain"))
     names = goal_entities(env)
+    observe = rt.inputs_from_libero                     # no camera observations at every step: the WAM's frames
+    render = lambda c: np.asarray(env.env.sim.render(width=2 * SIZE, height=2 * SIZE, camera_name=c))   # rendered
+    rt.inputs_from_libero = lambda obs, e: observe({**obs, "agentview_image": render("agentview"),     # per chunk
+                                                    "robot0_eye_in_hand_image": render("robot0_eye_in_hand")}, e)
     task = benchmark.get_benchmark_dict()[suite]().get_task(tid)
     with h5py.File(os.path.join(job["hdf5_dir"], suite, f"{task.name}_demo.hdf5")) as f:
         ks = sorted(f["data"].keys(), key=lambda s: int(s.split("_")[1]))
