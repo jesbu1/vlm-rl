@@ -1,6 +1,6 @@
 # Handoff: VLM RL on Metaworld (ML10 / ML45)
 
-State as of 2026-12-15 (runs in progress: see "Running now"). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
+State as of 2026-12-17 (runs in progress: see "Running now"). Read this first, then [`reports/vlmrl_results.pdf`](reports/vlmrl_results.pdf), which has every
 result with figures and the reasoning behind each decision. The [docs site](docs/index.md) (`mkdocs serve`) explains the
 code.
 
@@ -10,6 +10,9 @@ code.
   (WAM), RL-trained offline inside the same WAM it is deployed with. Stages with exit tests: the WAM we deploy (a
   steered policy that imagines its own steered execution), RL in imagination that improves the real policy, the core
   experiment (RL in imagination vs sim-to-real under a target-domain gap, visual first), the steering interface, scale.
+  **Where Stage 0 stands (2026-12-17):** no WAM passes yet. Flex-π cannot imagine its own steered execution,
+  Cosmos3-Edge does not zero-shot, and our own native WAM imagines contact outcomes given the real chunks but not in its
+  closed loop, while its steered policy still fails the task-success test (details below).
 
 - **Goal:** get a VLM policy to work on Metaworld **ML10 / ML45** with as little engineering as possible: no per-task
   code, only levers that apply to every task.
@@ -22,7 +25,8 @@ code.
 - **PEAR's checkpoint transfers best, untrained.** `mit-han-lab/Qwen3.8-27B-PEAR` with the same interface (object + goal,
   history, camera axes, scene notes; thinking): zero-shot ML10 held-out 0.50 at low reasoning effort and **0.67 at
   xhigh** (30 episodes; 0.37 on 100 at low), ML45 held-out 0.28–0.34, with lower training-task success than our clones
-  (0.24–0.43). RL from it on ML10 / ML45 runs on 4-GPU L40S lanes (no H100s needed; see "Running things"). PDF section
+  (0.24–0.43). RL from it on ML10 / ML45 runs on 4-GPU L40S lanes (no H100s needed; see "Running things"): ML10
+  converged at 0.60 / 0.38; ML45 was stopped on Dec 15 at 0.54 / 0.56 (step 220, 100 + 100 episodes). PDF section
   "Starting from PEAR's checkpoint".
 - **A world-action model (WAM) stands in for the simulator.** `vlmrl/wam` (`docs/wam.md`): a 40M-parameter latent
   diffusion WAM after Cosmo's small WAM, one move per call, trained on the scripted experts with noise. As a policy in
@@ -45,16 +49,55 @@ code.
   Qwen3.5-4B, object positions in the text, GRPO from a demo-waypoint clone, 90 steps): main set 0.64 → 0.78, LIBERO-PLUS
   0.75 → 0.95; against Flex-π alone (0.71 / 0.94) it wins only under LIBERO-PRO's position swaps (0.59 vs 0.07). The
   training ran on a server with four bugs (garbled frames, dropped objects, render noise after evictions, the original
-  instruction on the paraphrase suite), all fixed; only the final evals are clean. **Flex-π as a world model: no-go.**
-  The released checkpoint ignores given actions; a LoRA fine-tune (two conditioning paths, ~11.7k samples incl.
-  counterfactual branches) still imagines nearly the same future for any chunk.
-- **Our own WAM on LIBERO works as a world model** (`env=libero_wam`, `configs/experiment/libero_wam.yaml`, PDF section
-  "Our own WAM on LIBERO"). `vlmrl/wam` at 132M with a value head, trained on 31,000 simulator episodes over 124 tasks
-  (expert with noise, counterfactual moves, half play; held-out tasks, LIBERO-PRO and LIBERO-PLUS excluded), every move
-  executed by the straight-line controller (no Flex-π). It imagines the given move on training, held-out and LIBERO-PRO
-  states (predicted hand closer to its own move's real outcome 0.99, goal object 0.87–0.88), and its value-first reward
-  (`pref_wam_value_reach`) ranks moves 0.69–0.82, as well as imitating the true expert. Pixels are weak (level with
-  copying the frame). One-move offline VLM-RL through it is running (see "Running now").
+  instruction on the paraphrase suite), all fixed; only the final evals are clean. **Flex-π as a world model: no-go,
+  both ways tried.** The released checkpoint ignores given actions, and a LoRA fine-tune (two conditioning paths,
+  ~11.7k samples incl. counterfactual branches) still imagines nearly the same future for any chunk. Taught to imagine
+  its own `trust` execution of a command (command features, command maps or a goal slot, LoRA, a pair loss; ~240 L40S
+  GPU-hours), the imagined hand follows the command only on training states and only with a high-noise video schedule
+  (own-closer 0.62–0.68, bar 0.8), not on held-out states (own-vs-other loss gap ≤ 0.5%). **`trust` stays** the
+  baseline controller and the executor when another model imagines. For that (and for distillation, below): **24,000
+  `trust` branches** from 4,000 demonstration states (libero_spatial / libero_object tasks 0–6, demonstrations 0–44,
+  six commands each; gripper–object contact in 0.55 of rows, an object moved > 1 cm in 0.61 of traces), in the native
+  WAM's shard format (`scripts/flexpi_native.py`).
+- **NVIDIA Cosmos3-Edge (4B) as the WAM: zero-shot no-go** (`docs/environments/libero.md`, "Cosmos3-Edge"). Its LIBERO
+  action slot is untrained; through its DROID Franka domain with a fitted action frame, the imagined wrist view follows
+  the move (own-closer 0.74–0.75 over 648 counterfactual branches on training, held-out and LIBERO-PRO states; bar
+  0.8), the agentview, sideview, tracked hand and tracked object do not (0.51–0.61), and the gripper is not imagined
+  (0.52). A fine-tune would mean teaching it a new embodiment at NVIDIA's recipe scale (16 GPUs); not started.
+- **Our own turn-level WAM on LIBERO imagines given moves, but RL through it does not improve the policy**
+  (`env=libero_wam`, `configs/experiment/libero_wam.yaml`, PDF section "Our own WAM on LIBERO"). `vlmrl/wam` at 132M
+  with a value head, trained on 31,000 simulator episodes over 124 tasks (expert with noise, counterfactual moves, half
+  play; held-out tasks, LIBERO-PRO and LIBERO-PLUS excluded), every move executed by the straight-line controller (no
+  Flex-π). It imagines the given move on training, held-out and LIBERO-PRO states (predicted hand closer to its own
+  move's real outcome 0.99, goal object 0.87–0.88), and its value-first reward (`pref_wam_value_reach`) ranks moves
+  0.69–0.82, as well as imitating the true expert. One-move offline VLM-RL through it: value-first holds the clone
+  (main set 0.63 → 0.66 at the plateau, 96 episodes per eval), object-then-reach collapses (0.68 → 0.16). With 4
+  imagined moves per episode both collapse by exploiting the WAM, toggling the gripper (value-first 0.67 → 0.45 by step
+  55; object-then-reach 0.69 at step 20 → 0.01–0.05). The straight-line WAM line is closed.
+- **The WAM we deploy: no go yet after five rounds** (`vlmrl/wam` on native 20 Hz chunks; one network that is both the
+  steered policy and the imaginer of its own steered execution; `docs/environments/libero.md`, "The WAM we deploy";
+  table of rounds in the PDF). #1, the steered policy, fails: `trust`-steered demonstration waypoints at most 0.65
+  (20 episodes; bar 0.9, Flex-π `trust` 0.95), LIBERO-PRO swaps at most 0.40 / 0.50 (bar 0.7). #2, imagination: given
+  the real executed chunks, the world model now tells the commands' contact outcomes apart (own-closer 0.85 on held-out
+  tasks, 0.77–0.79 on training tasks), but its closed loop does not (about 0.61 held out): the imagined executor's
+  later chunks come from imagined frames and drift. Advantage conditioning broke the unsteered prior (0.53 → about
+  0.2: every chunk became a policy label). Next (running): distil Flex-π `trust`'s execution into the steered policy,
+  then policy self-forcing.
+- **Mid-training the steering VLM, round 1** (`docs/training/midtraining.md`; Qwen3.5-4B on LIBERO, straight-line
+  executor, 181 of 185 GPU-hours). **Answer-only mid-training on the 122 training tasks, then the usual clone (M1a), is
+  best:** main set 0.67 (192 episodes), domain R 0.57 (192), LIBERO-PLUS 0.70 (96), against 0.60 / 0.56 / 0.68 for
+  the same clone without mid-training and 0.58 / 0.48 / 0.58 for the recipe clone on the same stack. **Templated motion
+  reasoning in the reply hurts** (0.16–0.34 on the main set): rationales learned from successful episodes claim a hold
+  in about 40% of the turns where nothing is held, so missed grasps are narrated as successes. Perception targets bias
+  yes / no answers to "No." (RoboSpatial 0.31–0.34 after stage A vs the base's 0.47); CV-Bench shows no forgetting.
+  Image-only clones fail (0.00–0.05). **The serving stack matters:** the vLLM nightly that Molmo3 needs costs the recipe
+  clone 0.06 on the main set and 0.16 on LIBERO-PLUS (different GDN prefill kernels and prefix caching; greedy vLLM is
+  not batch-invariant: the same adapter scored 0.54 and 0.49); pins proposed (`gdn_prefill_backend=triton`, no prefix
+  caching, `VLLM_BATCH_INVARIANT=1`), not yet verified.
+- **A robot-pretrained backbone does not help: Ora-BF16 closed.** Amazon FAR's Ora-BF16 (Qwen3.5-9B mid-trained on
+  robot experience) in the 9B recipes on ML10: the object-and-goal clone 0.84 / 0.28 after cloning and 0.88 / 0.22 at
+  RL step 60 (Qwen3.5-9B: 0.85 / 0.38 and 0.92 / 0.31; 200 + 100 episodes); RL with short reasoning from the base
+  0.14 / 0.18 at step 60 (Qwen3.5-9B 0.20 / 0.33; 100 + 100). Qwen3.5 stays the backbone.
 - **Before that (image only):** cloning reached 0.73 on ML45's training tasks and 0.69 on ML10's, but held-out tasks
   stayed low. The best ML45 clone scores 0.12 on its 5 held-out tasks, and only on tasks that
   look like training tasks (door-lock, door-unlock). ML10's held-out tasks are ~0 for every cloned policy. The clones do
@@ -106,9 +149,11 @@ code.
   (answer-only clones: 0.04). It did **not** hold: at step 40 door-close was back to 0.04 while the training tasks kept
   improving. The reasoning still read the instruction correctly, but the moves drifted toward the training tasks'.
   Making such transfer stick is open.
-- **Policy code (X-as-Policies) transfers too.** A code writer writes a `class Program` per task that drives the simulator through move / gripper primitives, reading the object's and goal's positions ([docs/harness/x_as_policies.md](docs/harness/x_as_policies.md), `env=xap_metaworld`). Zero-shot Qwen3.5-27B: ML10 0.52 / 0.50, ML45 0.41 / 0.46; one hand-written 10-line generic program (grab the object, carry it to the goal) 0.70 / 0.61. GRPO on the program writer (one program per rollout): Qwen3.5-9B 0.12 / 0.19 → 0.67 / 0.57 (converged), Qwen3.5-27B 0.51 / 0.56 → 0.95 / 0.74 at step 240 (running), by converging on programs like that generic one. With ASPIRE's harness and a skill library (`env=metaworld_code`) RL takes a 9B writer to 0.97 / 0.79 once regularised (lr 2e-6 or KL 0.05; at lr 1e-5 held-out peaks at 0.82 and decays to 0.57). Code as policy is a baseline only, not the project's direction.
+- **Policy code (X-as-Policies) transfers too.** A code writer writes a `class Program` per task that drives the simulator through move / gripper primitives, reading the object's and goal's positions ([docs/harness/x_as_policies.md](docs/harness/x_as_policies.md), `env=xap_metaworld`). Zero-shot Qwen3.5-27B: ML10 0.52 / 0.50, ML45 0.41 / 0.46; one hand-written 10-line generic program (grab the object, carry it to the goal) 0.70 / 0.61. GRPO on the program writer (one program per rollout): Qwen3.5-9B 0.12 / 0.19 → 0.67 / 0.57 (converged), Qwen3.5-27B 0.51 / 0.56 → 0.96 / 0.77 at step 270 (stopped on Dec 15, held-out still rising), by converging on programs like that generic one. With ASPIRE's harness and a skill library (`env=metaworld_code`) RL takes a 9B writer to 0.97 / 0.79 once regularised (lr 2e-6 or KL 0.05; at lr 1e-5 held-out peaks at 0.82 and decays to 0.57). Code as policy is a baseline only, not the project's direction.
 - **Protocol: held-out tasks are zero-shot.** No adaptation phase on the held-out tasks (no RL or cloning on them),
-  by the project owner's decision; every held-out number here and in the PDF is zero-shot.
+  by the project owner's decision; every held-out number here and in the PDF is zero-shot. On LIBERO the held-out
+  tasks (libero_spatial / libero_object 7–9), LIBERO-PRO and LIBERO-PLUS are zero-shot too: never in any policy's or
+  WAM's training data.
 
 ## The system in one paragraph
 
@@ -131,6 +176,8 @@ interface and fine-tunes on its replies before RL.
 | `vlmrl/rewards.py` | `pref_mw_obj`, `pref_mw` and the preference machinery; `action_align`, `pref_vlm_judge` (for imagined rollouts) |
 | `vlmrl/wam/`, `vlmrl/envs/metaworld_wam.py` | the Metaworld world-action model (data, training, adapter, evals) and the env that runs VLM-RL through it |
 | `vlmrl/flexpi/`, `vlmrl/envs/libero.py`, `vlmrl/envs/libero_wam.py`, `vlmrl/envs/remote.py` | Flex-π (LIBERO): runtime, chunk steering, simulator moves, HTTP server, the one-step world-model server (`wam.py`); `env=libero`, `env=libero_wam`; generic remote `VecEnv` / WAM client |
+| `vlmrl/wam/native.py`, `vlmrl/wam/native_wam.py` | the deployed LIBERO WAM on native chunks: model inputs, steering, the executor and its imagination (`imagine_moves`) |
+| `vlmrl/midtrain/`, `vlmrl/cosmos/` | mid-training data (motion rationales, perception targets, recovery relabels); the Cosmos3-Edge probe |
 | `vlmrl/policy.py`, `vlmrl/vllm_client.py` | the HF trainer policy (LoRA / full) and the vLLM rollout client |
 | `configs/experiment/metaworld_ml{1,10,45}.yaml` | benchmark presets (eval sets and sizes) |
 | `configs/sweeps/metaworld_recipe.yaml` | **the recipe** (all current defaults, with the evidence for each in its header) |
@@ -250,7 +297,7 @@ and so are `secret_env` (e.g. `WANDB_API_KEY`), copied from your shell at submit
 | `temperature` | 1.0 from a clone, 1.2 from scratch | a clone already explores; from scratch, low-entropy models never vary their moves |
 | `loss_agg` | `traj_mean` | token-mean collapsed small models (failed episodes carry most tokens) |
 | `adv_min` | unset | positive-only advantages reinforce above-average *failures* and hurt ML10 |
-| `adv_mode` | `zscore` (GRPO) | `reinforce_pp` (REINFORCE++-baseline: one std over the batch) performed the same from clones at lr 2e-6 (ML10 0.64 vs 0.63, ML45 0.53 vs 0.52 on training tasks) |
+| `adv_mode` | `zscore` (GRPO) | `reinforce_pp` (REINFORCE++-baseline: one std over the batch) performed the same from clones at lr 2e-6 (ML10 0.64 vs 0.63, ML45 0.53 vs 0.52 on training tasks); Dr. GRPO (`center` + `token_mean`) from the ML10 object-and-goal clone transfers worse: 0.96 / 0.30 at lr 2e-6 and 0.98 / 0.23 at lr 6e-6 at step 120 (200 + 100 episodes) vs GRPO's converged 0.99 / 0.38 |
 | DAgger | don't | the experts are threshold state machines; their labels in the clone's own states contradict each other |
 | native thinking | don't | Qwen3.5-4B's thinking loops and never closes within 4096 tokens (87% invalid) |
 
@@ -280,17 +327,20 @@ and so are `secret_env` (e.g. `WANDB_API_KEY`), copied from your shell at submit
   `git pull --rebase` before pushing; never force-push. The repo is public: keep account IDs, bucket names and keys out of
   committed files (they belong in `configs/sagemaker/local*.yaml`).
 
-## Running now (2026-12-15)
+## Running now (2026-12-17)
 
 | Run | What it tests | Where it stood |
 |---|---|---|
-| `vlmrl-rlpear-low-ml45`, `-adapt-low-ml45`, `-medium-ml45` | RL from PEAR's 27B checkpoint on ML45 (uniform task sampling; adaptive sampling and medium effort continued from step 100) | 0.54 / 0.56 at step 220; 0.50 / 0.50 at 110; 0.49 / 0.48 at 100 (all flat and noisy). ML10 low converged at 0.60 / 0.38 |
-| `xap-rl-q35-27b-ml10` | RL on a 27B code writer (X-as-Policies) | 0.51 / 0.56 → 0.95 / 0.74 at step 240, held-out still rising |
-| `vlmrl-rlthink-q35-9b-ml10` | RL from Qwen3.5-9B with native thinking capped at 4096 tokens | unfinished replies 0.98 → 0.08; 0.34 / 0.27 at step 100, slowly rising |
-| `lwam_value_reach`, `lwam_obj_reach` (puget) | one-move offline VLM-RL through our LIBERO WAM, rewards `pref_wam_value_reach` / `pref_wam_obj_reach`, evaluated in the simulator with the straight-line controller | step 0 (the clone): main set 0.63 / 0.68; at step 10 `obj_reach` 0.61 (training 0.82), with fewer grip changes in rollouts (0.31 → 0.25): watch for grasp-skipping |
+| The deployed WAM's next rounds (puget, one GPU; chained) | (1) distillation: Flex-π's 24,000 `trust` branches as steered-policy labels (`split_batch` + `distill_rows`; the unsteered prior on its own labels), so one model executes like `trust` and imagines its own execution; (2) policy self-forcing (`p_rollout_policy`: policy samples conditioned on the model's own rollout) from the better of the distilled model and cf2; each followed by go / no-go #1 and #2 | the last finished round, cf2 (+ the trust branches as world data): #1 `trust` waypoints 0.375, unsteered 0.50, LIBERO-PRO swaps 0.40 / 0.50; #2 contact own-closer 0.58 / 0.61 closed loop, 0.79 / 0.85 given the real chunks (training / held-out) |
+| Mid-training round 2 (proposed; **awaits the project owner's approval**, nothing submitted) | the pinned-stack check (~3 GPU-hours), pinned re-evaluations of the key arms (~8), the cut arms (M1, M1-img, M0-answer-img), the M1a-when-needed clone (reasoning only at decision points, recovery relabels), then GRPO from M1a and M1a-when-needed with M0-answer as the control (~60); about 80 GPU-hours in all | round 1 final (`docs/training/midtraining.md`): M1a 0.67 / 0.57 / 0.70 (main / R / LIBERO-PLUS) |
 
-All are checked against the plateau rule (training and held-out 3-eval means no higher than 60 steps earlier + 0.02,
-after step 120) and stopped when it holds.
+Stopped since the last handoff: RL from PEAR on ML45 (low effort 0.54 / 0.56 at step 220; adaptive sampling 0.55 / 0.57
+at 120; medium effort 0.53 / 0.45 at 110), the 27B X-as-Policies writer (0.96 / 0.77 at step 270) and RL from the 9B
+with native thinking (0.22 / 0.24 at step 120, 0.34 / 0.27 at 100), on Dec 15 to free capacity (100 + 100 episodes each);
+the Dr. GRPO pair and the Ora-BF16 pair (results above); the four turn-level LIBERO WAM RL runs (results above).
+
+RL runs are checked against the plateau rule (training and held-out 3-eval means no higher than 60 steps earlier +
+0.02, after step 120) and stopped when it holds.
 
 ## State at handoff (2026-11-24)
 
