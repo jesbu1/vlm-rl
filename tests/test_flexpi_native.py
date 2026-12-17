@@ -23,11 +23,12 @@ def _cams():
 
 
 def _trace(path, T=10):
-    names = np.array(["akita_black_bowl_1", "plate_1", "wooden_cabinet_1"])
-    pos0 = np.array([[0.1, 0.0, 0.0], [0.0, 0.2, 0.0], [0.3, 0.3, 0.0]], np.float32)
+    names = np.array(["akita_black_bowl_1", "plate_1", "wooden_cabinet_1", "main_table_plate_region",
+                      "wooden_cabinet_1_top_region"])
+    pos0 = np.array([[0.1, 0.0, 0.0], [0.0, 0.2, 0.0], [0.3, 0.3, 0.0], [0.0, 0.2, 0.0], [0.3, 0.3, 0.2]], np.float32)
     pos = np.repeat(pos0[None], T, 0)
     pos[6:, 0] += [0.0, 0.0, 0.05]                          # the bowl is lifted from step 7 on
-    contact = np.zeros((T, 3), bool)
+    contact = np.zeros((T, 5), bool)
     contact[5:, 0] = True
     frame_t = np.arange(0, T + 1, 4)[:T // 4 + 1]
     nf = len(frame_t)
@@ -40,7 +41,7 @@ def _trace(path, T=10):
                         action=np.random.default_rng(0).uniform(-1, 1, (T, 7)).astype(np.float32), state=state,
                         frame_t=frame_t, agentview=np.zeros((nf, 256, 256, 3), np.uint8) + 50,
                         wrist=np.zeros((nf, 256, 256, 3), np.uint8) + 90, success=np.r_[np.zeros(T - 1), 1].astype(bool),
-                        scene_names=names, goal_names=np.array(["akita_black_bowl_1", "plate_1"]),
+                        scene_names=names, goal_names=np.array(["akita_black_bowl_1", "main_table_plate_region"]),
                         movable_names=np.array(["akita_black_bowl_1", "plate_1"]), scene_pos0=pos0, scene_pos=pos,
                         contact=contact)
 
@@ -70,4 +71,4 @@ def test_convert_and_shard(tmp_path):
     x = fn.load_extras(out)
     assert x["objects_all"].shape == (2 * n, fn.K_MAX, 3) and np.isnan(x["objects_all"][:, 3:]).all()
     assert x["contact"].shape == (2 * n, 4, fn.K_MAX) and x["ep_moves"].shape == (2, fn.M_MAX, 4)
-    assert list(x["ep_object_names"])[0].split("|")[0] == "akita_black_bowl_1"
+    assert list(x["ep_object_names"])[0].split("|") == ["akita_black_bowl_1", "plate_1", "wooden_cabinet_1"]

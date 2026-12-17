@@ -76,6 +76,19 @@ def eef_px(cam: dict, eef_m: np.ndarray) -> np.ndarray:
     return (project(eef_m, cam["K"], cam["cam_to_world"]) / float(cam["size"])).astype(np.float32)
 
 
+def physical(names: list[str], movable: set) -> list[int]:
+    """The entities with a body of their own: LIBERO's objects and fixtures, not its regions and sites (a region of
+    the table, ``main_table_*``; a fixture's sub-site, ``<fixture>_<part>``; anything ``*_region``)."""
+    keep = []
+    for k, n in enumerate(names):
+        if n in movable:
+            keep.append(k)
+        elif not (n.startswith("main_table") or "_region" in n
+                  or any(n != m and n.startswith(m + "_") for m in names)):
+            keep.append(k)
+    return keep
+
+
 def convert(path: str, cams: dict, movable: set | None = None):
     """One recorded trace -> (per-row dict, per-episode dict), or None if it has no whole block."""
     with np.load(path, allow_pickle=False) as f:
@@ -88,17 +101,23 @@ def convert(path: str, cams: dict, movable: set | None = None):
     suite = str(z["suite"])
     cam = cams[suite] if suite in cams else cams["_".join(suite.split("_")[:2])]
     st = np.asarray(z["state"], np.float64)[rows]
-    names = [str(x) for x in z.get("scene_names", [])]
+    all_names = [str(x) for x in z.get("scene_names", [])]
+    K0 = len(all_names)
+    pos0_all = np.asarray(z.get("scene_pos0", np.full((K0, 3), np.nan)), np.float32).reshape(K0, 3)
+    pos_all = np.asarray(z.get("scene_pos", np.zeros((0, K0, 3))), np.float32).reshape(-1, K0, 3)
+    con_all = np.asarray(z.get("contact", np.zeros((0, K0), bool)), bool).reshape(-1, K0)
+    mov_names = {str(x) for x in z.get("movable_names", [])}
+    keep = physical(all_names, mov_names)                  # objects and fixtures (regions are not bodies)
+    names = [all_names[k] for k in keep]
     K = len(names)
-    pos0 = np.asarray(z.get("scene_pos0", np.full((K, 3), np.nan)), np.float32).reshape(K, 3)
-    pos = np.asarray(z.get("scene_pos", np.zeros((0, K, 3))), np.float32).reshape(-1, K, 3)
-    con = np.asarray(z.get("contact", np.zeros((0, K), bool)), bool).reshape(-1, K)
+    pos0, pos, con = pos0_all[keep], pos_all[:, keep], con_all[:, keep]
+    goal_at = lambda t, g: (pos0_all if t == 0 else pos_all[t - 1])[g]   # the goal's target may be a region
     T = len(act)
     at_step = lambda t: pos0 if t == 0 else pos[t - 1]                      # entities after native step t
     goal = [str(x) for x in z.get("goal_names", [])] + ["", ""]
-    gi = [names.index(g) if g in names else None for g in goal[:2]]
-    if movable is None and "movable_names" in z and len(z["movable_names"]):
-        movable = {str(x) for x in z["movable_names"]}                     # LIBERO's objects (not its fixtures)
+    gi = [all_names.index(g) if g in all_names else None for g in goal[:2]]
+    if movable is None and mov_names:
+        movable = mov_names                                                # LIBERO's objects (not its fixtures)
     mov = [k for k, nm in enumerate(names) if (movable is None or nm in movable)]
     if movable is None:                                                     # movable: the entities that ever moved
         span = np.nanmax(np.r_[pos0[None], pos], 0) - np.nanmin(np.r_[pos0[None], pos], 0) if K else np.zeros((0, 3))
@@ -119,7 +138,7 @@ def convert(path: str, cams: dict, movable: set | None = None):
         r["objects_all"][j] = at_step(int(t)) * 100
         for q, g in enumerate(gi):
             if g is not None:
-                r["objects"][j, q] = at_step(int(t))[g] * 100
+                r["objects"][j, q] = goal_at(int(t), g) * 100
         for b in range(BLOCK):
             if t + b < T:
                 r["actions"][j, b] = act[t + b]
