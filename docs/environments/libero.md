@@ -31,6 +31,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | Task success from the same commands | `trust` ≈ Flex-π's own policy in distribution (demonstration waypoints 0.95 vs 1.00; straight line 0.80) and the best under LIBERO-PRO's position swaps (0.70 / 0.80 vs straight 0.50 / 0.40 and Flex-π alone 0.10 / 0.00); hard projection (`project`) is no better than the straight line |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
 | World model (LoRA fine-tune for action conditioning) | no-go: imagined frames for different chunks differ by 1.1 mean abs pixels (real outcomes: 12.3), no closer to their own outcome (PSNR 19.62 vs 19.68 dB) |
+| NVIDIA Cosmos3-Edge as the world model (zero-shot; *Cosmos3-Edge* below) | no-go: through its DROID Franka domain with a fitted action frame, the imagined wrist view is closer to its own move's outcome in 0.74–0.75 of pairs, the agentview, sideview, tracked hand and tracked object in 0.51–0.61, contact moves no better (648 branches, training / held-out / LIBERO-PRO) |
 | One-move rewards on real outcomes (1,320 move pairs) | similarity to the demonstration's reference state 0.92 (per patch), depth 0.84, `action_align` 0.67, the demonstration's final frame 0.58, VLM judges 0.50 |
 | Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.78 (Flex-π alone 0.71); LIBERO-PRO position swaps 0.41 → 0.59 (Flex-π 0.07); LIBERO-PLUS: 0.75 → 0.95 (Flex-π 0.94) |
 
@@ -531,6 +532,154 @@ every 10 steps in the simulator, the straight-line controller executing the move
 * The multi-move variant (4 imagined moves per episode, `wam_max_turns=4`) was run by the coordinator; see the
   records. These runs motivate the next WAM: the executor here is a straight line and the WAM imagines it, so neither
   RL nor deployment gets a skilled low-level policy.
+
+## Cosmos3-Edge as the world-action model
+
+[NVIDIA Cosmos3-Edge](https://huggingface.co/nvidia/Cosmos3-Edge) is the fallback track for the deployed WAM: a 4B
+Mixture-of-Transformers (an autoregressive text tower and a diffusion tower over Wan-2.2 VAE latents and action
+tokens) that does action-conditioned forward dynamics, inverse dynamics and (post-trained) policy generation, with
+DROID / Franka among its embodiments (OpenMDW-1.1). The question here (phase 1, the go / no-go): **zero-shot, does it
+imagine the outcome of the actions it is given on LIBERO?** Go: the imagined future closer to its own branch's real
+outcome than to the other branches' in at least 0.8 of cases, and clearly above chance on contact moves.
+
+**Result: no-go zero-shot.** Its LIBERO action slot is untrained, so LIBERO goes through the DROID Franka domain.
+Once the action frame is the one its own inverse dynamics reads LIBERO in, it imagines the given hand motion **in the
+wrist view** (own-closer 0.74 on training tasks, 0.74 held out, 0.75 under LIBERO-PRO's swaps; 648 branches), but
+**not in the third-person views**: agentview and sideview 0.52–0.58, the tracked hand 0.57–0.61, the tracked object
+0.51–0.53, and contact moves no better (wrist 0.68–0.74). It does not imagine the gripper either (a move against the
+same move with the other grip: 0.52). Even on DROID, its training embodiment, only its wrist view follows the
+actions.
+
+### How LIBERO actions reach the model
+
+* **Its LIBERO domain is untrained.** Cosmos3 has one action projection per embodiment domain
+  (`action_proj_in` / `action_proj_out`, 32 slots). In the released checkpoint the LIBERO slot (5) has zero bias and
+  initialization-level weights, like the unused slots; trained slots: AV (1), camera pose (2), hand pose (3), UMI (6),
+  Bridge (7), DROID / RoboMIND-Franka (8), dual Franka (12), UR (13), AgiBot (15), Fractal (20). (cosmos-framework
+  ships a LIBERO loader and policy fine-tuning recipes for it, but the base model never learned it.)
+* **So LIBERO goes through the DROID Franka domain** (`droid_lerobot`), with its rows as cosmos-framework's
+  `DROIDLeRobotDataset` builds them (`vlmrl/cosmos/actions.py`): the end-effector pose at 15 fps (LIBERO's 20 Hz hand
+  poses interpolated), post-rotated into an OpenCV-style frame, per-frame deltas `T_i^-1 T_{i+1}` (translation, rot6d),
+  the gripper (1 open, 0 closed), quantile-normalized with DROID's statistics and clamped; chunks of 16 actions
+  (17 frames), two chunks chained autoregressively for a 44-step move. The conditioning frame is DROID's
+  `concat_view` (`vlmrl/cosmos/canvas.py`): the wrist camera on top (640 x 352), the agentview and LIBERO's `sideview`
+  below at half size, each rendered at its slot's size (no cropping). The model card's sampler: 30 UniPC steps, flow
+  shift 10, no guidance; about 3 s per chunk on an L40S.
+* **The pipeline is right in-domain.** On NVIDIA's bundled DROID episode (`scripts/cosmos_droid_check.py`, 20 windows
+  of 16 actions): inverse dynamics recovers the true rows (fitted rotation the identity, scale 0.94, R^2 0.97), and
+  forward dynamics follows the given actions in the wrist view: with the true actions the imagined frame 16 is closer to
+  the real one than with another window's actions in 20/20 windows (reversed actions: 19/20, DINO). The two exterior
+  views are at chance even there (0.45–0.60): the model's action conditioning shows mainly as wrist-camera ego-motion.
+* **The action frame for LIBERO, measured.** The natural frame (the wrist camera's own OpenCV frame, which is what
+  cosmos-framework's LIBERO loader uses; `frame="hand"`) gives chance-level imagination (below). Inverse dynamics on
+  LIBERO videos (`scripts/cosmos_idcal.py`: 14 training-task groups rendered every step, 2,688 frame pairs) shows how
+  the model reads LIBERO motion: consistently (per-axis correlation 0.83–0.86, R^2 0.70 with a fitted rotation,
+  0.63 x the true speed) but in a frame turned 180 degrees about the wrist camera's optical axis and tilted about 20
+  degrees (`frame="fit"`; R^2 0.01 for the natural frame). Its gripper reading is weak (mean prediction 0.60 for open,
+  0.67 for closed).
+
+### Data: counterfactual branch groups
+
+`scripts/cosmos_branches.py` (LIBERO's simulator, Flex-π's environment): from one simulator state, six moves (the
+waypoint expert's next move, the expert's turned 60–180 degrees about the vertical twice, two random 4–15 cm moves, the
+expert's with the other grip), each executed by the straight-line controller for 44 native steps (the hand holds at
+the target once there; the gripper changes there). Recorded every step: the hand pose, the fingers, every scene
+object's position, the executed actions; every 4 steps, the renders each canvas needs and the hand / objects / robot
+points projected into them. A branch is a *contact* move when some object moved by more than 1 cm.
+
+| split | states | branches | contact | start states |
+|---|---|---|---|---|
+| calibration (choosing the conversion) | 14 | 84 | 36 | libero_spatial / libero_object 0–6, demonstrations 45–49 (random recorded step) |
+| training tasks | 56 | 336 | 139 | the same tasks, another seed |
+| held-out tasks | 24 | 144 | 84 | libero_spatial / libero_object 7–9, demonstrations 0–49 |
+| LIBERO-PRO position swaps | 28 | 168 | 41 | `*_swap` 0–6 benchmark starts, after 0–2 scripted pick-and-place moves |
+
+The earlier Flex-π branches (`flexpi_collect.py --branch 6`) were not used: some of their files have garbled frames
+(the server's rendering bug above), they record no object positions (no contact label) and frames only every 4 steps.
+
+### Results
+
+`scripts/cosmos_probe.py imagine` rolls out every branch's executed hand trajectory from the group's shared first
+frame with the same seed (so only the actions differ); `score` compares the imagined views with the real renders
+40 steps on (2 s, the second chunk; 20 steps gives the same picture): own-closer over ordered branch pairs (chance
+0.50; pairs = branches x 5), on DINOv2 patch features (LPIPS and pixel distances agree), and readouts that track
+the hand and the moved object (CoTracker3) from their projected start positions through the imagined agentview.
+Cost: 37 s per group (6 branches x 2 chunks) on an L40S; everything here took one 4 x L40S node under two hours.
+
+**With the fitted frame** (`--frame fit`, translations at their true scale; chosen on the calibration split):
+
+| own-closer, all / contact / free moves (40 steps) | training tasks (336 branches, 139 contact) | held-out tasks (144, 84) | LIBERO-PRO swaps (168, 41) |
+|---|---|---|---|
+| agentview, DINO | 0.53 / 0.52 / 0.54 | 0.54 / 0.53 / 0.56 | 0.55 / 0.61 / 0.53 |
+| agentview, LPIPS | 0.56 / 0.54 / 0.58 | 0.52 / 0.50 / 0.55 | 0.57 / 0.60 / 0.56 |
+| **wrist, DINO** | **0.74** / 0.74 / 0.75 | **0.74** / 0.69 / 0.81 | **0.75** / 0.68 / 0.78 |
+| sideview, DINO | 0.52 / 0.54 / 0.50 | 0.55 / 0.58 / 0.51 | 0.58 / 0.56 / 0.58 |
+| tracked hand (agentview) | 0.57 / 0.54 / 0.60 | 0.57 / 0.58 / 0.56 | 0.61 / 0.62 / 0.60 |
+| tracked object (agentview; the moved one on contact rows) | 0.51 / 0.51 / 0.51 | 0.53 / 0.55 / 0.51 | 0.52 / 0.50 / 0.53 |
+| spread between branches, imagined / real (agentview; wrist), mean abs px | 4.4 / 3.1; 22.8 / 27.6 | 3.9 / 3.1; 22.8 / 25.5 | 4.2 / 3.0; 24.1 / 28.3 |
+| hand end point: imagined error / real move / tracker error on the real video (median px) | 15.8 / 15.3 / 1.2 | 18.2 / 17.5 / 1.4 | 19.5 / 23.1 / 0.9 |
+
+**With the natural frame** (`--frame hand`): agentview 0.50 / 0.51 / 0.52 (training / held-out / LIBERO-PRO), wrist
+0.46 / 0.47 / 0.50, sideview 0.56 / 0.55 / 0.53, tracked hand 0.52 / 0.54 / 0.56, tracked object 0.50 / 0.51 / 0.52.
+Pairs: branches x 5 (1,680 / 720 / 840); 20 steps (the end of the first chunk) gives the same picture.
+
+![Cosmos3-Edge imagination](../assets/cosmos/imagination.jpg)
+
+*A training-task state (libero_object, holding the object): the expert's move, a random move and a turned move, each
+real (upper row) and imagined (lower row) at 0, 20 and 40 steps; agentview left, wrist right. The imagined wrist view
+moves with the camera as the real one does (the basket comes into view on the left for the expert's move), with
+hallucinated detail (a yellow object for the random move); in the agentview the imagined arm barely moves.*
+
+* **The imagined futures do depend on the actions** (imagined agentviews of different branches differ by about 4
+  mean absolute pixels, the real ones by 3; same seed), unlike Flex-π's, but **in the third-person views not toward
+  their own outcome**: agentview and sideview own-closer 0.50–0.58 on every split and every conversion tried, contact
+  and free-space moves alike; the tracked hand 0.57–0.61 and the tracked object 0.51–0.53.
+* **The wrist view follows the move once the frame is right** (0.74–0.75 on every split, held-out tasks and
+  LIBERO-PRO's swapped scenes included; random and turned moves 0.78–0.84), as DROID's does in-domain. It is the
+  camera's ego-motion that is imagined, not the consequences of contact: contact rows 0.68–0.74, and a move against
+  the same move with the other grip 0.52 (the gripper is not imagined, as its inverse dynamics already suggested).
+  The imagined hand in the agentview ends as far from its real end point as it started (15.8 px vs a 15.3 px real
+  move, where the tracker follows the real hand to 1.2 px).
+* **Calibration** (14 groups, 84 branches; agentview / wrist / sideview own-closer at 40 steps): natural frame
+  0.54 / 0.45 / 0.53; DROID's flange convention (`link8`) 0.51 / 0.51 / 0.55; agentview-only canvas
+  (`third_person_view`, 832 x 480) 0.54 / – / –; the other gripper convention 0.52 / 0.45 / 0.57; another seed
+  0.52 / 0.47 / 0.55; no motion (control) 0.50; **fitted frame 0.57 / 0.78 / 0.57** (at 0.63 x scale, as inverse
+  dynamics reads it: 0.57 / 0.73 / 0.54; at 1.4 x: 0.55 / 0.76 / 0.54; the other gripper convention, at 0.63 x:
+  0.56 / 0.70 / 0.53). From the agentview alone, inverse dynamics hardly reads the arm's motion at all (predicted
+  speed 0.06 x the true one, per-axis correlation 0.20–0.71, 1,475 moving frame pairs), though it reads the gripper
+  there (0.94 for open, 0.28 for closed): the third-person views carry little of what the model knows about motion.
+
+### Verdict and what would come next
+
+**No-go for Cosmos3-Edge as the deployed WAM, at least zero-shot.** The go criterion asks for imagination faithful
+to the action where the WAM's heads read the outcome (where the hand and the objects end up) and on contact moves.
+Cosmos3-Edge imagines the commanded motion only as the wrist camera's ego-motion (0.74–0.75, below 0.8), not the arm
+or the objects in the scene views, not the gripper, and contact moves are no better than free ones. Its own DROID
+episode shows the same split, so this is the base model and not the LIBERO conversion. Phase 2 (a fine-tune, steering
+its own policy, imagining its own steered execution) was not started.
+
+* **A fine-tune would be teaching it a new embodiment**, including the third-person consequences of actions that it
+  does not model even for DROID: the LIBERO slot is untrained, and the closest recipes are cosmos-framework's
+  forward-dynamics post-training for DROID and its LIBERO policy fine-tunes (global batch 2,048 for 2,000–5,000
+  iterations on 16 GPUs), far beyond a small fine-tune on two 4-GPU nodes, and Flex-π's small fine-tune (11,700
+  samples) did not make it read its actions. The data side is cheap: 108 branch groups (648 branches, exact contact
+  labels) take about 4 minutes on 8 CPU workers.
+* **What carries over:** the branch groups and `cosmos_probe.py score` are model-agnostic (any WAM's imagined views
+  against real counterfactual outcomes, with contact labels and hand / object readouts), and the inverse-dynamics fit
+  (`cosmos_idcal.py`) is a general way to find how a pretrained action-conditioned video model reads a new
+  embodiment's motion before trusting its forward dynamics.
+
+```bash
+# branch groups (LIBERO env; this repo on PYTHONPATH)
+python scripts/cosmos_branches.py --repo <flex-pi> --libero-root <LIBERO-PRO> --hdf5-dir <hdf5> --split train \
+    --tasks libero_spatial:0-6 libero_object:0-6 --demos 45-49 --groups 4 --seed 1 --out <groups>/train
+# imagination and scores (a venv with torch 2.8, diffusers 0.43, transformers 5, lpips; one GPU per process)
+python scripts/cosmos_probe.py imagine --groups '<groups>/train/*.npz' --layout droid --frame fit --out <imagined>
+python scripts/cosmos_probe.py score --groups '<groups>/train/*.npz' --imagined <imagined> --out <imagined>/scores.json --track
+# the in-domain control and the frame calibration
+python scripts/cosmos_droid_check.py --root <DROID example> --out <dir>
+python scripts/cosmos_idcal.py --groups '<groups rendered with --frame-every 1>/*.npz' --droid-root <DROID example> --out <dir>
+```
 
 ## The server and the LIBERO env
 
