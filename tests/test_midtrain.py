@@ -593,6 +593,12 @@ def test_forgetting_benchmark_scoring():
     spec.loader.exec_module(fg)
     cv = {"bench": "cvbench", "task": "Count", "type": "2D", "source": "ADE20K", "answer": "(C)"}
     assert fg.score(cv, "(C) 1") and fg.score(cv, "C") and not fg.score(cv, "The answer is (B).")
+    assert fg.score(cv, "Answer: C") and fg.score(cv, "answer is C.") and not fg.score(cv, "Answer: A")
+    assert fg.letter("A bowl is on the table.") is None                      # an article is not an answer
+    rel = {**cv, "task": "Relation", "prompt": "Is the cabinet above or below the flowers?\n(A) above\n(B) below",
+           "answer": "(B)"}
+    assert fg.score(rel, "The cabinet is below the flowers.")                 # narrated: the one option it names
+    assert not fg.score(rel, "It is above, not below.") and not fg.score(rel, "The cabinet is above the flowers.")
     yn = {"bench": "robospatial", "task": "configuration", "answer": "Yes"}
     assert fg.score(yn, "Yes, it is.") and not fg.score(yn, "no")
     mask = np.zeros((10, 20), np.uint8)

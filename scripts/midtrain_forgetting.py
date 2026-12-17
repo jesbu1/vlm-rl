@@ -71,11 +71,12 @@ def prepare(out: str):
 
 # ----------------------------------------------------------------------------- scoring
 def letter(text: str) -> str | None:
-    """The chosen option of a reply: a bare letter ("C", "(C) 1", "C."), "the answer is (X)", else the last "(X)"
-    (models that explain first end with their choice); None otherwise (an article "A" is not an answer)."""
+    """The chosen option of a reply: a bare letter ("C", "(C) 1", "C."), "the answer is (X)" / "Answer: X", else the
+    last "(X)" (models that explain first end with their choice); None otherwise (an article "A" is not an answer)."""
     t = (text or "").strip()
     m = re.fullmatch(r"\(?([A-F])\)?\.?", t) or re.match(r"\(([A-F])\)", t) or re.match(r"([A-F])[.):](\s|$)", t) \
-        or re.search(r"answer\s*(?:is|:)?\s*\**\s*\(?([A-F])\)", t, re.I)
+        or re.search(r"answer\s*(?:is|:)?\s*\**\s*\(([A-F])\)", t, re.I) \
+        or re.search(r"answer\s*(?:is|:)\s*\**\s*([A-F])\b(?![a-z'])", t, re.I)
     if m:
         return m.group(1)
     allp = re.findall(r"\(([A-F])\)", t)
@@ -103,9 +104,23 @@ def first_point(text: str) -> tuple[float, float] | None:
     return x, y
 
 
+_OPTION = re.compile(r"\(([A-F])\)\s*([^\n]+)")
+
+
+def option_named(prompt: str, reply: str) -> str | None:
+    """The option a reply without a letter names: the one option whose text appears in it as a phrase ("The cabinet is
+    below the flowers." for "(A) above (B) below"); None if none or several do."""
+    hit = [k for k, v in _OPTION.findall(prompt or "")
+           if re.search(r"(?<![\w.])" + re.escape(v.strip().lower()) + r"(?![\w])", (reply or "").lower())]
+    return hit[0] if len(hit) == 1 else None
+
+
 def score(rec: dict, reply: str, mask: np.ndarray | None = None) -> bool:
     if rec["bench"] == "cvbench":
-        return letter(reply) == rec["answer"].strip("()")
+        choice = letter(reply)
+        if choice is None and rec.get("prompt"):
+            choice = option_named(rec["prompt"], reply)    # answer-format drift (narrating) is not forgetting
+        return choice == rec["answer"].strip("()")
     if rec["task"] in ("configuration", "compatibility"):
         return yes_no(reply) == rec["answer"].strip().lower().rstrip(".")
     p = first_point(reply)
@@ -243,11 +258,37 @@ def evaluate(bench_dir: str, url: str, model: str, adapters: dict, out: str, lim
     return results
 
 
+def rescore(bench_dir: str, path: str, out: str) -> dict:
+    """Re-score saved replies with the current parser (replies are kept to 300 characters, so a stored hit stays a hit:
+    the parser only ever got more lenient); masks come from the benchmark's frames."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from PIL import Image
+    from vlmrl.midtrain.corpus import load_shards
+    items = [(sh, r) for sh in load_shards([bench_dir]) for r in sh.records]
+    results = json.load(open(path))
+    for tag, res in results.items():
+        rows = res["replies"]
+        assert len(rows) == len(items), (tag, len(rows), len(items))
+        for row, (sh, r) in zip(rows, items):
+            assert (row["bench"], row["task"]) == (r["bench"], r["task"]), tag
+            mask = np.asarray(Image.fromarray(sh.frame(r["mask"]))) if "mask" in r else None
+            row["ok"] = bool(row["ok"]) or score(r, row["reply"], mask)
+        results[tag] = {"adapter": res.get("adapter"), **summarize(rows), "replies": rows}
+        print(tag, json.dumps({k: round(v, 3) for k, v in results[tag].items() if isinstance(v, float)}), flush=True)
+    with open(out, "w") as f:
+        json.dump(results, f, indent=1)
+    return results
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("prepare")
     a.add_argument("--out", required=True)
+    rs = sub.add_parser("rescore", help="re-score an eval's saved replies with the current parser")
+    rs.add_argument("--bench", required=True)
+    rs.add_argument("--results", required=True)
+    rs.add_argument("--out", required=True)
     e = sub.add_parser("eval")
     e.add_argument("--bench", required=True)
     e.add_argument("--url", default="http://localhost:8011")
@@ -261,6 +302,8 @@ def main():
     args = p.parse_args()
     if args.cmd == "prepare":
         prepare(args.out)
+    elif args.cmd == "rescore":
+        rescore(args.bench, args.results, args.out)
     elif args.hf:
         evaluate_hf(args.bench, args.model, dict(x.split("=", 1) for x in args.adapters), args.out, args.limit,
                     policy_kwargs=json.loads(args.policy_kwargs))
