@@ -392,9 +392,14 @@ class Trainer:
             run_id = open(id_file).read().strip() if cfg.resume and os.path.exists(id_file) else uuid.uuid4().hex[:8]
             with open(id_file, "w") as f:
                 f.write(run_id)
-            self.wandb = wandb.init(project=project, entity=entity, name=cfg.wandb_run_name,
-                                    group=cfg.wandb_group, tags=[t for t in cfg.wandb_tags.split(",") if t],
-                                    config=dataclasses.asdict(cfg), dir=cfg.out_dir, id=run_id, resume="allow")
+            kw = dict(project=project, entity=entity, name=cfg.wandb_run_name, group=cfg.wandb_group,
+                      tags=[t for t in cfg.wandb_tags.split(",") if t], config=dataclasses.asdict(cfg), dir=cfg.out_dir,
+                      id=run_id, resume="allow")
+            try:
+                self.wandb = wandb.init(**kw)
+            except Exception as e:  # noqa: BLE001 - a wandb outage (HTTP 500 at init) must not kill a run
+                print(f"[warn] wandb.init failed ({e!r}); logging offline to {cfg.out_dir}/wandb", flush=True)
+                self.wandb = wandb.init(**kw, mode="offline")
             self.backfill_wandb()
         if pending is not None:  # crashed after checkpointing this step but before logging it
             self.log(self.start_step, pending)
