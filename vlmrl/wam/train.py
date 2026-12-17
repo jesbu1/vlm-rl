@@ -795,6 +795,8 @@ def train_wam(cfg: WAMTrainConfig) -> str:
         torch.save({**meta, "step": step, "model": ema.state_dict(), "raw": model.state_dict()}, os.path.join(cfg.out, name))
 
     t0, run = time.time(), {}
+    if init:                                     # the starting checkpoint's metrics on the same validation rows
+        _log(log, {"step": 0, **validate(ema, tr, val_idx, ab, cfg, stats)})
     for step in range(1, cfg.steps + 1):
         lr = cfg.lr * min(1.0, step / max(1, cfg.warmup)) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * step / cfg.steps)))
         for gr in opt.param_groups:
