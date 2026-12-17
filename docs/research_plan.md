@@ -21,11 +21,11 @@ WAM-policy path.
 
 | # | Claim | Evidence so far |
 |---|---|---|
-| 1 | One model is both a strong steerable policy and a faithful imaginer of its own steered execution | Flex-π steers well (trust region) but its imagination ignores commands, even after fine-tunes; our WAM imagines given moves on unseen tasks but its steered policy is not yet strong |
+| 1 | One model is both a strong steerable policy and a faithful imaginer of its own steered execution | Not yet. Flex-π steers well (trust region) but cannot imagine its own steered execution: command conditioning moves the imagined hand on training states only (0.62–0.68, bar 0.8), not on held-out ones. Cosmos3-Edge zero-shot imagines only the wrist camera's motion (0.74–0.75; 648 branches). Our native WAM, given the real chunks, tells contact outcomes apart (0.85 held out), but not in its closed loop (~0.61), and its steered policy fails task success (waypoints ≤ 0.65 vs 0.9, 20 episodes) |
 | 2 | RL inside it improves the real policy instead of exploiting the model | Metaworld: matches the simulator on held-out tasks (0.40 vs 0.38); LIBERO: one-move episodes flat or collapsing, a 4-move value-first run exploited the value head |
 | 3 | The reward from the WAM's heads holds out of distribution and resists gaming | a value head trained on 45 Metaworld classes ranks moves of unseen tasks 0.78; VLM judges are near chance on imagined frames |
-| 4 | RL-trained reasoning generalizes | Metaworld, RL from a base model with short reasons: held-out 0.11 → 0.30; not yet shown on LIBERO |
-| 5 | A compact steering interface is expressive enough | x / y / z + grip fails on drawers and the stove with every command-following executor so far |
+| 4 | RL-trained reasoning generalizes | Metaworld, RL from a base model with short reasons: held-out 0.11 → 0.30. LIBERO, not yet shown: cloned templated motion reasoning hurts steering (main set 0.16–0.34 vs answer-only 0.60–0.67, 192 episodes), because rationales learned from successes claim a hold in ~40% of turns with nothing held; next, reasoning only at decision points, then RL |
+| 5 | A compact steering interface is expressive enough | x / y / z + grip fails on drawers and the stove with every command-following executor so far; and it still leans on privileged object positions in the text: image-only LIBERO clones fail (0.00–0.05 on 192 episodes), also when they point at the target first |
 
 ## Stages, exit tests and fallbacks
 
@@ -42,6 +42,8 @@ counterfactual data) and Flex-π fine-tuned for command-conditioned imagination;
   success, then fewer moves".
 - **Fallback that keeps RL moving:** Flex-π `trust` executes and our WAM, trained on Flex-π's own trust-steered
   outcomes, imagines (one shared command interface).
+- **In progress:** our WAM's steered execution may be distilled from Flex-π `trust` (its 24,000 trust branches as
+  steered-policy labels), so that one model executes like `trust` and imagines its own execution.
 
 ### Stage 1: RL inside the WAM improves the real policy
 
@@ -139,7 +141,7 @@ consistent with steered execution, and to goal-image steering by a VLM.
 | RL exploits the WAM | stronger KL, disagreement penalties, shorter horizons, more real-data refresh |
 | Reasoning does not help out of distribution | a larger base model, more task diversity, a larger reasoning budget |
 | x / y / z steering caps success | learned codes or orientation commands |
-| The Ora-BF16 backbone lags Qwen3.5 | keep Qwen3.5; use Ora only through its interfaces (action tokens as steering codes, grounding) |
+| The Ora-BF16 backbone lags Qwen3.5 | keep Qwen3.5; use Ora only through its interfaces (action tokens as steering codes, grounding). **It lagged** (ML10 held-out at RL step 60: clone 0.22 vs 0.31, reasoning RL 0.18 vs 0.33): Qwen3.5 is kept |
 
 ## Protocol
 
