@@ -313,3 +313,40 @@ def test_advantage_quantiles_and_the_contact_fine_tune(native_shards, native_ckp
     *_, act = sample(model, alpha_bars(mc), 2, "policy", text, hist, past, st, adv=torch.tensor([[1.0, 1.0]] * B),
                      adv_guidance=1.5)
     assert act.shape == (B, 8, 7)
+
+
+def test_self_forcing_trains_the_world_mode_on_its_own_rollouts(native_shards, native_ckpt):
+    """Self-forcing: the chunks before a row in its trace; the model's rollout of them replaces the real context of
+    the first ``p_rollout`` of the batch (the frames pushed into the history, the predicted state, the executed chunk
+    as the previous one); a fine-tune trains with it and logs the open-loop rollout errors."""
+    from vlmrl.wam.train import self_forced, wam_loss, world_rollout
+    d, paths = native_shards
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
+    cfg = _native_cfg(d, paths, native_ckpt[1])
+    cfg.p_rollout, cfg.rollout_chunks, cfg.rollout_steps = 0.5, 3, 2
+    mc = WAMConfig(**ck["model_cfg"])
+    data = EpisodeData.load(paths, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    tr = ChunkTransitions(data, mc, cfg, compute_native_stats(data, cfg), ck["text_table"], "cpu")
+    # transitions 0..4 are rows 0..4 of the first trace, a chunk 2 rows: row 4's chain is rows 0, 2, 4
+    assert tr.chain(torch.tensor([4, 0]), 3).tolist() == [[-1, 0, 2, 4], [-1, -1, -1, 0]]
+    model = WAMDiT(mc)
+    model.load_state_dict(ck["raw"])
+    ab = alpha_bars(mc)
+    ch = tr.chain(torch.tensor([4, 2]), 2)
+    _, _, _, preds = world_rollout(model, tr, ch, torch.tensor([2, 1]), ab, 2, tr.text[[4, 2]])
+    assert preds.shape == (2, 2, 14) and torch.isnan(preds[1, 0]).all() and torch.isfinite(preds[0]).all()
+    idx = torch.tensor([4, 2, 0, 3])
+    b = tr.batch(idx)
+    real_hist, real_state = b["history"].clone(), b["state"].clone()
+    torch.manual_seed(0)
+    b = self_forced(model, tr, idx, b, ab, cfg)
+    assert b["rolled"].tolist() == [True, True, False, False]      # row 0 has no chunk before it
+    assert torch.equal(b["history"][1, 0], real_hist[1, 0]) and not torch.equal(b["history"][1, -1], real_hist[1, -1])
+    assert torch.equal(b["past"][1], tr.past[2]) and not torch.equal(b["state"][1], real_state[1])
+    assert torch.equal(b["history"][2:], real_hist[2:])
+    loss, _ = wam_loss(model, b, ab, cfg)
+    assert torch.isfinite(loss)
+    cfg.init, cfg.out = native_ckpt[0], str(d / "wam_sf")
+    train_wam(cfg)
+    log = [__import__("json").loads(x) for x in open(d / "wam_sf" / "log.jsonl")]
+    assert {"val/roll1_obj_err_cm", "val/roll2_hand_err_cm", "val/roll2_moved_obj_err_cm"} <= set(log[-1])
