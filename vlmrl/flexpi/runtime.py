@@ -42,6 +42,23 @@ def add_paths(repo: str, libero_root: str | None = None):
     return repo
 
 
+def limit_memory():
+    """For a shared machine: ``FLEXPI_MEM_GB`` caps this process's GPU memory (it fails instead of crowding out the
+    others); ``FLEXPI_MMAP=1`` memory-maps large checkpoint files instead of reading them into RAM."""
+    if os.environ.get("FLEXPI_MEM_GB") and torch.cuda.is_available():
+        total = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["FLEXPI_MEM_GB"]) * 2 ** 30 / total))
+    if os.environ.get("FLEXPI_MMAP") == "1" and not getattr(torch.load, "_mmap", False):
+        load = torch.load
+
+        def mmap_load(f, *args, **kw):
+            if isinstance(f, (str, os.PathLike)) and os.path.getsize(f) > 2 ** 30:
+                kw.setdefault("mmap", True)
+            return load(f, *args, **kw)
+        mmap_load._mmap = True
+        torch.load = mmap_load
+
+
 class _CastLinear(torch.nn.Linear):
     """A Linear in its own dtype, returning its input's."""
 

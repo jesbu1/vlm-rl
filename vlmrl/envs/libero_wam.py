@@ -50,9 +50,11 @@ class StartRecords:
 
 
 def make_libero_flexpi_wam(wam_url: str = "http://localhost:8780", starts_dir: str = "", demos: str = "0-44",
-                           role: str = "train", **libero_kwargs) -> EnvBundle:
-    """``env=libero_flexpi_wam``. Every other keyword is a ``vlmrl.envs.libero.LiberoConfig`` field (the interface, and
-    the simulator for evaluation)."""
+                           wam_max_turns: int = 1, role: str = "train", **libero_kwargs) -> EnvBundle:
+    """``env=libero_flexpi_wam``. ``wam_max_turns``: imagined moves per training episode (> 1 with a
+    command-conditioned server, ``vlmrl.flexpi.wam --cond``, which keeps the object lines and ``goal_progress``
+    dead-reckoned). Every other keyword is a ``vlmrl.envs.libero.LiberoConfig`` field (the interface, and the simulator
+    for evaluation)."""
     if role == "eval":
         return make_libero(**libero_kwargs)
     from vlmrl.envs.remote import RemoteWAM
@@ -61,8 +63,9 @@ def make_libero_flexpi_wam(wam_url: str = "http://localhost:8780", starts_dir: s
     sim = make_libero(**libero_kwargs)
     starts = StartRecords(starts_dir, parse_tasks(libero_kwargs.get("train_tasks", ["libero_spatial:0-6"])), demos)
     return EnvBundle(make_vec_env=lambda: WorldModelVecEnv(RemoteWAM(wam_url), carry_keys=("env_name", "objects"),
-                                                           extra_keys=("moved", *SCORES)),
-                     interface=sim.interface, train_sampler=starts, eval_sampler=sim.eval_sampler, max_turns=1)
+                                                           extra_keys=("moved", "objects", "goal_progress", *SCORES)),
+                     interface=sim.interface, train_sampler=starts, eval_sampler=sim.eval_sampler,
+                     max_turns=wam_max_turns)
 
 
 class RecordStarts:

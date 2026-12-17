@@ -84,6 +84,58 @@ def entity_objects(entities, hand: np.ndarray) -> list[dict]:
     return objs
 
 
+def goal_names(env) -> tuple[str | None, str | None]:
+    """The BDDL goal's first object and its target (``(On|In obj target)``; a one-argument predicate such as ``(Open
+    drawer)``: that object and no target)."""
+    for g in env.env.parsed_problem["goal_state"]:
+        g = [str(x) for x in g]
+        if len(g) >= 3:
+            return g[1], (g[2] if g[0].lower() in ("on", "in") else None)
+        if len(g) == 2:
+            return g[1], None
+    return None, None
+
+
+def scene_entities(env):
+    """The scene's entities (LIBERO's object states: objects and fixtures, sorted), each one's MuJoCo body ids, and
+    the gripper's body ids."""
+    sim = env.env.sim
+    names = sorted(env.env.object_states_dict)
+    nb = sim.model.nbody
+    bname = [sim.model.body_id2name(i) or "" for i in range(nb)]
+    bodies = [{i for i, b in enumerate(bname) if b == n or b.startswith(n + "_")} for n in names]
+    grip = {i for i, b in enumerate(bname) if b.startswith("gripper0_")}
+    return names, bodies, grip
+
+
+def scene_positions(env, names) -> np.ndarray:
+    """[K, 3] positions (m, world) of the named entities (NaN where LIBERO has none)."""
+    osd = env.env.object_states_dict
+    out = np.full((len(names), 3), np.nan, np.float32)
+    for i, n in enumerate(names):
+        try:
+            out[i] = np.asarray(osd[n].get_geom_state()["pos"], np.float32)
+        except (KeyError, AttributeError, TypeError):
+            pass
+    return out
+
+
+def gripper_contacts(env, bodies, grip) -> np.ndarray:
+    """[K] bool: whether any MuJoCo contact joins one of the gripper's bodies with entity k's."""
+    sim = env.env.sim
+    m, d = sim.model, sim.data
+    out = np.zeros(len(bodies), bool)
+    for i in range(int(d.ncon)):
+        c = d.contact[i]
+        b1, b2 = int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])
+        other = b2 if b1 in grip else b1 if b2 in grip else None
+        if other is not None:
+            for k, bs in enumerate(bodies):
+                if other in bs:
+                    out[k] = True
+    return out
+
+
 def budget(suite: str) -> int:
     return SUITE_STEPS.get("_".join(suite.split("_")[:2]), 400)
 
@@ -233,19 +285,31 @@ class _Worker:
     # -- recording (data for fine-tuning Flex-π as a world model)
     def _start_trace(self, s: _Slot, st: dict):
         """Record every executed step's action and state, and every ``frame_stride``-th step's frames and depth in
-        the dataset's orientation (LIBERO's renders rotated 180 degrees), from the initial observation on."""
+        the dataset's orientation (LIBERO's renders rotated 180 degrees), from the initial observation on. Every step
+        also records every scene entity's position (``scene_pos`` [K, 3] m, entities ``scene_names``: LIBERO's object
+        states, objects and fixtures) and which of them the gripper touches (``contact`` [K], from MuJoCo's contacts
+        between the gripper's bodies and the entity's); the BDDL goal's first object and its target are
+        ``goal_names``."""
+        env = s.mover.env
+        names, bodies, grip_bodies = scene_entities(env)
         s.trace = {"start": dict(st), "instruction": s.text, "action": [], "state": [], "frame_t": [], "agentview": [],
-                   "wrist": [], "depth_agentview": [], "depth_wrist": [], "success": []}
+                   "wrist": [], "depth_agentview": [], "depth_wrist": [], "success": [], "scene_names": list(names),
+                   "goal_names": [n or "" for n in goal_names(env)], "scene_pos0": scene_positions(env, names),
+                   "movable_names": sorted(getattr(env.env, "objects_dict", {}) or {}),
+                   "scene_pos": [], "contact": []}
         stride = self.cfg.get("frame_stride", 4)
-        self._record_frame(s, s.obs, s.mover.env)
+        self._record_frame(s, s.obs, env)
         orig = s.mover._step
 
         def step(a, s=s, orig=orig):
             obs = orig(a)
+            e = s.mover.env
             s.trace["action"].append(np.asarray(a, np.float32))
             s.trace["success"].append(bool(s.mover.success))
+            s.trace["scene_pos"].append(scene_positions(e, names))
+            s.trace["contact"].append(gripper_contacts(e, bodies, grip_bodies))
             if len(s.trace["action"]) % stride == 0:
-                self._record_frame(s, obs, s.mover.env)
+                self._record_frame(s, obs, e)
             return obs
 
         s.mover._step = step
@@ -273,6 +337,9 @@ class _Worker:
             if tr is not None:
                 tr = {k: (np.stack(v) if isinstance(v, list) and v and isinstance(v[0], np.ndarray) else v)
                       for k, v in tr.items()}
+                tr["scene_names"] = np.array(tr.get("scene_names", []), dtype=str)
+                tr["goal_names"] = np.array(tr.get("goal_names", []), dtype=str)
+                tr["movable_names"] = np.array(tr.get("movable_names", []), dtype=str)
             out.append((sid, tr))
         return out
 
@@ -632,7 +699,8 @@ def main():
     p.add_argument("--domain", default=None, help="render in a visual domain (vlmrl.flexpi.domain: R); default S")
     a = p.parse_args()
     from vlmrl.envs.remote import serve
-    from vlmrl.flexpi.runtime import FlexPi, add_paths
+    from vlmrl.flexpi.runtime import FlexPi, add_paths, limit_memory
+    limit_memory()
     if a.wam:
         from vlmrl.wam.native_wam import NativeWAMRuntime
         add_paths(a.repo, a.libero_root)

@@ -36,7 +36,11 @@ def _fp(a):
                                 guidance=a.wam_guidance, trust_base=a.wam_trust_base, q=a.wam_q,
                                 q_guidance=a.wam_q_guidance)
     from vlmrl.flexpi.runtime import FlexPi
-    return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
+    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
+    if getattr(a, "cond", None):           # a command-conditioned fine-tune's adapters, active in the policy too
+        from vlmrl.flexpi import cond
+        cond.load(fp.model, a.cond)
+    return fp
 
 
 def _unsteered(method: str) -> bool:
@@ -296,6 +300,8 @@ def main():
         s.add_argument("--wam-q-guidance", type=float, default=1.0)
         s.add_argument("--demo-start", type=int, default=0, help="the first demonstration used (45: held out of "
                                                                  "the WAM's data)")
+        s.add_argument("--cond", default=None, help="flexpi_cond_train.py's checkpoint: its LoRA adapters stay on (does "
+                                                    "the fine-tune change the policy?)")
     sp = sub.choices["policy"]
     sp.add_argument("--suite", default="libero_spatial")
     sp.add_argument("--trials", type=int, default=3)
