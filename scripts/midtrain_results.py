@@ -72,7 +72,8 @@ def collect(dirs) -> dict:
 
 
 EXTRA = {"turn limit": "eval/end_max_turns", "invalid": "eval/end_invalid", "reason frac": "eval/reason_frac",
-         "point err": "eval/point_err", "point in box": "eval/point_in_box"}
+         "point err": "eval/point_err", "point in box": "eval/point_in_box",
+         "claims hold when empty": "eval/claims_hold_when_empty"}
 
 
 def extras(rows: list[dict]) -> dict:

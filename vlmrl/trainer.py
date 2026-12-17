@@ -297,6 +297,39 @@ def goal_estimate_error(trajs, interface, prefix: str, per_task: bool = True) ->
     return m
 
 
+_CLAIMS_HOLD = re.compile(r"\b(closed on the|held between|holding the|still holding)\b", re.IGNORECASE)
+
+
+def rationale_faithfulness(trajs, interface, prefix: str) -> dict:
+    """For replies that reason before the move (``reason=motion``) on observations with scene facts: does the
+    rationale say the gripper holds something when it does? ``{prefix}/claims_hold_when_empty`` (the share of turns
+    with nothing held whose reply claims a hold: a missed grasp narrated as a success), ``{prefix}/
+    denies_hold_when_held`` (held, but not said) and ``{prefix}/hold_turns`` / ``empty_turns``. ``{}`` otherwise."""
+    if getattr(interface, "reason", None) != "motion":
+        return {}
+    empty_claims, empty, held_missed, held = 0, 0, 0, 0
+    for t in trajs:
+        for turn in t.turns:
+            facts = ((turn.obs.extras or {}).get("facts") if turn.obs is not None else None) or None
+            if facts is None or not turn.response:
+                continue
+            claims = bool(_CLAIMS_HOLD.search(turn.response))
+            if facts.get("held") is None:
+                empty += 1
+                empty_claims += claims
+            else:
+                held += 1
+                held_missed += not claims
+    if not (empty or held):
+        return {}
+    out = {f"{prefix}/empty_turns": float(empty), f"{prefix}/hold_turns": float(held)}
+    if empty:
+        out[f"{prefix}/claims_hold_when_empty"] = empty_claims / empty
+    if held:
+        out[f"{prefix}/denies_hold_when_held"] = held_missed / held
+    return out
+
+
 def point_error(trajs, interface, prefix: str) -> dict:
     """For interfaces whose replies point at the next goal entity (``interface.states_point``; LIBERO
     ``reason=locate``) on observations with scene facts: ``{prefix}/point_err``, the median distance between the
@@ -651,6 +684,7 @@ class Trainer:
             m.update(per_task_success(trajs, name))
             m.update(goal_estimate_error(trajs, es["bundle"].interface, name))
             m.update(point_error(trajs, es["bundle"].interface, name))
+            m.update(rationale_faithfulness(trajs, es["bundle"].interface, name))
             m.update(grip_change_frac(trajs, name))
             m.update(reasoning_stats(trajs, name))
             m.update(per_task_reasoning(trajs, name))

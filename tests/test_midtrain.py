@@ -549,6 +549,23 @@ def test_recovery_labels_after_a_missed_grasp(tmp_path):
     assert reopen and all(re.search("open again|must open", r) and "then open the" in r for r in reopen)  # truthful
 
 
+def test_rationale_faithfulness_counts_hidden_misses():
+    from vlmrl.trainer import rationale_faithfulness
+    from vlmrl.types import Trajectory, Turn
+    itf = LiberoTextInterface(reason="motion")
+    empty = Obs(image=None, state=None, extras={"facts": pick_place_facts([0, 0, 10], BOWL, PLATE)})
+    held = Obs(image=None, state=None, extras={"facts": pick_place_facts([0, 0, 10], [0, 0, 8], PLATE, held=True)})
+    res = StepResult(obs=empty, reward=0.0, terminated=True, info={})
+    claim = "The gripper is closed on the bowl, off the table. Carry it.\n{}"
+    plain = "The gripper is open and empty.\n{}"
+    tr = Trajectory(group_id=0, start_state={}, turns=[Turn(obs=empty, response=claim, action=None, result=res),
+                                                         Turn(obs=empty, response=plain, action=None, result=res),
+                                                         Turn(obs=held, response=plain, action=None, result=res)])
+    m = rationale_faithfulness([tr], itf, "eval")
+    assert m["eval/claims_hold_when_empty"] == 0.5 and m["eval/denies_hold_when_held"] == 1.0
+    assert rationale_faithfulness([tr], LiberoTextInterface(), "eval") == {}
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})
