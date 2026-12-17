@@ -20,7 +20,10 @@ all four LIBERO suites. Here it is used in three ways:
    branches: imagined frames for different chunks still differ by 1.1 mean absolute pixels where the real outcomes
    differ by 12.3), so the one-step offline RL it was for (below; start states, rewards and server ready) was not run.
    The reward probe on real outcomes shows what it would need: similarity to the same demonstration's reference state
-   ranks single moves right 92% of the time.
+   ranks single moves right 92% of the time. **Command-conditioned imagination did not get there either** (*Flex-π
+   as the world model of its own steered execution*, below): with a high-noise training schedule the command moves
+   the imagined future on training states (0.62–0.68 of imagined hands nearer their own command's outcome), but not
+   on held-out ones.
 
 Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2):
 
@@ -31,6 +34,7 @@ Results in brief (details below; all in the real LIBERO simulator, MuJoCo 3.3.2)
 | Task success from the same commands | `trust` ≈ Flex-π's own policy in distribution (demonstration waypoints 0.95 vs 1.00; straight line 0.80) and the best under LIBERO-PRO's position swaps (0.70 / 0.80 vs straight 0.50 / 0.40 and Flex-π alone 0.10 / 0.00); hard projection (`project`) is no better than the straight line |
 | Imagination with given / steered / guided actions | identical frames for any given chunk (max pixel difference 0); guided futures no closer to their own move's ground truth than to the other move's (22.35 vs 22.36 dB) |
 | World model (LoRA fine-tune for action conditioning) | no-go: imagined frames for different chunks differ by 1.1 mean abs pixels (real outcomes: 12.3), no closer to their own outcome (PSNR 19.62 vs 19.68 dB) |
+| World model of its own steered execution (command-conditioned imagination, ~240 GPU-hours) | no-go: the action expert reads the future weakly (0.63 own-closer on real futures); with a high-noise schedule the command moves the imagined hand on training states (0.62–0.68, bar 0.8), not on held-out ones (loss gap ≤ 0.5%); the 5,000-step model's imagination is at chance in the simulator (hand 0.44–0.58; contact objects 0.00–0.58) |
 | One-move rewards on real outcomes (1,320 move pairs) | similarity to the demonstration's reference state 0.92 (per patch), depth 0.84, `action_align` 0.67, the demonstration's final frame 0.58, VLM judges 0.50 |
 | Online VLM-RL (90 GRPO steps from the clone) | main set (training tasks, held out, LIBERO-PRO): clone 0.64 → RL 0.78 (Flex-π alone 0.71); LIBERO-PRO position swaps 0.41 → 0.59 (Flex-π 0.07); LIBERO-PLUS: 0.75 → 0.95 (Flex-π 0.94) |
 
@@ -484,6 +488,114 @@ actions, and imagination and execution would not agree: route 1 needs an action 
 futures (an IDM LoRA, `flexpi_cond_train.py --action-rank --p-idm`, switched off in the action-only path).
 Route 2 keeps `trust` as the executor and needs no IDM.
 
+### Command-conditioned imagination: does it learn?
+
+`scripts/flexpi_cond_train.py`. Three conditioning paths, all zero-initialised so training starts from the released
+model: the command features into the future tokens' timestep embeddings (`feat`); **command maps** (`maps`: the
+commanded hand target drawn as a blob in the agentview and wrist frames with LIBERO's camera geometry,
+`scripts/flexpi_cameras.py`, composited exactly as Flex-π composites its cameras and added to the future video and
+pointmap tokens); both. Optional: LoRA on the video expert, a **pair difference loss** (two branches of one state with
+the same noise: fit the difference of their futures, the part the command decides). Data: 2,400 `trust`-steered
+branches of the training tasks with their commands recorded (6 per state, 400 states, demonstrations 0–44; about 1
+minute per 48 branches with 24 simulator workers), the 4,800 straight-line branches, the 600 episodes. Two measures:
+the video loss with each branch's own command against another branch's, the same noise (the own-vs-other gap; a
+model that reads the command fits its own better), and the **imagination sensitivity** probe (`flexpi_imagine_act.py
+steer --cond`: each branch's future imagined from the shared first frame and its own command, against every branch's
+real future: hand readout and PSNR, own vs the others).
+
+| run | groups (train / validation) | steps × samples | own-vs-other gap at noise 0.8 | own fits better | imagined hand own-closer | agentview PSNR own − other |
+|---|---|---|---|---|---|---|
+| `feat`, embedding only, lr 1e-3 | 8 / the same 8 | 100 × 6 | – (diverges: losses ×5) | – | – | – |
+| `feat`, embedding only | 8 / the same 8 | 300 × 6 | 2–4% | 0.52–0.59 | 0.47 (9) | +0.17 dB |
+| `feat` + LoRA r32 | 8 / the same 8 | 300 × 6 | 0.2–0.5% | 0.52–0.67 | 0.47 (9) | +0.09 dB |
+| `maps`, embedding only, + pair loss | 8 / the same 8 | 2,000 × 6 | 1.0% | 0.78 | 0.48 (27) | +0.01 dB |
+| `both`, embedding only, + pair loss | 8 / the same 8 | 2,000 × 6 | **7.7%** | **0.93** | 0.48 (27) | +0.05 dB |
+| `both` + LoRA r32 + pair loss, all data | 1,001 / 48 held out | 5,000 × 32 | 0.04% | 0.50 | – | – |
+
+(Branches in brackets.) **The command lowers the loss a little but does not change what is imagined.** On the
+training groups themselves the embedding-only runs come to fit the own command better (up to 0.93 of the pairs, a
+7.7% gap at high noise), but the futures sampled from noise are no closer to their own branch than to the others' (hand
+0.48, PSNR within ±0.07 dB). With LoRA and all the data the model reduces its loss without the command (its held-out
+video loss even rises, 0.39 → 0.51 at noise 0.5) and the gap stays at zero. The one gain: the action expert, reading
+the LoRA-adapted futures, became a better inverse-dynamics model (own-closer 0.83 on real futures, from 0.63).
+
+**The go / no-go in the simulator** (`flexpi_imagine_act.py sim --methods cond_trust`, the 5,000-step model: each
+command's future imagined, against `trust`'s real closed-loop execution of the same command; Flex-π as released
+executes):
+
+| states | moves | `trust` end error (cm) | imagined hand own-closer | agentview PSNR own / other (dB) |
+|---|---|---|---|---|
+| training (libero_spatial 0, 2, 4, 6) | 16 | 2.7 | 0.44 | 23.3 / 23.4 |
+| training (libero_object 0, 2, 4, 6) | 16 | 2.8 | 0.56 | 24.7 / 24.8 |
+| held out (libero_spatial 7–9) | 12 | 2.8 | 0.50 | 24.0 / 24.0 |
+| held out (libero_object 7–9) | 12 | 2.7 | 0.58 | 22.6 / 22.3 |
+| LIBERO-PRO positions (libero_spatial_swap) | 16 | 2.8 | 0.44 | 22.6 / 22.7 |
+| LIBERO-PRO positions (libero_object_swap) | 16 | 2.8 | 0.56 | 24.1 / 24.1 |
+| released Flex-π, free imagination (reference) | 24 | 2.8 | 0.50 | 22.1 / 22.1 |
+
+Contact moves (`flexpi_imagine_act.py contact`: along a scripted pick-and-place of each task's first goal, the scripted
+move and the same turned 90–180°, both executed by `trust` and imagined; the goal object located by template matching
+in the composite's agentview, the same locator on real and imagined frames): over 72–96 moves per set, the imagined
+hand is 12–24 cm from the real one (own-closer 0.41–0.68); on the 13–57 moves per set where the object really moved
+over 2 cm, the imagined object is 13–22 cm off and no closer to its own move's outcome (own-closer 0.00–0.58). The
+locator is exact on unmoved objects (0.2–0.8 cm on real frames) and unreliable on held ones (5–25 cm), so the object
+numbers of contact moves are rough; the hand and PSNR say the same.
+
+**Fallback 1: high-noise visual sampling** (after π1: a noise-skewed video schedule makes the model predict the future
+from its conditioning instead of refining nearly clean frames). The visual streams' training noise drawn in [0.7, 1]
+(`--vis-min 0.7`) changes the picture: on the same 8 training groups (trust branches; 38 branches probed), 2,000 steps:
+
+| run (noise ≥ 0.7) | gap at noise 0.9 (own fits better) | imagined hand own-closer | agentview / wrist PSNR own − other | acted chunk own-closer |
+|---|---|---|---|---|
+| `both`, embedding only, + pair loss | 17% (0.95) | 0.62 | +0.9 / +0.8 dB | 0.63 |
+| the same, sampling shift 12, lr 3e-4 | 22% (0.92) | 0.65 | +1.0 / +1.1 dB | 0.65 |
+| `maps` only | 10% (0.90) | 0.53 | +0.5 / +0.4 dB | 0.50 |
+| `both` + LoRA r16 + pair loss | 15% (0.95) | 0.63–0.65 | +2.6 / +3.1 dB | 0.69–0.76 |
+
+**Fallback 2: a goal slot** (`--cond-mode goal`: the start frames with a disc where the hand should end, red open /
+blue closed, encoded as Flex-π encodes its first frame and appended as one more clean latent frame, which the future
+frames and the action expert attend to; LoRA r16): 0.60 hand own-closer and +0.7 / +0.4 dB at Flex-π's own noise
+levels; **0.68 and +2.8 / +2.2 dB with noise ≥ 0.7** (acted chunk 0.67–0.69); with the pair loss or rank 32, chance.
+These are training groups (train = validation): they show the command can move the imagination, not that it
+generalizes.
+
+**Scaled to all the data** (trust and straight branches and episodes, 1,001 groups; 48 held out; noise ≥ 0.7; 2,500
+steps × 16 samples on 4 L40S each; A = `both` + LoRA r16 + pair loss, B = goal slot + LoRA r16). On held-out states the
+command barely matters:
+
+| run | own-vs-other gap at noise 0.9 | own fits better, by step (250 / 1000 / 1500 / 1750 / 2000 / 2500) | held-out video loss at 0.5 | inverse dynamics on real futures |
+|---|---|---|---|---|
+| A | 0.2–0.5% | 0.48 / 0.57 / 0.60 / **0.65** / 0.60 / 0.53 | 0.24 → 0.31 (rises) | 0.63 → 0.73 |
+| B | −0.1% | 0.44 / 0.48 / 0.49 / 0.50 / 0.47 / – | 0.18 → 0.16 | 0.60 → 0.69 |
+
+(The node's 20-hour limit ended the job before its held-out imagination, simulator and contact probes ran; the
+checkpoints every 500 steps are kept.) A's use of the command on held-out states peaks mid-run while its held-out loss
+rises throughout: it fits the ~1,200 training states' commands instead of a general rule.
+
+### Conclusion: Flex-π is not the world model of its own steered execution, at this budget
+
+* **The released checkpoint cannot imagine given moves** (its visual streams never read the actions), and **its
+  action expert reads the future only weakly** (0.63 own-closer on real futures), so steering the imagination does not
+  steer its actions.
+* **Taught to read a command, it fits it without imagining it.** Over about 240 L40S GPU-hours of fine-tuning
+  variants (command features, command maps, a goal slot; LoRA and embedding-only; a pair difference loss; 300–5,000
+  steps; the earlier action LoRA besides), one change made the *imagined* future follow the command: drawing the
+  visual noise from [0.7, 1] (π1's noise-skewed video schedule). On training states, 0.62–0.68 of the imagined hands
+  then end closer to their own command's real outcome than to another's, with +2–3 dB PSNR: below the 0.8 bar even
+  there.
+* **It does not generalize.** On held-out states the loss barely depends on the command (gap ≤ 0.5%; own fits
+  better at most 0.65, at step 1,750, then 0.53 by step 2,500 while the held-out video loss rises): **data-limited and
+  recipe-short.** The scaled runs' held-out imagination, simulator and contact probes did not run (the node's time
+  limit ended the job after training). The 5,000-step model without the high-noise schedule imagines at chance in
+  the simulator on training, held-out and LIBERO-PRO states (hand own-closer 0.44–0.58) and on contact moves (object
+  own-closer 0.00–0.58).
+* **The untried lever** is many more counterfactual states (trust branches cost about 1 minute per 48 on 24 simulator
+  workers; the runs here had about 1,200 states), with recipe A retrained on them.
+* **What stays:** Flex-π's `trust` steering is the baseline controller, and the executor when another model imagines
+  (released weights: adapters never touch the executed path); the online VLM-RL results above; and the tools
+  (`vlmrl/flexpi/cond.py`, `imagine.py`, `command.py`, the probes) for any world model behind the same command
+  interface. Offline RL inside Flex-π (`experiment=libero_flexpi_cond`, ready) was not started.
+
 ### Running it
 
 ```bash
@@ -610,13 +722,17 @@ RTX 5090 with them), batch 1 unless noted, other jobs sharing the GPU:
 | world-model fine-tune (LoRA rank 16, 61M parameters, 4 samples per step on two A6000s) | 3.3 s per step, 27 GB per GPU |
 | start states (4,803, 4 processes) / value head (16k samples, DINOv3 features + MLP) | about 10 / 15 min |
 | reward probe (84 states x 7 moves, simulator + imagination) | about 50 min |
+| trust-steered counterfactual branches (24 simulator workers, Flex-π on one L40S) | about 1 min per 48 branches (2,400 in 55 min) |
+| command-conditioned fine-tune (L40S, 1 sample per GPU forward, checkpointed blocks) | about 0.4 s per sample; 2,500 steps × 16 samples on 4 GPUs in 2.8 h |
+| one imagined window with a command (8 denoising steps, decode) | 2–3 s; with classifier-free guidance 3–4 s |
 
 ## Open problems
 
-1. **Imagination needs an action-conditioned Flex-π, and the fine-tune did not get there.** After about 11,700
+1. **Imagination needs an action- or command-conditioned Flex-π, and no fine-tune got there.** After about 11,700
    samples (including counterfactual branches) its imagined futures still barely depend on the given chunk (1.1 vs
-   12.3 mean absolute pixels between branches). Next: much longer fine-tuning on counterfactual data, and the
-   one-step recipe with the simulator as the world model, to separate the reward design from the model's fidelity.
+   12.3 mean absolute pixels between branches); command conditioning with a high-noise schedule works on training
+   states only (*Flex-π as the world model of its own steered execution*). Next, if any: about 10× more
+   counterfactual `trust` states and the same recipe, the test of whether it is data-limited.
 2. **How much room to give Flex-π.** The hard projection fixes the hand path, so Flex-π cannot express what it is
    good at (where exactly to grasp, how to approach); without a constraint (`sdedit`) it overrides the command (as on
    Metaworld). The 3 cm trust region is one point in between and was not tuned; the radius trades command fidelity
