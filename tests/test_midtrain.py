@@ -335,6 +335,17 @@ def test_dataset_sft_runs_one_pass_logs_saves_and_resumes(tmp_path):
     Trainer(cfg2, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {})).train()
     steps = [json.loads(line)["step"] for line in open(tmp_path / "run2" / "sft_metrics.jsonl")]
     assert steps == list(range(1, 31)) + list(range(26, 31))
+    # the stop file: stopped after the current step with its resume state, no ckpt_sft; a relaunch finishes the pass
+    stop = tmp_path / "STOP"
+    stop.write_text("")
+    cfg4 = TrainConfig(**{**cfg.__dict__, "out_dir": str(tmp_path / "run4"), "stop_file": str(stop)})
+    t4 = Trainer(cfg4, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {}))
+    t4.train()
+    assert t4.policy.saved == [] and (tmp_path / "run4" / "resume_sft" / "state.pt").exists()
+    stop.unlink()
+    Trainer(cfg4, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {})).train()
+    steps = [json.loads(line)["step"] for line in open(tmp_path / "run4" / "sft_metrics.jsonl")]
+    assert steps == [1, 2, 3, 4, 5, 6]
     # a run whose ckpt_sft exists loads it and skips SFT
     done = tmp_path / "run3" / "ckpt_sft"
     os.makedirs(done)

@@ -334,6 +334,30 @@ def test_resume_continues_after_last_checkpoint(tmp_path):
                    bundle=_bundle()).start_step == 0
 
 
+def test_stop_file_ends_the_run_cleanly_and_it_resumes(tmp_path):
+    """The stop file ends training after the current step with a resume point and a checkpoint; a relaunch without
+    it continues from there."""
+    stop = tmp_path / "STOP"
+    cfg = _resume_cfg(tmp_path, 5, stop_file=str(stop), resume_every=3)
+    t1 = Trainer(cfg, policy=FakePolicy(random_generate(0)), bundle=_bundle())
+    orig = t1.update
+
+    def update(groups):                     # the stop request lands during step 2
+        out = orig(groups)
+        if len([l for l in open(tmp_path / "metrics.jsonl")]) == 2:
+            stop.write_text("")
+        return out
+    t1.update = update
+    t1.train()
+    assert [json.loads(l)["step"] for l in open(tmp_path / "metrics.jsonl")] == [0, 1, 2]
+    assert t1.policy.saved == [f"{tmp_path}/ckpt_step2"]
+    stop.unlink()
+    t2 = Trainer(_resume_cfg(tmp_path, 5, stop_file=str(stop)), policy=FakePolicy(random_generate(1)), bundle=_bundle())
+    assert t2.start_step == 2
+    t2.train()
+    assert [json.loads(l)["step"] for l in open(tmp_path / "metrics.jsonl")] == [0, 1, 2, 3, 4, 5]
+
+
 def test_resume_relogs_pending_step_and_truncates_extra_lines(tmp_path):
     Trainer(_resume_cfg(tmp_path, 2), policy=FakePolicy(random_generate(0)), bundle=_bundle()).train()
     path = tmp_path / "metrics.jsonl"

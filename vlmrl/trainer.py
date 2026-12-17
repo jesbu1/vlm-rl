@@ -125,6 +125,9 @@ class TrainConfig:
     save_every: int = 50
     resume: bool = True                                 # continue from out_dir/resume/state.pt if it exists
     resume_every: int = 1                               # steps between resume checkpoints (0 = off)
+    stop_file: str = ""                                 # if this file appears, end cleanly after the current step:
+                                                        # resume state and a checkpoint saved (dataset SFT: its
+                                                        # resume state), wandb finished
     log_samples_every: int = 5
     samples_per_log: int = 4                            # episodes (transcript + video) per train/eval sample dump
     video_format: str = "mp4"                           # episode media: mp4 (H.264, wandb video player) | gif
@@ -968,13 +971,18 @@ class Trainer:
                 self.wandb.log({k: v for k, v in row.items() if k != "step"}, step=i + 1, commit=True)
             if c.sft_save_every and (i + 1) % c.sft_save_every == 0:
                 self.policy.save(f"{c.out_dir}/ckpt_sft_step{i + 1}")
-            if (i + 1) % 25 == 0 and i + 1 < steps:
+            stop = bool(c.stop_file) and os.path.exists(c.stop_file) and i + 1 < steps
+            if ((i + 1) % 25 == 0 and i + 1 < steps) or stop:
                 os.makedirs(rdir, exist_ok=True)
                 torch.save({"step": i + 1, "opt": self.opt.state_dict(), "rng": rng.bit_generator.state,
                             "order": order, "trainable": {k: p.detach().cpu() for k, p in
                                                           self.policy.model.named_parameters() if p.requires_grad}},
                            f"{rdir}/state.pt.tmp")
                 os.replace(f"{rdir}/state.pt.tmp", f"{rdir}/state.pt")
+            if stop:
+                print(f"[sft] stop file {c.stop_file}: stopped after step {i + 1} (resume state saved)", flush=True)
+                self._lr_base, c.kl_coef, self.stopped = None, kl_coef, True
+                return {"sft/steps": i + 1, "sft/stopped": 1.0}
         self._lr_base, c.kl_coef = None, kl_coef
         with open(f"{c.out_dir}/sft_data.json", "w") as f:        # what the corpus held (per source / kind / suite)
             json.dump({"items": n, "steps": steps, "batch": c.sft_batch, **dict(corpus.stats)}, f, indent=1)
@@ -1041,6 +1049,10 @@ class Trainer:
         if c.wam_refresh_sets and hasattr(wam, "restore"):          # a resumed run continues with its refreshed WAM
             wam.restore(os.path.join(c.out_dir, "wam_refresh"))
         sft = self.dataset_sft() if c.sft_steps and self.start_step == 0 else {}
+        if getattr(self, "stopped", False):
+            if self.wandb:
+                self.wandb.finish()
+            return
         bc = self.behaviour_clone() if c.bc_steps and self.start_step == 0 else {}
         bc = {**sft, **bc}
         if c.kl_ref == "clone":                  # set after BC (or on resume), before the first RL step loads the ref
@@ -1092,6 +1104,14 @@ class Trainer:
             self.log(step, m)
             if c.save_every and step % c.save_every == 0:
                 self.policy.save(f"{c.out_dir}/ckpt_step{step}")
+            if c.stop_file and os.path.exists(c.stop_file) and step < c.steps:
+                if not (c.resume_every and step % c.resume_every == 0):
+                    self.save_resume(step, m)
+                if not (c.save_every and step % c.save_every == 0):
+                    self.policy.save(f"{c.out_dir}/ckpt_step{step}")
+                print(f"stop file {c.stop_file}: stopped after step {step} (resume state and ckpt_step{step} saved)",
+                      flush=True)
+                break
         self.env.close()
         for s in self.eval_sets:
             if s["env"] is not self.env:
