@@ -304,6 +304,9 @@ class NativeWAM:
         return nxt, {"success_prob": np.concatenate(succ), "value": np.concatenate(vals), "state": np.concatenate(raw)}
 
 
+PLAN_MARGIN_CM = 0.25          # track="plan": the stop ball's slack (the trust projection ends the plan on its surface)
+
+
 def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: str = "3d", tol_cm: float = 1.5,
                   max_chunks: int = 4, project: str | None = None, radius_cm: float = 3.0, seg: int | None = 8,
                   trace: list | None = None, track: str = "world") -> tuple[list[dict], dict]:
@@ -352,7 +355,8 @@ def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: s
         for k, i in enumerate(live):
             d = np.linalg.norm(targets_cm[i] - hand(i))
             grip_ok = project is not None or grips[i] == 0 or np.sign(chunks[k][-1, 6]) == np.sign(grips[i])
-            if d < tol and grip_ok:
+            if d < tol + (PLAN_MARGIN_CM if track == "plan" else 0.0) and grip_ok:   # trust puts the plan's end on
+                                                                   # the ball's surface: within it, up to rounding
                 reached[i] = True
             else:
                 still.append(i)
