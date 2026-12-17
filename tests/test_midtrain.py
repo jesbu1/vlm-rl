@@ -477,6 +477,19 @@ def test_an_unclosed_final_reply_gets_the_end_of_turn_token():
     assert close_last_reply(m[:1], "<end>") == m[:1] and close_last_reply(m, "") is m
 
 
+def test_episode_weighting_gives_every_episode_the_same_total_weight(tmp_path):
+    from vlmrl.midtrain.corpus import Corpus
+    rng = np.random.default_rng(5)
+    _write_shard(tmp_path / "eps", [_episode(rng, n=4), _episode(rng, n=2)])
+    per_turn = Corpus({"episodes": [str(tmp_path / "eps")]}).build(range(6))
+    assert all(s.advantage == 1.0 for s in per_turn)
+    c = Corpus({"episodes": [str(tmp_path / "eps")], "weighting": "episode"})
+    w = [s.advantage for s in c.build(range(len(c)))]
+    assert c.mean_len == 3.0 and w == [0.75] * 4 + [1.5] * 2       # 4 x 0.75 == 2 x 1.5: equal per episode
+    with pytest.raises(AssertionError):
+        Corpus({"episodes": [str(tmp_path / "eps")], "weighting": "token"})
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})

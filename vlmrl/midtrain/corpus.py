@@ -38,6 +38,9 @@ class CorpusConfig:
     reason: str = "motion"                              # the protocol's reason mode (motion | none | always | ...)
     success_only: bool = True                           # protocol samples from successful episodes only
     max_turn: int = 48                                  # turns per episode used
+    weighting: str = "turn"                             # turn: every protocol turn weighs the same; episode: every
+                                                        # episode does (a turn weighs mean length / its episode's
+                                                        # length), as behaviour cloning's loss_agg=traj_mean
     paraphrase: bool = False                            # motion rationales rewritten by an LLM where a check passed
                                                         # (scripts/midtrain_paraphrase.py's <shard>.para.jsonl)
     perception: float = 0.0                             # perception samples per protocol sample (M2)
@@ -139,9 +142,12 @@ class Corpus:
             if cfg.success_only and not r["success"]:
                 continue
             self.stats[f"episodes_used/{r.get('source', '?')}"] += 1
-            for t in range(min(len(r["turns"]), cfg.max_turn)):
-                proto.append(("protocol", si, ri, t, None))
+            n = min(len(r["turns"]), cfg.max_turn)
+            for t in range(n):
+                proto.append(("protocol", si, ri, t, n))
                 self.stats[f"protocol/{r.get('source', '?')}/{r['start']['suite']}"] += 1
+        assert cfg.weighting in ("turn", "episode"), cfg.weighting
+        self.mean_len = len(proto) / max(1, sum(1 for it in proto if it[3] == 0))
         self.items += proto
         if cfg.perception > 0:
             frames = []
@@ -239,6 +245,8 @@ class Corpus:
                 continue
             last = len(m) - 1
             assert m[last]["role"] == "assistant"
-            out.append(Sample(m, [last], 1.0, {"traj": f"sft{int(i)}", "group": int(i),
+            kind, _, _, _, extra = self.items[int(i)]
+            w = self.mean_len / extra if kind == "protocol" and self.cfg.weighting == "episode" and extra else 1.0
+            out.append(Sample(m, [last], float(w), {"traj": f"sft{int(i)}", "group": int(i),
                                                "kind": self.items[int(i)][0]}))
         return out
