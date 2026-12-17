@@ -204,7 +204,8 @@ def test_native_wam_steers_imagines_and_serves_the_mover(native_ckpt):
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
     rec = [(obs[0], c[0], None), (obs[1], c[1][:5], None)]          # a real move of two chunks, the last one short
-    e1h, e1o, eth, eto, p_real, v_real = probe.chunk_errors(w, rec, obs[2], "put the thing 0 away")
+    e1h, e1o, eth, eto, p_real, v_real, tf_end = probe.chunk_errors(w, rec, obs[2], "put the thing 0 away")
+    assert len(tf_end) == 14
     assert len(e1h) == len(e1o) == len(eth) == len(eto) == 2 and probe._pad(c[1][:5], 8).shape == (8, 7)
     assert 0 <= p_real <= 1 and 0 <= v_real <= 1                    # the heads on the real outcome
 
@@ -273,6 +274,9 @@ def test_native_probe_summarizes_sensitivity_and_rankings():
     pc = m.pair_closer(pr)
     assert pc["gt10cm"] == {"closer_to_own": 1.0, "pairs": 1} and pc["gt5cm"] == {"closer_to_own": 1.0, "pairs": 3}
     assert pc["gt0cm"] == {"closer_to_own": 0.75, "pairs": 4}          # c's imagined object is nearer b's outcome
+    for r, tf in zip(pr, ([11.0, 0, 0], [0.0, 0, 0], [3.0, 0, 0])):  # imagined given the executed chunks
+        r["tf_imag_obj"] = tf
+    assert m.pair_closer(pr, "tf_imag_obj")["gt0cm"] == {"closer_to_own": 1.0, "pairs": 4}
 
 
 def test_invert_then_sample_returns_the_action():
