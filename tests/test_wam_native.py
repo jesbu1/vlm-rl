@@ -376,3 +376,46 @@ def test_self_forcing_trains_the_world_mode_on_its_own_rollouts(native_shards, n
     cfg.out, cfg.split_batch, cfg.world_only_kinds = str(d / "wam_split"), True, ["noised"]   # fixed policy / world shares
     train_wam(cfg)
     assert os.path.exists(d / "wam_split" / "wam.pt")
+
+
+def test_recorded_commands_steer_the_distilled_policy(native_shards, native_ckpt, tmp_path):
+    """Flex-π traces with extras (``scripts/flexpi_native.py``): the command in progress at each row becomes the 3-D
+    steering target (the hand where the command started plus the move, VLM frame -> world) of the chunks inside it,
+    always steered, never unsteered; ``distill_rows`` adds them to every batch next to the fixed policy share."""
+    import shutil
+
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    from vlmrl.wam.train import command_targets
+    d, paths = native_shards
+    src = str(tmp_path / "fp.npz")
+    shutil.copy(paths[0], src)
+    z = np.load(src)
+    E = len(z["ep_kind"])
+    cmd = np.tile(np.array([0, 0, 0, 0, 1, 1, -1], np.int8), E)                    # 7 rows per trace, t = 4 r
+    moves = np.full((E, 4, 4), np.nan, np.float32)
+    moves[:, 0], moves[:, 1] = [3.0, 0.0, -2.0, 0.0], [0.0, 4.0, 0.0, -1.0]
+    steps = np.full((E, 4), -1, np.int32)
+    steps[:, :2] = [16, 24]
+    with open(src + ".extras", "wb") as f:
+        np.savez(f, cmd=cmd, ep_moves=moves, ep_move_steps=steps)
+    c = command_targets([src, paths[1]])
+    n0 = len(z["episode"])
+    assert len(c["cmd_id"]) == n0 + len(np.load(paths[1])["episode"]) and (c["cmd_id"][n0:] == -1).all()
+    eef = z["eef"]
+    assert np.allclose(c["cmd_tgt"][0], eef[0] + VLM_TO_WORLD @ [3.0, 0.0, -2.0], atol=1e-4)
+    assert np.allclose(c["cmd_tgt"][4], eef[4] + VLM_TO_WORLD @ [0.0, 4.0, 0.0], atol=1e-4)    # started at t = 16
+    assert c["cmd_grip"][4] == -1.0 and c["cmd_grip"][0] == 0.0
+    cfg = _native_cfg(d, [src, paths[1]], native_ckpt[1])
+    cfg.init, cfg.out, cfg.split_batch, cfg.distill_rows, cfg.world_only_kinds = (
+        native_ckpt[0], str(tmp_path / "distill"), True, 2, ["noised"])
+    cfg.batch, cfg.p_rollout = 8, 0.0
+    train_wam(cfg)                                   # (also caches the copy's latents)
+    ck = torch.load(native_ckpt[0], map_location="cpu", weights_only=False)
+    data = EpisodeData.load(cfg.data, images=False, latents=ck["vae_tag"], cameras=["agentview", "wrist"])
+    data.steps.update(command_targets(cfg.data))
+    tr = ChunkTransitions(data, WAMConfig(**ck["model_cfg"]), cfg, compute_native_stats(data, cfg), ck["text_table"],
+                          "cpu")
+    # chunks of 2 rows inside a command: rows 0-2 (command 0) and 4 (command 1) of each of the first shard's traces
+    assert int(tr.cmd.sum()) == 4 * E and (tr.steer_ok[tr.cmd] == 1).all()
+    b = tr.batch(torch.nonzero(tr.cmd).squeeze(1))
+    assert (b["target"][:, -1] == 1).all() and (b["target2d"][:, -1] == 0).all() and (b["goal_ok"] == 1).all()

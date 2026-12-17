@@ -229,6 +229,10 @@ class WAMTrainConfig:
                                                   # from every trace, the policy samples only from traces not in
                                                   # world_only_kinds: world-only data grows without diluting the policy
     world_only_kinds: list = field(default_factory=lambda: ["wam_move", "flexpi_trust_branch"])
+    distill_rows: int = 0                         # split_batch: this many more policy samples per batch, steered by the
+                                                  # recorded commands of traces with a ``<shard>.extras`` (Flex-π's
+                                                  # steered execution distilled into the 3-D steering slot; only
+                                                  # chunks inside one command)
     val_frac: float = 0.03                        # held-out episodes for the validation metrics
     val_rows: int = 512                           # validation transitions sampled at every eval (one batch)
     max_gpu_gb: float | None = None               # hard cap on this process's GPU memory (a GPU shared with others:
@@ -424,7 +428,16 @@ class ChunkTransitions:
             a, b = native_targets(s["eef"][end] - s["eef"][rows], s["eef_px"][end], acts[end - 1, BLOCK - 1, 6])
             t3.append(a)
             t2.append(b)
-        self.tg3, self.tg2 = T(np.stack(t3, 1)), T(np.stack(t2, 1))           # [M, S, 5], [M, S, 4]
+        tg3 = np.stack(t3, 1)
+        self.cmd = T(np.zeros(len(rows), bool), torch.bool)
+        if "cmd_id" in s:                                 # recorded commands: the 3-D target toward the command's
+            cid = s["cmd_id"]                             # end, every horizon (only chunks inside one command)
+            inside = (cid[rows] >= 0) & (cid[rows + R - 1] == cid[rows]) & np.isfinite(s["cmd_tgt"][rows]).all(1)
+            c3 = goal_target(s["cmd_tgt"][rows] - s["eef"][rows], s["cmd_grip"][rows])
+            tg3[inside] = c3[inside][:, None]
+            self.cmd = T(inside, torch.bool)
+            self.steer_ok = torch.maximum(self.steer_ok, self.cmd.float())
+        self.tg3, self.tg2 = T(tg3), T(np.stack(t2, 1))                       # [M, S, 5], [M, S, 4]
         self.p3, self.p2 = cfg.p_target3d, cfg.p_target2d
         ob = np.asarray(s["objects"], np.float32)[:, 0]                       # the goal object's motion per chunk
         self.moved = T(np.nan_to_num(np.linalg.norm(ob[rows + R] - ob[rows], axis=1)))
@@ -459,7 +472,9 @@ class ChunkTransitions:
              "success": self.success[idx], "text": self.text[idx]}
         k = torch.randint(self.tg3.shape[1], (len(idx),), device=dev, generator=generator)
         u = torch.rand(len(idx), device=dev, generator=generator)
-        use3, use2 = (u < self.p3).float()[:, None], ((u >= self.p3) & (u < self.p3 + self.p2)).float()[:, None]
+        c = self.cmd[idx]                                 # command rows: always steered by their command (3-D)
+        use3 = ((u < self.p3) | c).float()[:, None]
+        use2 = ((u >= self.p3) & (u < self.p3 + self.p2) & ~c).float()[:, None]
         b["target"], b["target2d"] = self.tg3[idx, k] * use3, self.tg2[idx, k] * use2
         b["goal_ok"] = torch.where((use3 + use2)[:, 0] > 0, self.steer_ok[idx], self.label_ok[idx])
         if hasattr(self, "value"):
@@ -469,6 +484,38 @@ class ChunkTransitions:
             keep = (torch.rand(len(idx), device=dev, generator=generator) >= self.adv_dropout).float()
             b["adv"] = torch.stack([self.adv_q[idx] * keep, keep], 1)
         return b
+
+
+def command_targets(paths) -> dict:
+    """Per row of the shards (in order), the command in progress from ``<shard>.extras`` (``scripts/flexpi_native.py``:
+    ``cmd``, ``ep_moves`` (dx, dy, dz) cm in the VLM's move frame + grip (< 0 close), ``ep_move_steps`` cumulative):
+    ``cmd_id`` (-1: none / no extras), ``cmd_tgt`` the commanded hand position (world cm: the hand where the command
+    started, interpolated between rows, plus the move) and ``cmd_grip`` (+1 open, -1 close, 0 keep)."""
+    from vlmrl.flexpi.server import VLM_TO_WORLD
+    ids, tgts, grips = [], [], []
+    for p in paths:
+        with np.load(p, allow_pickle=False) as d:
+            ep, t, eef = d["episode"], d["t"].astype(np.float64), d["eef"].astype(np.float64)
+        n = len(ep)
+        cid, tgt, grip = np.full(n, -1, np.int64), np.full((n, 3), np.nan, np.float32), np.zeros(n, np.float32)
+        if os.path.exists(p + ".extras"):
+            with open(p + ".extras", "rb") as f, np.load(f, allow_pickle=False) as x:
+                cmd, moves, ms = x["cmd"].astype(np.int64), x["ep_moves"], x["ep_move_steps"]
+            for e in np.unique(ep):
+                r = np.nonzero(ep == e)[0]
+                for m in np.unique(cmd[r][cmd[r] >= 0]):
+                    if not np.isfinite(moves[e, m]).all():
+                        continue
+                    t_start = t[r[0]] + (0 if m == 0 else ms[e, m - 1])
+                    hand = np.array([np.interp(t_start, t[r], eef[r, j]) for j in range(3)])
+                    rm = r[cmd[r] == m]
+                    cid[rm], tgt[rm] = m, hand + VLM_TO_WORLD @ moves[e, m, :3]
+                    g = moves[e, m, 3]
+                    grip[rm] = 0.0 if abs(g) < 1e-6 else (-1.0 if g < 0 else 1.0)
+        ids.append(cid)
+        tgts.append(tgt)
+        grips.append(grip)
+    return {"cmd_id": np.concatenate(ids), "cmd_tgt": np.concatenate(tgts), "cmd_grip": np.concatenate(grips)}
 
 
 def compute_native_stats(data: EpisodeData, cfg: WAMTrainConfig) -> dict:
@@ -748,6 +795,8 @@ def train_wam(cfg: WAMTrainConfig) -> str:
     cams = list(cfg.cameras) if cfg.native else None
     prepare_latents(cfg.data, vae, tag, dev, cameras=cams)
     data = EpisodeData.load(cfg.data, images=False, latents=tag, cameras=cams)
+    if cfg.native and cfg.distill_rows:          # recorded commands of traces with extras (Flex-π's server traces)
+        data.steps.update(command_targets(cfg.data))
     if cfg.adv_tag:                              # per-row advantage quantiles (scripts/wam_advantage.py)
         data.steps["adv_q"] = np.concatenate([np.load(side_path(p, "adv", cfg.adv_tag)) for p in cfg.data])
     tasks = cfg.tasks or (init["tasks"] if init else None)
@@ -777,7 +826,10 @@ def train_wam(cfg: WAMTrainConfig) -> str:
         pol_rows = ~np.isin(kinds[data.steps["episode"][tr.rows]], list(cfg.world_only_kinds))
         policy_idx = torch.nonzero(~is_val & torch.as_tensor(pol_rows, device=dev)).squeeze(1)
         n_world = int(round(cfg.batch * cfg.p_world))
-        assert len(policy_idx) and cfg.p_rollout <= cfg.p_world, "split_batch: policy rows, and self-forcing in the world share"
+        distill_idx = torch.nonzero(~is_val & tr.cmd).squeeze(1)
+        assert cfg.distill_rows == 0 or len(distill_idx), "distill_rows: no rows with recorded commands"
+        assert len(policy_idx) and cfg.p_rollout * (cfg.batch + cfg.distill_rows) <= n_world, \
+            "split_batch: policy rows, and self-forcing inside the world share"
     val_idx = torch.nonzero(is_val).squeeze(1)
     if len(val_idx) == 0:
         val_idx = train_idx[:256]
@@ -816,9 +868,10 @@ def train_wam(cfg: WAMTrainConfig) -> str:
             gr["lr"] = lr
         if cfg.native and cfg.split_batch:
             idx = torch.cat([train_idx[torch.randint(len(train_idx), (n_world,), device=dev)],
-                             policy_idx[torch.randint(len(policy_idx), (cfg.batch - n_world,), device=dev)]])
+                             policy_idx[torch.randint(len(policy_idx), (cfg.batch - n_world,), device=dev)],
+                             distill_idx[torch.randint(max(1, len(distill_idx)), (cfg.distill_rows,), device=dev)]])
             b = tr.batch(idx)
-            b["world"] = torch.arange(cfg.batch, device=dev) < n_world      # self-forcing takes the first rows
+            b["world"] = torch.arange(len(idx), device=dev) < n_world       # self-forcing takes the first rows
         else:
             idx = train_idx[torch.randint(len(train_idx), (cfg.batch,), device=dev)]
             b = tr.batch(idx)
