@@ -596,6 +596,25 @@ rises throughout: it fits the ~1,200 training states' commands instead of a gene
   (`vlmrl/flexpi/cond.py`, `imagine.py`, `command.py`, the probes) for any world model behind the same command
   interface. Offline RL inside Flex-π (`experiment=libero_flexpi_cond`, ready) was not started.
 
+### Trust-steered counterfactual data for world models
+
+For a world model of the deployed controller (Flex-π's `trust` executes, another model imagines): 24,000 branches from
+4,000 recorded demonstration states (libero_spatial and libero_object tasks 0–6, demonstrations 0–44; no held-out task,
+LIBERO-PRO or LIBERO-PLUS state), six commands each (the waypoint expert's, random, turned 60–180°, the other grip;
+then a random one), every command executed by `trust`. The server records each native 20 Hz action, the hand, every
+scene entity's position and the gripper's MuJoCo contacts with each entity after every step, success, and the frames
+every 4 steps. `scripts/flexpi_native.py` converts the traces into the native chunk WAM's shards (exactly its keys;
+the entities, contacts and commands in a sidecar `<shard>.npz.extras`), `scripts/flexpi_native_check.py` validates them.
+
+| | |
+|---|---|
+| traces / states | 24,000 / 4,000 (6 branches each, no incomplete group) |
+| rows (5 Hz) / native steps (20 Hz) | 337,102 / 1,252,408 |
+| shards | 99 (3.6 GB; the raw traces 64 GB) |
+| rows with gripper–object contact / an object moving over 0.5 cm | 0.55 / 0.38 |
+| traces touching an object / moving one over 1 cm / reaching success | 0.67 / 0.61 / 0.35 |
+| collection | 2.7 h on one 8×L40S node (4 servers, 104 simulator workers); conversion 10 min |
+
 ### Running it
 
 ```bash
