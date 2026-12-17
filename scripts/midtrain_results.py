@@ -54,22 +54,35 @@ def collect(dirs) -> dict:
                 tag = f"{os.path.basename(os.path.normpath(d))}/{tag}"
             if s in ("plus0", "plus1"):
                 tasks, row = per_task(m)
-                r = res.setdefault(tag, {}).setdefault("_plus", {"tasks": {}, "reason": []})
+                r = res.setdefault(tag, {}).setdefault("_plus", {"tasks": {}, "rows": []})
                 r["tasks"].update(tasks)
-                r["reason"].append(row.get("eval/reason_frac"))
+                r["rows"].append(row)
                 continue
             if s == "R" and tag.endswith("_main"):
                 tag, s = tag[:-len("_main")], "main_R"
             if s not in ("main", "main_R"):
                 continue
             tasks, row = per_task(m)
-            res.setdefault(tag, {})[s] = {**table(tasks, None, MAIN, 4), "reason": row.get("eval/reason_frac")}
+            res.setdefault(tag, {})[s] = {**table(tasks, None, MAIN, 4), **extras([row])}
     for tag, r in res.items():
         if "_plus" in r:
             p = r.pop("_plus")
-            rf = [x for x in p["reason"] if x is not None]
-            r["plus"] = {**table(p["tasks"], plus_cats, PLUS, 1), "reason": float(np.mean(rf)) if rf else None}
+            r["plus"] = {**table(p["tasks"], plus_cats, PLUS, 1), **extras(p["rows"])}
     return res
+
+
+EXTRA = {"turn limit": "eval/end_max_turns", "invalid": "eval/end_invalid", "reason frac": "eval/reason_frac",
+         "point err": "eval/point_err", "point in box": "eval/point_in_box"}
+
+
+def extras(rows: list[dict]) -> dict:
+    """The per-set diagnostics (turn-limit and invalid endings, reasoning rate, locate's point metrics), averaged over
+    the rows (LIBERO-PLUS's two halves weigh the same: 48 episodes each)."""
+    out = {}
+    for name, key in EXTRA.items():
+        v = [r[key] for r in rows if r.get(key) is not None]
+        out[name] = float(np.mean(v)) if v else None
+    return out
 
 
 def fmt(cell) -> str:
@@ -83,11 +96,12 @@ def markdown(res: dict, forgetting: dict | None = None) -> str:
         if not tags:
             continue
         out.append(f"\n**{s}** (success, episodes in brackets)\n")
-        out.append("| policy | " + " | ".join(keys + ["all", "reason frac"]) + " |")
-        out.append("|---|" + "---|" * (len(keys) + 2))
+        cols = [c for c in EXTRA if any(res[t][s].get(c) is not None for t in tags)]
+        out.append("| policy | " + " | ".join(keys + ["all"] + cols) + " |")
+        out.append("|---|" + "---|" * (len(keys) + 1 + len(cols)))
         for t in tags:
             r = res[t][s]
-            out.append(f"| {t} | " + " | ".join(fmt(r.get(k)) for k in keys + ["all"]) + f" | {fmt(r.get('reason'))} |")
+            out.append(f"| {t} | " + " | ".join(fmt(r.get(k)) for k in keys + ["all"] + cols) + " |")
     if forgetting:
         keys = ["cvbench/score", "cvbench/Count", "cvbench/Relation", "cvbench/Depth", "cvbench/Distance",
                 "robospatial/configuration", "robospatial/compatibility", "robospatial/context", "robospatial/mean"]
