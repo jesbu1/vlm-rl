@@ -23,6 +23,6 @@ RL (greedy evals, converged; training / held-out):
 
 At lr 1e-5 the 9B writer's programs specialise to the training tasks and held-out success decays; a KL penalty or a
 lower lr keeps it. Lever-pull stays at 0 for every writer. **X-as-Policies** (the reply is a `class Program`, no skill
-library, `env=xap_metaworld`): 9B 0.12 / 0.19 → 0.67 / 0.57 (converged), 27B 0.51 / 0.56 → 0.95 / 0.74 at step 240
-(running); the writers converge on programs like a hand-written 10-line generic one (grab the object, carry it to the
+library, `env=xap_metaworld`): 9B 0.12 / 0.19 → 0.67 / 0.57 (converged), 27B 0.51 / 0.56 → 0.96 / 0.77 at step 270
+(stopped on Dec 15, held-out still rising); the writers converge on programs like a hand-written 10-line generic one (grab the object, carry it to the
 goal: 0.70 / 0.61). A baseline, not the project's direction: programs get exact positions and closed-loop moves.

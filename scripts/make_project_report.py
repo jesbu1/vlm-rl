@@ -6,7 +6,8 @@
 
 Text comes from scripts/report_notes/*.md (static: rerun to refresh it); every panel queries its runs live. Sections
 follow the PDF (reports/vlmrl_results.pdf): summary, setup, the best recipe, PEAR's checkpoint, RL through a learned
-world-action model, code as policy, reasoning without cloning, earlier steps, mazes. Each panel grid answers one question with a few
+world-action model, world-action models on LIBERO, mid-training on LIBERO, code as policy, reasoning without cloning, a
+robot-pretrained backbone (Ora-BF16), earlier steps, mazes. Each panel grid answers one question with a few
 runs, one line per configuration: a group's run is pinned by ID (the one with the most steps), so restarts never show
 twice. Runs affected by since-fixed bugs are not listed.
 """
@@ -84,6 +85,10 @@ REASON = {
              ("the same, continued from step 140 with 24 groups/step", "metaworld-rlobjgoal24-q35-9b-ml45"),
              ("9B, object, KL 0.05 to the base", "metaworld-rlobjkl-q35-9b-ml45")],
 }
+ORA = [("Ora-BF16 clone told object + goal, then RL", "metaworld-objgoalclone-ora9b-ml10"),
+       ("Qwen3.5-9B clone told object + goal, then RL", "metaworld-objgoalclone-q35-9b-ml10"),
+       ("Ora-BF16, RL from the base with short reasoning", "metaworld-rlobjgoal-ora9b-ml10"),
+       ("Qwen3.5-9B, RL from the base with short reasoning", "metaworld-rlobjgoal-q35-9b-ml10")]
 EARLIER = {
     "ML10": [("image-only clone (400 steps), then RL", "metaworld-recipe-q35-ml10-bc400"),
              ("goal once in text + text history", "metaworld-goalhist-q35-ml10"),
@@ -222,6 +227,8 @@ def build(a) -> str:
         grid(MW, WAM45, mw_panels("ML45", "Training rollouts (judged by the WAM; simulator for the simulator run)")),
         wr.H1("World-action models on LIBERO"),
         wr.MarkdownBlock(note("libero")),
+        wr.H1("Mid-training the steering VLM on LIBERO"),
+        wr.MarkdownBlock(note("midtrain")),
         wr.H1("Code as policy: RL of the code writer"),
         wr.MarkdownBlock(note("code")),
         grid(MW, CODE, mw_panels("ML10", "Training episodes (sampled programs, T = 1)")),
@@ -232,6 +239,13 @@ def build(a) -> str:
                          "object's position; no cloning. The held-out gain on ML10 is mostly door-close. Native "
                          "thinking (up to 4096 tokens) mostly never finishes a reply."),
         *per_bench(REASON),
+        wr.H1("A robot-pretrained backbone: Ora-BF16 (closed)"),
+        wr.MarkdownBlock("Amazon FAR's Ora-BF16 is Qwen3.5-9B mid-trained on robot experience, a drop-in for the 9B "
+                         "(`policy=ora_9b_lora_mlp`). Both 9B recipes on ML10, matched to the Qwen3.5-9B runs and "
+                         "stopped by a step-60 decision rule. At step 60, training / held-out: the Ora clone 0.88 / 0.22 "
+                         "against Qwen3.5-9B's 0.92 / 0.31 (200 + 100 episodes); RL from the base 0.14 / 0.18 against "
+                         "0.20 / 0.33 (100 + 100). Qwen3.5 stays the backbone."),
+        grid(MW, ORA, mw_panels("ML10")),
         wr.H1("Earlier steps"),
         wr.MarkdownBlock(note("earlier")),
         *per_bench(EARLIER),

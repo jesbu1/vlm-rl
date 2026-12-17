@@ -10,7 +10,7 @@ repo; the panels below are live.
 | Qwen3.5-4B clone, image only, then RL | 0.68 / 0.02 | 0.63 / 0.12 |
 | **Qwen3.5-4B clone told the object and goal, then RL (best trained policy; converged)** | **0.99 / 0.38** | **0.86 / 0.41** |
 | PEAR's 27B checkpoint, untrained (low reasoning effort; 100 + 100 episodes) | 0.24 / 0.37 | 0.43 / 0.34 |
-| RL from PEAR (low effort; ML10 converged, ML45 running) | 0.60 / 0.38 | 0.54 / 0.56 |
+| RL from PEAR (low effort; ML10 converged, ML45 stopped at step 220) | 0.60 / 0.38 | 0.54 / 0.56 |
 | RL-from-PEAR checkpoints (ML10 step 100, ML45 step 80), xhigh reasoning at test time | 0.42 / **0.49** | 0.51 / **0.47** |
 | The world-action model's own policy (no VLM) | 0.86 / 0.15 | 0.75 / 0.44 |
 | RL through the world-action model instead of the simulator (online starts, `pref_wam_obj`; converged) | 0.91 / 0.40 | 0.82 / 0.41 |
@@ -43,8 +43,20 @@ repo; the panels below are live.
 * **A world-action model in place of the simulator** reaches the simulator's held-out level (ML10 0.40 vs 0.38, ML45
   0.41 vs 0.41) with a reward from its own predicted state; a 45-class WAM's rewards transfer to unseen tasks but do
   not raise held-out success further (the policy still trains on the training tasks only).
-* **On LIBERO our own WAM imagines given moves** on unseen tasks and layouts (Flex-π cannot); one-move offline RL
-  through it is running.
+* **On LIBERO our own turn-level WAM imagines given moves** on unseen tasks and layouts (Flex-π cannot), but RL
+  through it does not improve the policy: one move holds the clone (0.63 → 0.66) or collapses (0.68 → 0.16), four
+  imagined moves exploit it (the policy toggles the gripper).
+* **No WAM yet both steers well and imagines its own steered execution** (the research plan's Stage 0): Flex-π taught
+  to imagine its own `trust` execution follows the command on training states only (0.62–0.68, bar 0.8); Cosmos3-Edge
+  zero-shot imagines only the wrist camera's motion (0.74–0.75); our native WAM tells contact outcomes apart given the
+  real chunks (0.85 held out) but not in its own closed loop (about 0.61), and its steered policy finishes at most 0.65
+  of the waypoint episodes (bar 0.9).
+* **Templated motion reasoning hurts the LIBERO steering VLM** (main set 0.16–0.34 vs 0.60–0.67 answer only, 192
+  episodes): rationales learned from successes claim a hold after missed grasps. Answer-only mid-training on 122 tasks
+  helps (0.67 vs 0.60).
+* **A robot-pretrained backbone (Ora-BF16) trails Qwen3.5-9B** on ML10 (held-out at RL step 60: 0.22 vs 0.31 from the
+  clone, 0.18 vs 0.33 from the base); Qwen3.5 stays.
 
-**Running now:** RL from PEAR (ML45, three runs); X-as-Policies 27B on ML10; RL from Qwen3.5-9B with native thinking;
-one-move offline VLM-RL through our LIBERO WAM (two rewards).
+**Running now:** the deployed LIBERO WAM's next rounds (distilling Flex-π's `trust` execution into its steered policy,
+then policy self-forcing). Mid-training's next round (a pinned serving stack, reasoning only at decision points, RL from
+the two best clones) awaits approval.
