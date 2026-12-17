@@ -141,9 +141,12 @@ class NativeWAM:
         return [self._push(s, zi, c, o["state"], np.asarray(o["frames"][0])) for s, zi, c, o in zip(states, chunks, obs, )]
 
     def _adv(self, B):
+        """The advantage input: ``q`` in [0, 1], or ``q < 0`` the dropped token (q = 0, present = 0, as in
+        training's ``adv_dropout``); None: no input at all."""
         if self.q is None or not self.cfg.adv_input:
             return {}
-        return {"adv": torch.tensor([[self.q, 1.0]] * B, device=self.dev), "adv_guidance": self.q_guidance}
+        tok = [self.q, 1.0] if self.q >= 0 else [0.0, 0.0]
+        return {"adv": torch.tensor([tok] * B, device=self.dev), "adv_guidance": self.q_guidance}
 
     def _batch(self, states):
         hist = torch.stack([s["z"] for s in states])
