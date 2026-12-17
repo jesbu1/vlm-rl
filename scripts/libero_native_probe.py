@@ -45,7 +45,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from libero_wam_probe import MOVES, action_align, perturb, prefer_keys  # noqa: E402
 
 REWARDS = {"wam/value_reach": (1.0, 0.005, 1.0, 1.0), "wam/value": (0.0,), "wam/obj_reach": (1.0, 1.0, 1.0),
-           "real/obj_reach": (1.0, 1.0, 1.0), "action_align": (0.0,)}
+           "real/value_reach": (1.0, 0.005, 1.0, 1.0), "real/value": (0.0,), "real/obj_reach": (1.0, 1.0, 1.0),
+           "action_align": (0.0,)}               # real/*: the scorers on the real outcome (their ceiling)
 TRUTHS = {"success_then_moves": (("truth_success", "truth_neg_moves"), (0.5, 1.0)),
           "reference_distance": (("truth_neg_ref_dist",), (2.0,))}
 
@@ -83,10 +84,11 @@ def _pad(chunk, H):
 
 def chunk_errors(w, rec, final, text):
     """For one real move (``Mover.record``: per chunk (inputs before, executed actions, hand after); ``final`` the
-    inputs after the move): the world model's one-step hand / object errors (cm) per chunk, and its teacher-forced
-    errors after each chunk (the real chunks fed in turn to its own predictions)."""
+    inputs after the move): the world model's one-step hand / object errors (cm) per chunk, its teacher-forced
+    errors after each chunk (the real chunks fed in turn to its own predictions), and the success probability and
+    value its heads give the real outcome (the last chunk's one step from the real observation before it)."""
     if not rec:
-        return [], [], [], []
+        return [], [], [], [], float("nan"), float("nan")
     inps = [r[0] for r in rec] + [final]
     chunks = [_pad(r[1], w.H) for r in rec]
     one = [_state(w, inps[k], (inps[k - 1], rec[k - 1][1]) if k else None, text) for k in range(len(rec))]
@@ -99,7 +101,7 @@ def chunk_errors(w, rec, final, text):
         st = w.world([st], c[None])[0][0]
         eth.append(float(np.linalg.norm(st["state"][0:3] - real[k][0:3])))
         eto.append(float(np.linalg.norm(st["state"][8:11] - real[k][8:11])))
-    return e1h, e1o, eth, eto
+    return e1h, e1o, eth, eto, float(nxt[-1]["success"]), float(nxt[-1]["value"])
 
 
 def run_task(job):
@@ -192,6 +194,7 @@ def run_task(job):
             ih, io, it = e[0:3], e[8:11], e[11:14]
             others = [k for k in moves if k != kind]
             rk = keys(rr["move_success"], np.nan, rr["hand"], rr["objs"][0], rr["objs"][1])
+            rv = keys(rr["errs"][4] >= 0.5, rr["errs"][5], rr["hand"], rr["objs"][0], rr["objs"][1])
             ik = keys(info["success_prob"][j] >= 0.5, info["value"][j], ih, io, it if np.isfinite(rr["objs"][1]).all()
                       else np.full(3, np.nan))
             rows.append({
@@ -207,13 +210,37 @@ def run_task(job):
                 "hand_moved_real": float(np.linalg.norm(rr["hand"] - eef(o0) * 100.0)),
                 "chunks": int(info["chunks"][j]), "reached_imagined": bool(info["reached"][j]),
                 "wam/value_reach": ik["value_reach"], "wam/value": ik["value"], "wam/obj_reach": ik["obj_reach"],
-                "real/obj_reach": rk["obj_reach"], "action_align": action_align(moves[kind], ref),
+                "real/obj_reach": rk["obj_reach"], "real/value_reach": rv["value_reach"], "real/value": rv["value"],
+                "action_align": action_align(moves[kind], ref),
                 "real_hand": rr["hand"].tolist(), "imag_hand": ih.tolist(), "real_obj": rr["objs"][0].tolist(),
                 "imag_obj": io.tolist(), "value": float(info["value"][j]), "success_prob": float(info["success_prob"][j]),
                 "real_chunks": rr["chunks"], "onestep_hand": rr["errs"][0], "onestep_obj": rr["errs"][1],
                 "tf_hand": rr["errs"][2], "tf_obj": rr["errs"][3]})
     env.close()
     return rows
+
+
+def pair_closer(rows: list[dict], gaps=(0.0, 5.0, 10.0)) -> dict:
+    """Discrimination where it is measurable: over pairs of commands from the same state whose first moved the goal
+    object (> 1 cm) and whose real outcomes are more than ``gap`` cm apart, how often the first's imagined object is
+    closer to its own real outcome than to the other's."""
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["state"], []).append(r)
+    out = {}
+    for gap in gaps:
+        hits = []
+        for rs in by.values():
+            for x in rs:
+                if x["obj_moved_real"] <= 1.0:
+                    continue
+                for y in rs:
+                    if y is x or np.linalg.norm(np.subtract(x["real_obj"], y["real_obj"])) <= gap:
+                        continue
+                    hits.append(np.linalg.norm(np.subtract(x["imag_obj"], x["real_obj"]))
+                                < np.linalg.norm(np.subtract(x["imag_obj"], y["real_obj"])))
+        out[f"gt{gap:g}cm"] = {"closer_to_own": round(float(np.mean(hits)), 3) if hits else None, "pairs": len(hits)}
+    return out
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -226,6 +253,7 @@ def summarize(rows: list[dict]) -> dict:
                            "obj_closer_to_own": float(np.mean([r["obj_err"] < r["obj_err_other"] for r in moved])) if moved
                            else float("nan")}
     out["still_object_err_cm"] = m("obj_err", [r for r in rows if r["obj_moved_real"] <= 1.0])
+    out["moved_object_pairs"] = pair_closer(rows)
     if rows and "onestep_hand" in rows[0]:              # where the closed loop's error comes from
         flat = lambda k: [x for r in rows for x in r[k]]
         out["onestep_hand_err_cm"] = float(np.mean(flat("onestep_hand"))) if flat("onestep_hand") else float("nan")
@@ -248,6 +276,8 @@ def summarize(rows: list[dict]) -> dict:
         tk = lambda r: tuple(r[k] for k in tkeys)
         res = {}
         for rname, rm in REWARDS.items():
+            if rows and rname not in rows[0]:           # rows of an older probe
+                continue
             hits = []
             for mv in by.values():
                 ks = list(mv)

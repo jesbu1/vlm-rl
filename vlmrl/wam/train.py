@@ -333,7 +333,8 @@ def goal_target(offset_cm, grip) -> np.ndarray:
 
 NATIVE_PAD = np.array([0, 0, 0, 0, 0, 0, -1.0], np.float32)      # before the first chunk: still, gripper open
 NATIVE_HAND, NATIVE_OBJ = slice(0, 3), slice(8, 11)               # state dims: the hand, the goal object (cm)
-VALUE_KINDS = ("demo", "flexpi_clean", "flexpi_dart", "flexpi_explore", "flexpi_policy")   # traces run to the end
+VALUE_KINDS = ("demo", "flexpi_clean", "flexpi_dart", "flexpi_explore", "flexpi_policy",   # traces run to the end
+               "wam_move")
 
 
 def native_state(steps: dict) -> np.ndarray:
