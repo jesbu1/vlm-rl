@@ -28,7 +28,11 @@ import numpy as np
 
 def _fp(a):
     from vlmrl.flexpi.runtime import FlexPi
-    return FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
+    fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, seed=a.seed, libero_root=a.libero_root)
+    if getattr(a, "cond", None):           # a command-conditioned fine-tune's adapters, active in the policy too
+        from vlmrl.flexpi import cond
+        cond.load(fp.model, a.cond)
+    return fp
 
 
 def _emit(out, rec):
@@ -270,6 +274,8 @@ def main():
         s.add_argument("--methods", nargs="+", default=["straight", "project", "sdedit_project", "guide", "policy"])
         s.add_argument("--tasks", type=int, nargs="*", default=[0])
         s.add_argument("--libero-root", default=None, help="a LIBERO tree other than Flex-π's submodule (LIBERO-PRO)")
+        s.add_argument("--cond", default=None, help="flexpi_cond_train.py's checkpoint: its LoRA adapters stay on (does "
+                                                    "the fine-tune change the policy?)")
     sp = sub.choices["policy"]
     sp.add_argument("--suite", default="libero_spatial")
     sp.add_argument("--trials", type=int, default=3)
