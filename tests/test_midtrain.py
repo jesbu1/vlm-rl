@@ -490,6 +490,25 @@ def test_episode_weighting_gives_every_episode_the_same_total_weight(tmp_path):
         Corpus({"episodes": [str(tmp_path / "eps")], "weighting": "token"})
 
 
+def test_a_wandb_outage_at_init_does_not_kill_the_run(tmp_path, monkeypatch):
+    wandb = pytest.importorskip("wandb")
+    from vlmrl.trainer import TrainConfig, Trainer, make_env_bundle
+
+    def broken(**kw):
+        raise RuntimeError("HTTP 500: An internal error occurred")
+    monkeypatch.setattr(wandb, "init", broken)
+    monkeypatch.setattr(wandb, "teardown", lambda: None)
+    rng = np.random.default_rng(6)
+    _write_shard(tmp_path / "eps", [_episode(rng)])
+    cfg = TrainConfig(env="none", out_dir=str(tmp_path / "run"), steps=0, eval_every=0, log_samples_every=0,
+                      save_every=0, lr=0.1, sft={"episodes": [str(tmp_path / "eps")]}, sft_steps=2, sft_batch=2,
+                      wandb_project="p")
+    tr = Trainer(cfg, policy=_SFTPolicy(random_generate(0)), bundle=make_env_bundle("none", {}))
+    assert tr.wandb is None
+    tr.train()
+    assert len(open(tmp_path / "run" / "sft_metrics.jsonl").readlines()) == 2
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})

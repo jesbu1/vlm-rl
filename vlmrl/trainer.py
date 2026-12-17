@@ -398,9 +398,16 @@ class Trainer:
             try:
                 self.wandb = wandb.init(**kw)
             except Exception as e:  # noqa: BLE001 - a wandb outage (HTTP 500 at init) must not kill a run
-                print(f"[warn] wandb.init failed ({e!r}); logging offline to {cfg.out_dir}/wandb", flush=True)
-                self.wandb = wandb.init(**kw, mode="offline")
-            self.backfill_wandb()
+                # the failed run still holds its id in this process's wandb service, so a second init (even offline)
+                # is refused: run without wandb (metrics.jsonl and the episode dumps are written either way)
+                print(f"[warn] wandb.init failed ({e!r}); running without wandb", flush=True)
+                try:
+                    wandb.teardown()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.wandb = None
+            if self.wandb:
+                self.backfill_wandb()
         if pending is not None:  # crashed after checkpointing this step but before logging it
             self.log(self.start_step, pending)
 
