@@ -21,7 +21,7 @@
 
 \title{VLM reinforcement learning on PointMaze and Metaworld:\\what worked, what didn't, and why}
 \author{vlmrl project notes}
-\date{Built from the wandb runs; updated 15 December 2026 (\code{scripts/make\_results\_pdf.py})}
+\date{Built from the wandb runs; updated 17 December 2026 (\code{scripts/make\_results\_pdf.py})}
 
 \begin{document}
 \maketitle
@@ -96,12 +96,28 @@
   episode needs a value head; value and motor priors learned from ten tasks erode held-out tasks. A 45-class WAM's
   rewards transfer to unseen tasks (0.78 vs 0.59) but do not raise held-out success: the policy still trains on the ten
   training tasks only (Section~\ref{sec:wam}).
-\item \textbf{On LIBERO, our own WAM imagines given moves where Flex-$\pi$ cannot.} Flex-$\pi$ (6B) works as a steerable
-  controller (online VLM-RL through it: main set 0.64 $\to$ 0.78, LIBERO-PLUS 0.75 $\to$ 0.95), but ignores the actions
-  it is given, even after an action-conditioning fine-tune. Our WAM, trained on 124 LIBERO tasks with varied moves,
-  predicts the given move's outcome on training, held-out and LIBERO-PRO states (hand 0.99, object 0.87--0.88), and its
-  value-first reward ranks moves as well as imitating the expert; one-move offline RL through it is running
+\item \textbf{On LIBERO, our own WAM imagines given moves where Flex-$\pi$ cannot, but RL through it has not improved
+  the policy.} Flex-$\pi$ (6B) works as a steerable controller (online VLM-RL through it: main set 0.64 $\to$ 0.78,
+  LIBERO-PLUS 0.75 $\to$ 0.95), but ignores the actions it is given, even after an action-conditioning fine-tune. Our
+  turn-level WAM, trained on 124 LIBERO tasks with varied moves, predicts the given move's outcome on training,
+  held-out and LIBERO-PRO states (hand 0.99, object 0.87--0.88); one-move offline RL through it holds the clone
+  (value-first reward, 0.63 $\to$ 0.66) or collapses (0.68 $\to$ 0.16), and four imagined moves per episode exploit it
   (Sections~\ref{sec:flexpi}, \ref{sec:lwam}).
+\item \textbf{No WAM yet both steers well and imagines its own steered execution} (the research plan's Stage 0).
+  Taught to imagine its own trust-steered execution (about 240 GPU-hours), Flex-$\pi$ follows the command on training
+  states only (imagined hand own-closer 0.62--0.68, bar 0.8); Cosmos3-Edge zero-shot imagines only the wrist camera's
+  motion (0.74--0.75 over 648 branches); our native-chunk WAM, given the real executed chunks, tells contact outcomes
+  apart (0.85 on held-out tasks) but not in its own closed loop (about 0.61), and its steered policy finishes at most
+  0.65 of the demonstration-waypoint episodes (bar 0.9; Sections~\ref{sec:flexpiwm}, \ref{sec:cosmos},
+  \ref{sec:native}).
+\item \textbf{Mid-training the steering VLM: answer-only mid-training helps, templated reasoning hurts.} On LIBERO
+  (Qwen3.5-4B, straight-line executor), mid-training on the 122 training tasks' transcripts before the usual clone
+  gives main set 0.67, domain R 0.57, LIBERO-PLUS 0.70 (192 / 192 / 96 episodes; without it 0.60 / 0.56 / 0.68). Motion
+  reasoning learned from successful episodes claims a hold in about 40\% of the turns with nothing held, hiding missed
+  grasps, and steering falls to 0.16--0.34 (Section~\ref{sec:midtrain}).
+\item \textbf{A robot-pretrained backbone does not transfer better.} Ora-BF16 (Qwen3.5-9B mid-trained on robot
+  experience) trails Qwen3.5-9B in both 9B recipes on ML10 (held-out at RL step 60: 0.22 vs 0.31 from the clone, 0.18
+  vs 0.33 from the base); Qwen3.5 stays (Section~\ref{sec:scale}).
 \item \textbf{Code as policy is the strongest baseline.} A code writer with exact positions and a skill library reaches
   0.79 on ML10's held-out tasks after RL (9B: 0.74 / 0.51 $\to$ 0.97 / 0.79 with a lower lr or a KL penalty), about twice
   the per-move policies' 0.38; not the project's direction (Section~\ref{sec:code}).
@@ -639,7 +655,7 @@ On ML45, RL from the base model got no signal at all. So far cloning, or another
 \section{Would a larger model generalize?}
 \label{sec:scale}
 Qwen3.5-4B and Qwen3-VL-4B are the same size and reach the same 0.57 on ML45's training tasks with the same recipe, yet
-transfer 0.12 vs 0.04: at this scale pretraining matters more than parameter count. Two tests:
+transfer 0.12 vs 0.04: at this scale pretraining matters more than parameter count. Three tests:
 \begin{itemize}
 \item \textbf{Scale: no gain so far.} Qwen3.5-9B (same family and architecture, 2.3$\times$ the parameters) with the same
   recipe (\code{policy=qwen35\_9b\_lora\_mlp}, 400 cloning steps). On ML45, with the same per-task eval as the 4B clone:
@@ -654,6 +670,24 @@ transfer 0.12 vs 0.04: at this scale pretraining matters more than parameter cou
   partly obeys). So the policy follows the instruction. When drawer-open is the actual task it still fails (0.05) because no
   training task ever showed it how to pull a drawer: held-out failures are missing \emph{motions}, not ignored language.
   This corrects the earlier reading of the per-task results (Fig.~\ref{fig:pertaskho}).
+\item \textbf{Robot pretraining of the backbone: no, and the track is closed.} Amazon FAR's Ora-BF16 is Qwen3.5-9B
+  mid-trained on robot experience (the same architecture; its 4,098 added action and control tokens unused here), a
+  drop-in for the 9B (\code{policy=ora\_9b\_lora\_mlp}). Both 9B recipes on ML10, matched to the Qwen3.5-9B runs and
+  stopped by a step-60 decision rule:
+  \begin{center}\small
+  \begin{tabular}{lrrrr}
+  \toprule
+  & \multicolumn{2}{c}{Ora-BF16} & \multicolumn{2}{c}{Qwen3.5-9B} \\
+  ML10, training / held-out tasks & start & RL step 60 & start & RL step 60 \\
+  \midrule
+  object + goal clone, then RL (200 + 100 episodes) & 0.84 / 0.28 & 0.88 / 0.22 & 0.85 / \textbf{0.38} & 0.92 / 0.31 \\
+  RL from the base, short reasoning (100 + 100) & 0.03 / 0.05 & 0.14 / 0.18 & 0.09 / 0.11 & 0.20 / \textbf{0.33} \\
+  \bottomrule
+  \end{tabular}
+  \end{center}
+  Ora clones as well as its base on the training tasks but transfers less, and RL from it starts lower and learns more
+  slowly (step 90: 0.18 / 0.24; the Qwen3.5-9B run converged at 0.34 / 0.30). The robot data it was mid-trained on
+  (bimanual teleoperation) does not carry over to this arm and this interface; Qwen3.5 stays the backbone.
 \end{itemize}
 
 \section{Why doesn't RL generalize here the way it does for frontier LLMs?}
@@ -994,11 +1028,12 @@ splits the model over two L40S (\code{device\_map}, with \code{device\_max\_memo
 MuJoCo's renderers) and vLLM serves it over the other two (tensor parallel). One RL step (8 groups of 8 episodes,
 low-effort thinking) takes about 25 minutes of rollouts and 30--40 minutes of training.
 
-\textbf{RL from PEAR} (low effort, object and goal; running to convergence). On ML10 the training tasks stall at
+\textbf{RL from PEAR} (low effort, object and goal). On ML10 the training tasks stall at
 0.25--0.27 from step 20 and held-out tasks dip and recover (0.36 untrained, 0.26--0.35 over steps 10--70; drawer-open never
 gets back to its untrained 0.50): RL adds nothing on ten tasks. On ML45, with 45 training tasks, both rise: training
 tasks 0.34 $\to$ \textbf{0.54} and held-out 0.33 $\to$ \textbf{0.44} by step 70 (door-lock 1.00, door-unlock 0.90,
-hand-insert 0.29; box-close and bin-picking stay below 0.15), past our best ML45 policy (0.41), and still rising.
+hand-insert 0.29; box-close and bin-picking stay below 0.15), past our best ML45 policy (0.41). It then levelled off
+(0.54 / 0.56 at step 220, flat and noisy since step 150) and was stopped there on Dec 15.
 
 \textbf{Thinking longer at test time helps; more turns alone does not.} The same RL checkpoints, evaluated (100 + 100
 episodes, the runs' own eval episodes) with a different reasoning effort or turn limit:
@@ -1029,10 +1064,12 @@ approach, not more turns, would let a careful policy finish.
 smaller models, zero-shot on ML10: Qwen3.5-9B 0.17 / 0.03 and 4B 0.13 / 0.03, with 60--66\% of replies never finishing
 (the 27B: 13\%). They use the numbers (98\% of the 9B's replies cite the object's offset) but loop: 79\% re-read the
 prompt, every reply says ``wait'', and one spends 34,000 characters on whether ``up'' in the world is ``down'' in the
-image. A short reason (256 tokens) works better for them (9B: 0.10 / 0.18). Running: RL from the 9B with thinking
-capped at 4096 tokens on ML10 (an unfinished reply is an invalid move and ranks last), to see whether RL teaches it to
-reason to the point. Also running: the PEAR ML45 run continued from step 100 with adaptive task sampling, and with
-medium reasoning effort.
+image. A short reason (256 tokens) works better for them (9B: 0.10 / 0.18). RL from the 9B with thinking capped at
+4096 tokens on ML10 (an unfinished reply is an invalid move and ranks last) does teach it to finish (unfinished
+replies 0.98 $\to$ 0.08) and reached 0.34 / 0.27 at step 100 (0.22 / 0.24 at step 120, when it was stopped), no better
+than the short-reasoning run at the same step (0.35 / 0.31). The PEAR ML45 run continued from step 100 with adaptive task sampling (0.55 / 0.57 at step 120)
+or medium reasoning effort (0.53 / 0.45 at step 110) did no better than uniform sampling at low effort (100 + 100
+episodes; both stopped on Dec 15).
 
 \section{A world-action model for Metaworld}
 \label{sec:wam}
@@ -1298,7 +1335,7 @@ Qwen3.5-9B, primitives only & 0.34 / 0.24 & 0.91 / 0.56 & 0.72 \\
 tasks; a KL penalty or a lower learning rate keeps it (0.79, the 27B writer's level). Lever-pull stays at 0 for every
 writer. \textbf{X-as-Policies} (Google's harness: the reply is a \code{class Program} run as one episode through move /
 gripper primitives, \code{env=xap\_metaworld}) gives the same picture without a skill library: Qwen3.5-9B 0.12 / 0.19
-$\to$ 0.67 / 0.57 (converged), Qwen3.5-27B 0.51 / 0.56 $\to$ 0.95 / 0.74 at step 240 (running); a hand-written
+$\to$ 0.67 / 0.57 (converged), Qwen3.5-27B 0.51 / 0.56 $\to$ 0.96 / 0.77 at step 270 (stopped on Dec 15, held-out still rising); a hand-written
 10-line generic program (grab the object, carry it to the goal) scores 0.70 / 0.61, and the writers converge on
 programs like it.
 
@@ -1346,6 +1383,81 @@ the loss with another branch's (0.1291 vs 0.1291), and imagined frames for diffe
 absolute pixels where the real outcomes differ by 12.3. Its data were expert demonstrations only, which never show
 what a different move does.
 
+\subsection{Flex-$\pi$ as the world model of its own steered execution: no-go}
+\label{sec:flexpiwm}
+The research plan's Stage 0 asks for one model that executes a command (here Flex-$\pi$'s \code{trust} steering,
+which works) and imagines what that execution does. Two routes start from the command instead of the 32-step chunk
+(\code{docs/environments/libero.md}). \textbf{Imagine, then act} needs an action expert that reads the future, and it
+barely does: shown a branch's real future, its chunk is closer to that branch's real move than to the others' in 0.63
+of 34 windows (0.51 without a future), 10.5\,cm off on 11\,cm moves. \textbf{Command-conditioned imagination}: the
+command (the hand's displacement per future frame, and the grip) enters the future tokens' timestep embeddings, is
+drawn into the frames as a target map, or is given as a goal frame (a goal slot); all zero-initialised, with or without
+LoRA and a branch-pair difference loss; trained on 2,400 \code{trust}-steered branches with their commands, the 4,800
+straight-line branches and the 600 episodes, later on 1,001 branch groups.
+
+\begin{center}\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.3cm}>{\raggedright\arraybackslash}p{8.6cm}r}
+\toprule
+Model & Measure & Result \\
+\midrule
+all paths + LoRA + pair loss, all data, 5,000 steps & imagined hand nearer its own command's real \code{trust} outcome, in the simulator (training / held-out / LIBERO-PRO states: 32 / 24 / 32 moves; released Flex-$\pi$ 0.50) & 0.44--0.58 \\
+& contact moves: imagined object nearer its own outcome (13--57 moves per set) & 0.00--0.58 \\
+high-noise video schedule (noise in [0.7, 1]), 8 training groups & imagined hand own-closer, on the training groups themselves (38 branches) & 0.62--0.68 \\
+the same, scaled: 1,001 groups (48 held out), 2,500 steps & held-out futures: own command fits better (the loss; gap $\le$ 0.5\%) & $\le$ 0.65, then 0.53 \\
+\midrule
+bar & & 0.8 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Over about 240 L40S GPU-hours of variants, one change made the imagined future follow the command: $\pi_1$'s
+noise-skewed video schedule, and then on training states only (+2--3\,dB PSNR, below the bar even there). On held-out
+states the command's use peaks at step 1,750 and fades while the held-out video loss rises: data-limited and
+recipe-short. The untried lever, about ten times more counterfactual states, was costed but not approved.
+\textbf{\code{trust} stays} the baseline controller and the executor when another model imagines.
+
+\textbf{Trust-steered counterfactual data for world models.} For that pair of models, and for distilling \code{trust}
+into our own WAM (Section~\ref{sec:native}): 24,000 \code{trust}-executed branches from 4,000 recorded demonstration
+states (libero\_spatial and libero\_object tasks 0--6, demonstrations 0--44: no held-out task, LIBERO-PRO or LIBERO-PLUS
+state), six commands each (the waypoint expert's, random, turned 60--180\textdegree, the other grip). Each records the
+native 20\,Hz actions, every scene entity's position, the gripper's contacts and frames every 4 steps, converted into
+the native WAM's shards (\code{scripts/flexpi\_native.py}; 337,102 rows): gripper--object contact in 0.55 of the rows,
+an object moved by more than 1\,cm in 0.61 of the traces, success 0.35; 2.7\,h on one 8-GPU node.
+
+\section{Cosmos3-Edge as the WAM: no-go zero-shot}
+\label{sec:cosmos}
+NVIDIA Cosmos3-Edge (4B; an autoregressive text tower and a diffusion tower over Wan-2.2 latents and action tokens,
+with forward and inverse dynamics; DROID's Franka among its embodiments) was the fallback for the deployed WAM. Phase 1
+asked whether, zero-shot, it imagines the outcome of the actions it is given on LIBERO (go: own-closer $\ge$ 0.8,
+clearly above chance on contact moves). Its LIBERO action slot is untrained, so LIBERO goes through the DROID domain,
+in the action frame its own inverse dynamics reads LIBERO motion in (fitted on 2,688 frame pairs: turned 180\textdegree{}
+about the wrist camera's axis and tilted about 20\textdegree; the natural frame gives chance). Data: counterfactual
+branch groups, six moves from one simulator state executed by the straight-line controller (contact: an object moved
+by more than 1\,cm). Own-closer 40 steps on (chance 0.50), all / contact moves:
+
+\begin{center}\small
+\begin{tabular}{lrrr}
+\toprule
+& training tasks & held-out tasks & LIBERO-PRO swaps \\
+& (336 branches, 139 contact) & (144, 84) & (168, 41) \\
+\midrule
+wrist view (DINO) & \textbf{0.74} / 0.74 & \textbf{0.74} / 0.69 & \textbf{0.75} / 0.68 \\
+agentview (DINO) & 0.53 / 0.52 & 0.54 / 0.53 & 0.55 / 0.61 \\
+sideview (DINO) & 0.52 / 0.54 & 0.55 / 0.58 & 0.58 / 0.56 \\
+tracked hand (agentview) & 0.57 / 0.54 & 0.57 / 0.58 & 0.61 / 0.62 \\
+tracked object (agentview) & 0.51 / 0.51 & 0.53 / 0.55 & 0.52 / 0.50 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Its imagined futures do depend on the actions (imagined agentviews of different branches differ by about 4
+mean absolute pixels, the real ones by 3), but only the wrist camera's ego-motion follows them: not the arm or the
+objects in the scene views, not the gripper (a move against the same move with the other grip: 0.52), and contact
+moves no better than free ones. Its own DROID episode shows the same split (wrist 20 of 20 windows, the exterior views
+0.45--0.60), so this is the base model, not the conversion. A fine-tune would mean teaching it a new embodiment at
+NVIDIA's recipe scale (a global batch of 2,048 for 2,000--5,000 iterations on 16 GPUs); not started. The branch groups
+and their scorer are model-agnostic and stay.
+
 \section{Our own WAM on LIBERO}
 \label{sec:lwam}
 The Metaworld WAM's code (\code{vlmrl/wam}), trained on LIBERO from the simulator, with every move executed by
@@ -1385,9 +1497,166 @@ their real-outcome ceilings within 0.02. The value-first reward ranks as well as
 weak part is the pixels (imagined frames are only level with copying the start frame, 22.5 vs 22.4\,dB), which these
 rewards do not use. Object progress alone is weak for one move (a move rarely moves the object) and prefers skipping a
 grasp (0.43 against the other-grip move; the value head 0.78), the failure that collapsed one-move RL on Metaworld.
-\textbf{One-move offline VLM-RL through it} (from the clone, 48 groups of 8 per step, evaluated in the simulator with
-the same controller) is running with the value-first reward and with object-then-reach; at step 0 the clone scores
-0.63--0.68 on the main set (192-episode baseline: 0.69, LIBERO-PLUS 0.78).
+\textbf{One-move offline VLM-RL through it} (Qwen3.5-4B from the clone, GRPO at lr 2e-6, 48 groups of 8 per step from
+recorded states of the training tasks; greedy evaluation every 10 steps on 96 main-set episodes in the simulator with
+the same controller; to the plateau rule). Main set, and its training-task and held-out subsets:
+
+\begin{center}\small
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{3}{c}{value, then object, then reach} & \multicolumn{3}{c}{object, then reach} \\
+step & main & training & held out & main & training & held out \\
+\midrule
+0 (the clone) & 0.63 & 0.89 & 0.67 & 0.68 & 0.89 & 0.50 \\
+40 & 0.58 & 0.82 & 0.67 & 0.26 & 0.39 & 0.17 \\
+120 (plateau) & 0.66 & 0.79$^a$ & 0.58$^a$ & 0.16$^b$ & 0.32$^a$ & 0.17$^a$ \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^a$ step 100; $^b$ step 110 (stopped at 116).}
+\end{center}
+
+\noindent \textbf{Value-first holds the clone's level and does not improve it} (within the $\pm$0.05 of 96 episodes);
+\textbf{object-then-reach collapses}. Both learn to stop changing the gripper in imagination (the share of imagined
+moves that open or close it falls from 0.25 to 0 by step 50--70, while the simulator evaluations stay at the clone's
+0.3): one move cannot show what a grasp is for. \textbf{Four imagined moves per episode} (\code{wam\_max\_turns=4}, 16
+groups per step) \textbf{exploit the WAM instead}: value-first fell monotonically (main set 0.67 $\to$ 0.45 by step 55,
+training tasks 0.86 $\to$ 0.46; stopped), object-then-reach rose to 0.69 at step 20, then fell to 0.35 at step 50 and
+0.01--0.05 over steps 60--120, while the evaluations' grip changes rose (0.30 $\to$ 0.44 and 0.35 $\to$ 0.54--0.59):
+the policy toggles the gripper where the WAM's heads like it. The straight-line WAM line is closed; its lessons are
+Stage 1's guards (a KL or low learning rate, a disagreement penalty, the imagined-vs-real gap at every evaluation,
+refreshing the WAM on real episodes). Here the executor is a straight line and the WAM imagines it, so neither RL nor
+deployment gets a skilled low-level policy: the next section's WAM is meant to be that policy.
+
+\section{The WAM we deploy: go / no-go rounds}
+\label{sec:native}
+One network that is both the steered low-level policy and the world model of its own steered execution, so that VLM-RL
+can run inside the model that is later deployed (\code{vlmrl/wam/native.py}, \code{native\_wam.py}; ``The WAM we
+deploy'' in \code{docs/environments/libero.md}). The action is a chunk of 16 of LIBERO's native 20\,Hz actions; two
+cameras (agentview and wrist); steering by a 3-D hand target (plus grip), labelled by hindsight; 134M parameters.
+Training data come from the training tasks only (LIBERO-90 and libero\_spatial / object 0--6, goal, libero\_10;
+demonstrations 0--44): 5,580 human demonstrations, 2,487 Flex-$\pi$ traces, 16,740 branches and 2,480 play traces.
+A VLM move is executed as a closed loop of steered chunks (up to 4) and imagined by the same loop with the world mode
+supplying each next observation. The plan's two tests: \textbf{\#1, the steered policy} (demonstration waypoints
+$\ge$ 0.9, LIBERO-PRO position swaps $\ge$ 0.7, reach $\le$ 3\,cm, the unsteered policy at its data's level) and
+\textbf{\#2, imagination of its own steered execution} (the imagined outcome nearer its own command's real outcome
+than to other commands' in $\ge$ 0.8 of cases; a scorer of imagined outcomes ranking commands $\ge$ 0.7 against
+``the expert finishes: success, then fewer moves''). Five rounds so far, all with \code{trust}-projected steering (the
+learned steering alone misses its targets by 4.7--9.1\,cm):
+
+\begin{center}\small
+\resizebox{\linewidth}{!}{\begin{tabular}{>{\raggedright\arraybackslash}p{6.4cm}rrrrr}
+\toprule
+& \multicolumn{3}{c}{\#1: task success} & \multicolumn{2}{c}{\#2: contact moves, imagined object own-closer} \\
+Round (what changed) & waypoints & unsteered & PRO swaps & closed loop & given the real chunks \\
+\midrule
+\code{big\_h16}: 80k steps on the data above & 0.50 & 0.50 & 0.2 / 0.4 & 0.56 & -- \\
+\code{ft\_adv\_contact}: + advantage conditioning ($\pi_1$-style), high-noise world samples, contact weighting (30k) & \textbf{0.65} & 0.20 & 0.20 / 0.30--0.40 & 0.52 / 0.55 & -- \\
+\code{sf\_contact}: self-forcing from \code{big\_h16} (the world mode on its own 2--5-chunk rollouts; 15k) & 0.45 & 0.40 & 0.10 / 0.40 & 0.55 / 0.58 & -- \\
+\code{cf\_contact}: + 17,080 counterfactual moves executed by the WAM itself (10k) & 0.40 & 0.25 & -- & 0.56 / \textbf{0.66} & 0.77 / \textbf{0.85} \\
+\code{cf2}: + Flex-$\pi$'s 24,000 \code{trust} branches as world data (10k) & 0.375 & 0.50 & \textbf{0.40 / 0.50} & 0.58 / 0.61 & \textbf{0.79 / 0.85} \\
+\midrule
+bar & 0.9 & data's level & 0.7 & 0.8 & 0.8 \\
+Flex-$\pi$ \code{trust} (reference) & 0.95 & 1.00$^c$ & 0.70 / 0.80 & -- & -- \\
+\bottomrule
+\end{tabular}}\\[2pt]
+{\footnotesize Waypoints: libero\_spatial, 10 tasks $\times$ 2 held-out demonstrations (20 episodes), \code{trust}-steered;
+unsteered: the WAM's own policy on the same starts; PRO swaps: libero\_spatial\_swap / libero\_object\_swap;
+\#2: training / held-out tasks (one number: not split). $^c$ Flex-$\pi$ alone.}
+\end{center}
+
+\begin{itemize}
+\item \textbf{Steering reaches but does not finish tasks.} Projecting the chunks onto a 3\,cm ball around the
+  remaining displacement while they are sampled (Flex-$\pi$'s \code{trust} recipe) reaches (median 2.1--2.6\,cm), but
+  task success stays at 0.375--0.65 against Flex-$\pi$'s 0.95. Flow-reversal steering (Tang et al.\ 2026: the policy's
+  own chunk with its xyz on the straight path, inverted to noise and denoised again) reaches closer (0.8--1.4\,cm) and
+  finishes less (waypoints 0.10).
+\item \textbf{Advantage conditioning broke the prior}: every chunk (exploratory, branch, play) became a policy label,
+  diluting the demonstrations (an ablation with only the new labels reproduces the fall; the unsteered policy falls
+  to about 0.2 at every advantage quantile).
+\item \textbf{Self-forcing stopped the open-loop error from compounding} (object after 4 of its own chunks 5.2 $\to$
+  2.8\,cm) but not the contact failure: the commands' real outcomes differ by a median 5.8\,cm, the imagined error is
+  5.7\,cm.
+\item \textbf{Counterfactual moves from the executor itself fixed the world model, not the loop.} Given the real
+  executed chunks, the world model tells the commands' contact outcomes apart (0.77 / 0.85 on training / held-out
+  tasks; 0.98 / 0.95 for pairs whose real outcomes differ by more than 10\,cm). In its own closed loop it does not (about 0.61): the imagined
+  executor first ran 3.3 chunks where the real one stops after 1.2--1.8; with the stop fixed the chunk counts match
+  (1.65 vs 1.66) and the gap stays (held out 0.62 in the closed loop vs 0.86 given the chunks; on moves of several
+  chunks, end errors of 7.3 vs 3.6\,cm). The later chunks, drawn from imagined frames, are where imagination and reality part.
+\item \textbf{The scorer is near the bar on real outcomes only}: after the value head's retraining, the value scorer
+  ranks commands 0.71--0.75 on the real outcomes (\code{cf\_contact}, \code{cf2}) and 0.50--0.56 on the imagined ones.
+\item \textbf{Next (running):} distil Flex-$\pi$'s \code{trust} execution into the steered policy (its 24,000 branches
+  as steered-policy labels, the unsteered prior kept on its own labels), then policy self-forcing (policy samples
+  conditioned on the model's own rollout, so the executor in imagination draws the chunks the real one would), each
+  followed by \#1 and \#2.
+\end{itemize}
+
+\section{Mid-training the steering VLM (LIBERO, round 1)}
+\label{sec:midtrain}
+Which mid-training before the usual clone makes the steering VLM steer best and transfer furthest
+(\code{docs/training/midtraining.md})? Qwen3.5-4B (LoRA), turn-level moves through the straight-line executor, the
+goal objects' offsets in the text. \textbf{Stage A} (the mid-training): 100 steps $\times$ 480 samples on the 122
+training tasks (demonstrations 0--44 and their straight-line executions, 70:30; never the held-out tasks, LIBERO-PRO,
+LIBERO-PLUS, demonstrations 45--49 or the two LIBERO-90 tasks whose goal is a held-out task's), answer only (M1a), with
+EgoLAP-style motion rationales from the simulator's scene facts (M1), plus perception questions (M2), plus general
+vision-language replay (M3). \textbf{Stage B}: the usual clone on the 14 RL tasks (60 $\times$ 480, every episode
+weighted equally). Molmo3-4B is the second base (served by HF generation: Qwen--Molmo3 comparisons cross serving
+paths). Greedy evaluations, zero-shot outside the training tasks; one evaluation of 192 episodes moves by about 0.05
+between runs of the same adapter, so main-set differences under about 0.07 are not significant. 181 of the 185
+approved GPU-hours.
+
+\begin{center}\small
+\begin{tabular}{lrrrrr}
+\toprule
+& main set & turn-limit & domain R & LIBERO- & hold \\
+Arm & (192) & endings & (192) & PLUS (96) & claims \\
+\midrule
+recipe clone (behaviour cloning; reference) & 0.58 & 0.23 & 0.48 & 0.58 & \\
+M0-answer (stage B only) & 0.60 & 0.20 & 0.56 & 0.68 & \\
+\textbf{M1a} (A: answer only, then B) & \textbf{0.67} & 0.16 & \textbf{0.57} & \textbf{0.70} & \\
+M2 (A: motion + perception) & 0.34 & 0.31 & 0.30 & 0.40 & 0.40 \\
+M3 (A: motion + perception + replay) & 0.24 & 0.35 & 0.32 & 0.35 & 0.42 \\
+M0-motion (stage B only) & 0.16 & 0.41 & 0.14 & 0.19 & 0.39 \\
+Qwen-locate-img (image only, B only) & 0.04 & 0.52 & -- & 0.05 & \\
+Molmo3-answer & 0.28 & 0.69 & 0.26 & 0.32 & \\
+Molmo3-motion & 0.16 & 0.35 & 0.16 & 0.20 & 0.47 \\
+Molmo3-answer-img / -locate-img & 0.04 / 0.00 & 0.85 / 0.96 & 0.03 / 0.02 & 0.08 / 0.01 & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Hold claims: the share of turns with nothing held whose reasoning says the gripper holds something. M1
+(stage A with motion), M1-img and M0-answer-img did not finish inside the round's budget.
+\begin{itemize}
+\item \textbf{Answer-only mid-training helps}: M1a over the same clone without stage A, +0.07 on the main set, from
+  LIBERO-PRO's position swaps (0.54 vs 0.38) and the held-out tasks (0.71 vs 0.62), with the fewest turn-limit endings;
+  level in domain R and on LIBERO-PLUS. Weighting stage B's episodes equally (not its turns) was needed: per turn, the
+  long dithering episodes dominate and the clone stalls (0.49--0.54).
+\item \textbf{Templated motion reasoning in the reply hurts closed-loop steering} at this scale (0.16--0.34). The
+  mechanism: \textbf{the rationale hides failed grasps}. About 40\% of the turns with nothing held carry a rationale
+  that claims a hold (the reverse: under 1\%): in every successful training episode closing meant holding, so after a
+  missed grasp the reasoning follows the grip command (``the gripper is closed on the bowl \ldots{} carry it over the
+  plate''), not the scene, and the next move follows the reasoning. Faithful recovery relabels for failed grasps (2,616
+  turns on the 14 RL tasks, about 22.5k on the 122) and reasoning only at decision points are the next round's answer.
+\item \textbf{Image-only clones fail at this data scale} (0.00--0.05, both bases): without the object lines they
+  misjudge height, descending a third of the way and closing in the air.
+\item \textbf{Forgetting}: none on CV-Bench (2,638 questions; 0.79--0.85 for every adapter, the base 0.82), but
+  \textbf{perception targets bias yes / no answers to ``No.''}: after stage A with them, RoboSpatial-Home configuration
+  0.54--0.55 and compatibility 0.17 (the base 0.71 and 0.34; mean 0.31--0.34 vs 0.47), because their holding / touching
+  / success questions are ``No.'' on most frames. Balance yes and no before using them again.
+\item \textbf{The serving stack is a confounder.} The image Molmo3 needs (transformers 5.27.1, a vLLM nightly) costs
+  the recipe clone 0.06 on the main set, 0.18 in domain R and 0.16 on LIBERO-PLUS against the shipped image (vLLM
+  0.33). A CPU-only comparison finds the image processor, chat template, sampling defaults and simulator identical;
+  what differs is vLLM's numerics: FlashInfer CuTe-DSL kernels for the 24 Gated DeltaNet layers' prefill on SM8x GPUs
+  (Triton / FLA before), hybrid prefix caching and custom ops. The moves are digits with near-tied tokens, so small
+  logit shifts flip them and the closed loop compounds them; and greedy vLLM is not batch-invariant (the same adapter
+  on the same stack: different first replies in 4 of 4 matched episodes, 0.54 vs 0.49 on the main set). Every arm above
+  was evaluated on the same stack. Pins for the next round, to be verified against the shipped numbers:
+  \code{-{}-additional-config '\{"gdn\_prefill\_backend": "triton"\}' -{}-no-enable-prefix-caching} and
+  \code{VLLM\_BATCH\_INVARIANT=1}.
+\item \textbf{Next round} (proposed, awaiting approval, about 80 GPU-hours): the pin check and pinned re-evaluations,
+  the M1a-when-needed clone (the facts' rationale, recovery moves included, only at the start, a grip change or a stall),
+  then GRPO from M1a and M1a-when-needed with M0-answer as the control.
+\end{itemize}
 
 \section{Methodology lessons}
 \label{sec:noise}
@@ -1427,6 +1696,14 @@ More (or similar) training tasks & ML45 held-out 0.11 / 0.04 / 0.12 with 10 / 20
 Policy states the goal itself (cloned) & ML10 held-out 0.01--0.03 & estimates memorized per task: 26--31\,cm off on held-out tasks \\
 KL to the base in RL from the base & ML45 0.24 / 0.17 converged & lower than without it (0.32 / 0.20) \\
 RL alone on ML10, 32 groups/step & 0.08--0.10 (steps 40--170) & same plateau as 16 groups: multi-phase motions never sampled \\
+Dr.~GRPO (centred advantages, token-mean loss) & ML10 0.96 / 0.30 vs 0.99 / 0.38 & transfers worse than GRPO with \code{traj\_mean} \\
+Ora-BF16 (robot-pretrained 9B) as the backbone & ML10 held-out at step 60: 0.22 (clone), 0.18 (reasoning RL) vs 0.31, 0.33 & robot mid-training does not carry over to this arm and interface \\
+Flex-$\pi$ imagining its own steered execution & hand own-closer 0.62--0.68 on training states only & data-limited and recipe-short (about 240 GPU-hours) \\
+Cosmos3-Edge as the WAM, zero-shot & wrist 0.74--0.75, scene views at chance & LIBERO slot untrained; actions show only as wrist ego-motion \\
+RL through the turn-level LIBERO WAM & one move flat or collapsing; four moves exploit it & one move cannot show a grasp; the policy toggles the gripper for the heads \\
+Advantage conditioning of the native WAM & unsteered policy 0.50 $\to$ 0.20 & every chunk a policy label dilutes the demonstrations \\
+Templated motion reasoning (mid-training) & LIBERO 0.16--0.34 vs 0.60--0.67 answer only & rationales learned from successes hide missed grasps \\
+Image-only LIBERO clones & 0.00--0.05 & without the object lines they misjudge height \\
 \bottomrule
 \end{tabular}\par}
 
@@ -1445,6 +1722,10 @@ RL alone on ML10, 32 groups/step & 0.08--0.10 (steps 40--170) & same plateau as 
   the goal itself memorizes it per task. Goal finding that transfers would need training tasks whose goals move a lot
   (or many more tasks); even then, the goal-given ceiling is small (ML10 0.22, mostly door-close; ML45 no gain).
 \item A larger eval (128+ episodes) or pooled evals would make step-to-step comparisons meaningful.
+\item LIBERO, Stage 0 of the research plan: can one model execute like Flex-$\pi$'s \code{trust} and imagine its own
+  execution? Running: distilling \code{trust} into the native WAM's steered policy, then policy self-forcing
+  (Section~\ref{sec:native}). Mid-training's next round (pinned serving stack, reasoning only at decision points, RL
+  from the two best clones) awaits approval (Section~\ref{sec:midtrain}).
 \end{itemize}
 
 \appendix
