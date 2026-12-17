@@ -41,6 +41,8 @@ class CorpusConfig:
     weighting: str = "turn"                             # turn: every protocol turn weighs the same; episode: every
                                                         # episode does (a turn weighs mean length / its episode's
                                                         # length), as behaviour cloning's loss_agg=traj_mean
+    recovery: float = 0.0                               # failed-grasp recovery samples per protocol sample, from failed
+                                                        # episodes' turns after a missed grasp (vlmrl.midtrain.recovery)
     paraphrase: bool = False                            # motion rationales rewritten by an LLM where a check passed
                                                         # (scripts/midtrain_paraphrase.py's <shard>.para.jsonl)
     perception: float = 0.0                             # perception samples per protocol sample (M2)
@@ -136,9 +138,12 @@ class Corpus:
                     check_allowed(st["suite"], st["task_id"], st.get("demo"))
                     yield si, ri, r
 
-        proto = []
+        proto, rec = [], []
         for si, ri, r in episodes(cfg.episodes):
             self.stats[f"episodes/{r.get('source', '?')}"] += 1
+            if cfg.recovery > 0 and not r["success"]:
+                from vlmrl.midtrain.recovery import missed_grasp_turns
+                rec += [(si, ri, t, a.tolist()) for t, a in missed_grasp_turns(r) if t < cfg.max_turn]
             if cfg.success_only and not r["success"]:
                 continue
             self.stats[f"episodes_used/{r.get('source', '?')}"] += 1
@@ -149,6 +154,13 @@ class Corpus:
         assert cfg.weighting in ("turn", "episode"), cfg.weighting
         self.mean_len = len(proto) / max(1, sum(1 for it in proto if it[3] == 0))
         self.items += proto
+        if rec:
+            n = int(round(cfg.recovery * len(proto)))
+            for j in rng.choice(len(rec), size=n, replace=n > len(rec)):
+                si, ri, t, a = rec[int(j)]
+                self.items.append(("recovery", si, ri, t, a))
+            self.stats["recovery"] += n
+            self.stats["recovery_candidates"] += len(rec)
         if cfg.perception > 0:
             frames = []
             src = cfg.perception_episodes if cfg.perception_episodes is not None else cfg.episodes
@@ -182,7 +194,9 @@ class Corpus:
         return len(self.items)
 
     # -- samples
-    def protocol_messages(self, sh: Shard, r: dict, t: int, ri: int | None = None) -> list[dict]:
+    def protocol_messages(self, sh: Shard, r: dict, t: int, ri: int | None = None, final_action=None) -> list[dict]:
+        """The turn-``t`` sample of an episode; ``final_action``: the trained reply's move instead of the recorded
+        one (a recovery label), its rationale from the same facts."""
         from vlmrl.rollout import context_view
         from vlmrl.types import Obs
         itf = self.interface
@@ -192,9 +206,11 @@ class Corpus:
             obs = Obs(image=sh.frame(tu["frame"]) if j == t else _DUMMY, state=np.asarray(tu["state"], np.float32),
                       extras=tu["extras"])
             msgs.append({"role": "user", "content": itf.observation_message(obs, j, None, False)})
+            act = np.asarray(final_action if (j == t and final_action is not None) else tu["action"], float)
             para = (sh.para.get(ri) or [None] * (j + 1))[j] if self.cfg.paraphrase and ri is not None else None
-            reply = (para + "\n" + itf.format_action(np.asarray(tu["action"], float)) if para else
-                     itf.expert_reply(np.asarray(tu["action"], float), obs))
+            if final_action is not None and j == t:
+                para = None
+            reply = para + "\n" + itf.format_action(act) if para else itf.expert_reply(act, obs)
             msgs.append({"role": "assistant", "content": [{"type": "text", "text": reply}]})
         return context_view(msgs[:-1], self.cfg.max_images, self.cfg.max_frames) + [msgs[-1]]
 
@@ -230,6 +246,8 @@ class Corpus:
         r = sh.records[ri]
         if kind == "protocol":
             return self.protocol_messages(sh, r, t, ri)
+        if kind == "recovery":
+            return self.protocol_messages(sh, r, t, ri, final_action=extra)
         if kind == "perception":
             return self.perception_messages(sh, r, t, extra, rng if rng is not None else np.random.default_rng(i))
         return self.replay_messages(sh, r)

@@ -509,6 +509,46 @@ def test_a_wandb_outage_at_init_does_not_kill_the_run(tmp_path, monkeypatch):
     assert len(open(tmp_path / "run" / "sft_metrics.jsonl").readlines()) == 2
 
 
+def _missed_grasp_episode(rng):
+    """Approach, close beside the bowl (it stays on the table), 'carry' nothing to the plate and open there."""
+    hands = [np.array([10, 0, 20.0]), np.array([13, 0, 4.0]), np.array([13, 0, 4.0]), np.array([13, 0, 14.0]),
+             np.array([-10, 0, 14.0]), np.array([-10, 0, 14.0])]
+    grips = [-1.0, -1.0, 1.0, 1.0, -1.0, -1.0]                     # commanded: closed at turns 2 and 3
+    moves = [np.r_[hands[1] - hands[0], 1.0], np.r_[0, 0, 0, -1.0], np.r_[0, 0, 10, -1.0], np.r_[-23, 0, 0, 1.0],
+             np.r_[0, 0, 5, 1.0]]
+    obs = []
+    for h, g in zip(hands, grips):
+        ex = {"moved": [0.0, 0, 0], "grip": g, "instruction": "put the bowl on the plate", "steps": 1,
+              "objects": [{"name": "bowl", "offset": list(BOWL - h)}, {"name": "plate", "offset": list(PLATE - h)}],
+              "facts": pick_place_facts(h, BOWL, PLATE, held=False, contact=False, lift=0.0)}
+        obs.append(Obs(image=rng.integers(0, 255, (8, 8, 3), dtype=np.uint8), state=np.r_[h, 0.2 if g > 0 else 1.0],
+                       extras=ex))
+    return obs, moves
+
+
+def test_recovery_labels_after_a_missed_grasp(tmp_path):
+    from vlmrl.midtrain.corpus import Corpus
+    from vlmrl.midtrain.recovery import missed_grasp_turns, recovery_action
+    rng = np.random.default_rng(7)
+    recs = _write_shard(tmp_path / "eps", [_missed_grasp_episode(rng)], success=False)
+    turns = missed_grasp_turns(recs[0])
+    assert [t for t, _ in turns] == [2, 3, 4]                       # after the close at turn 1 missed
+    assert np.allclose(turns[0][1], [0, 0, 5, 1]) and np.allclose(turns[1][1], [0, 0, 5, 1])
+    a = turns[2][1]                                                  # open and empty at the plate: back over the bowl
+    assert a[3] == 1.0 and a[0] > 0 and np.linalg.norm(a[:3]) <= 15.0 + 1e-6
+    held = pick_place_facts([10, 0, 12], [10, 0, 10], PLATE, held=True)
+    assert recovery_action(held, True) is None                      # holding: nothing to recover
+    good = _write_shard(tmp_path / "ok", [_episode(rng)])
+    assert missed_grasp_turns(good[0]) == []                         # a clean grasp is no miss
+    c = Corpus({"episodes": [str(tmp_path / "eps"), str(tmp_path / "ok")], "recovery": 1.0, "seed": 0})
+    rec = [i for i, it in enumerate(c.items) if it[0] == "recovery"]
+    assert len(rec) == 4 and c.stats["recovery_candidates"] == 3     # 1.0 per protocol turn (4), from 3 candidates
+    replies = [s.messages[-1]["content"][0]["text"] for s in c.build(rec)]
+    assert all(np.isclose(LiberoTextInterface().parse_action(r)[3], 1.0) for r in replies)   # open, every one
+    reopen = [r for r in replies if "closed but empty" in r]
+    assert reopen and all(re.search("open again|must open", r) and "then open the" in r for r in reopen)  # truthful
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})
