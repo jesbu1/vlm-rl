@@ -229,7 +229,7 @@ class WAMTrainConfig:
                                                   # from every trace, the policy samples only from traces not in
                                                   # world_only_kinds: world-only data grows without diluting the policy
     world_only_kinds: list = field(default_factory=lambda: ["wam_move", "flexpi_trust_branch"])
-    p_rollout_policy: float = 0.0                 # split_batch: this fraction of the policy samples (the last rows) get
+    p_rollout_policy: float = 0.0                 # split_batch: this fraction of the policy samples (at random) get
                                                   # the model's own rollout context too and stay policy samples (the
                                                   # executed chunk from imagined frames / state: the executor in
                                                   # imagination then draws the chunks the real one would)
@@ -584,9 +584,10 @@ def self_forced(model: WAMDiT, tr: ChunkTransitions, idx, b: dict, ab, cfg: WAMT
     b["rolled_policy"] = torch.zeros(len(idx), dtype=torch.bool, device=idx.device)
     if D <= 0:
         return b
-    npol = int(round((len(idx) - int(b["world"].sum())) * cfg.p_rollout_policy)) if "world" in b else 0
-    for rows, key in ((torch.arange(n, device=idx.device), "rolled"),
-                      (torch.arange(len(idx) - npol, len(idx), device=idx.device), "rolled_policy")):
+    nw = int(b["world"].sum()) if "world" in b else len(idx)
+    npol = int(round((len(idx) - nw) * cfg.p_rollout_policy))
+    pol = nw + torch.randperm(len(idx) - nw, device=idx.device, generator=generator)[:npol]   # any policy rows
+    for rows, key in ((torch.arange(n, device=idx.device), "rolled"), (pol.sort().values, "rolled_policy")):
         if len(rows) == 0:
             continue
         ch = tr.chain(idx[rows], D)

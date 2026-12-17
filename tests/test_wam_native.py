@@ -440,7 +440,9 @@ def test_policy_self_forcing_rolls_policy_rows_out(native_shards, native_ckpt):
     real = b["history"].clone()
     b = self_forced(model, tr, idx, b, alpha_bars(mc), cfg)
     assert b["rolled"].tolist() == [True, True, False, False, False, False, False, False]
-    assert b["rolled_policy"].tolist() == [False] * 6 + [True, True]          # rows 4 and 2 have chunks before them
-    assert not torch.equal(b["history"][7, -1], real[7, -1]) and torch.equal(b["history"][4:6], real[4:6])
+    rp = b["rolled_policy"]
+    assert not rp[:4].any() and 1 <= int(rp.sum()) <= 2                         # 2 of the 4 policy rows, at random
+    assert all(not torch.equal(b["history"][i, -1], real[i, -1]) for i in torch.nonzero(rp).squeeze(1).tolist())
+    assert all(torch.equal(b["history"][i], real[i]) for i in range(4, 8) if not rp[i])
     cfg.out, cfg.split_batch, cfg.world_only_kinds = str(d / "wam_psf"), True, ["noised"]
     train_wam(cfg)
