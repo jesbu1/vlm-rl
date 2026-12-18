@@ -1,5 +1,8 @@
 # Research plan: a reasoning VLM steering a world-action model
 
+Progress: `reports/plan_report.pdf` (each claim's status and the numbers that decide it, stage by stage; rebuilt by
+`scripts/make_plan_report.py`).
+
 **Goal.** The best open-source manipulation policy, by hierarchy: a VLM that reasons (in words, interleaved with its
 commands) steers a strong data-driven low-level policy, a **world-action model (WAM)** trained on demonstrations. The
 VLM is post-trained with RL **offline, inside that same WAM**: the VLM issues a command, the WAM's policy turns it into

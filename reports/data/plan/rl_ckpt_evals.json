@@ -1,0 +1,741 @@
+{
+ "fetched": "2026-12-18T09:58-08:00",
+ "job": "mid-r2-rl",
+ "clones_pinned": {
+  "m1a": {
+   "main": 0.61,
+   "R": 0.58,
+   "plus": 0.73
+  },
+  "m0a": {
+   "main": 0.55,
+   "R": 0.58,
+   "plus": 0.57
+  },
+  "m1a_wn": {
+   "main": 0.67,
+   "R": 0.71,
+   "plus": 0.77,
+   "claims": 0.14
+  }
+ },
+ "ckpt": {
+  "m1a": {
+   "20": {
+    "final": false,
+    "R": {
+     "success": 0.70833,
+     "end_max_turns": 0.06771,
+     "grip_change_frac": 0.25579,
+     "reason_frac": 0.0,
+     "turns": 12.8281,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.75,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.58333,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.57143,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.85714,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.85714,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.73958,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.6875,
+       "end_max_turns": 0.10417,
+       "grip_change_frac": 0.21407,
+       "reason_frac": 0.0,
+       "turns": 13.625
+      },
+      {
+       "success": 0.79167,
+       "end_max_turns": 0.04167,
+       "grip_change_frac": 0.31598,
+       "reason_frac": 0.0,
+       "turns": 11.6042
+      }
+     ]
+    }
+   },
+   "40": {
+    "final": false,
+    "R": {
+     "success": 0.73438,
+     "end_max_turns": 0.04167,
+     "grip_change_frac": 0.23935,
+     "reason_frac": 0.0,
+     "turns": 12.2292,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.82143,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.66667,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.58929,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.82143,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.82143,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.80208,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.79167,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.17007,
+       "reason_frac": 0.0,
+       "turns": 12.25
+      },
+      {
+       "success": 0.8125,
+       "end_max_turns": 0.02083,
+       "grip_change_frac": 0.33524,
+       "reason_frac": 0.0,
+       "turns": 10.9375
+      }
+     ]
+    }
+   },
+   "60": {
+    "final": false,
+    "R": {
+     "success": 0.8125,
+     "end_max_turns": 0.02083,
+     "grip_change_frac": 0.21592,
+     "reason_frac": 0.0,
+     "turns": 11.5781,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.91071,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.70833,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.67857,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.89286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.89286,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.77083,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.8125,
+       "end_max_turns": 0.08333,
+       "grip_change_frac": 0.14237,
+       "reason_frac": 0.0,
+       "turns": 12.1458
+      },
+      {
+       "success": 0.72917,
+       "end_max_turns": 0.02083,
+       "grip_change_frac": 0.28286,
+       "reason_frac": 0.0,
+       "turns": 12.5208
+      }
+     ]
+    }
+   },
+   "80": {
+    "final": false,
+    "R": {
+     "success": 0.82812,
+     "end_max_turns": 0.03125,
+     "grip_change_frac": 0.21235,
+     "reason_frac": 0.0,
+     "turns": 12.1406,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.92857,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.66667,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.73214,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.85714,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.92857,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.86458,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.875,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.13732,
+       "reason_frac": 0.0,
+       "turns": 11.8333
+      },
+      {
+       "success": 0.85417,
+       "end_max_turns": 0.02083,
+       "grip_change_frac": 0.3194,
+       "reason_frac": 0.0,
+       "turns": 12.4583
+      }
+     ]
+    }
+   },
+   "100": {
+    "final": true,
+    "main": {
+     "success": 0.82812,
+     "end_max_turns": 0.05729,
+     "grip_change_frac": 0.22227,
+     "reason_frac": 0.0,
+     "turns": 12.349,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.96429,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.625,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.71429,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.89286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.89286,
+       "tasks": 7
+      }
+     }
+    },
+    "R": {
+     "success": 0.76562,
+     "end_max_turns": 0.04688,
+     "grip_change_frac": 0.20318,
+     "reason_frac": 0.0,
+     "turns": 12.4583,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.85714,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.58333,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.60714,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.89286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.92857,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.85417,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.89583,
+       "end_max_turns": 0.08333,
+       "grip_change_frac": 0.14754,
+       "reason_frac": 0.0,
+       "turns": 11.4375
+      },
+      {
+       "success": 0.8125,
+       "end_max_turns": 0.04167,
+       "grip_change_frac": 0.25357,
+       "reason_frac": 0.0,
+       "turns": 13.1458
+      }
+     ]
+    }
+   }
+  },
+  "m0a": {
+   "20": {
+    "final": false,
+    "R": {
+     "success": 0.625,
+     "end_max_turns": 0.18229,
+     "grip_change_frac": 0.3024,
+     "reason_frac": 0.0,
+     "turns": 15.3802,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.78571,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.5,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.51786,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.64286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.60714,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.64583,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.77083,
+       "end_max_turns": 0.14583,
+       "grip_change_frac": 0.27538,
+       "reason_frac": 0.0,
+       "turns": 14.9792
+      },
+      {
+       "success": 0.52083,
+       "end_max_turns": 0.27083,
+       "grip_change_frac": 0.38839,
+       "reason_frac": 0.0,
+       "turns": 16.1458
+      }
+     ]
+    }
+   },
+   "40": {
+    "final": false,
+    "R": {
+     "success": 0.70312,
+     "end_max_turns": 0.14583,
+     "grip_change_frac": 0.26403,
+     "reason_frac": 0.0,
+     "turns": 14.7552,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.78571,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.58333,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.51786,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.82143,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.89286,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.77083,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.8125,
+       "end_max_turns": 0.14583,
+       "grip_change_frac": 0.27147,
+       "reason_frac": 0.0,
+       "turns": 15.0417
+      },
+      {
+       "success": 0.72917,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.31586,
+       "reason_frac": 0.0,
+       "turns": 14.7083
+      }
+     ]
+    }
+   },
+   "60": {
+    "final": false,
+    "R": {
+     "success": 0.69271,
+     "end_max_turns": 0.13542,
+     "grip_change_frac": 0.25527,
+     "reason_frac": 0.0,
+     "turns": 14.8125,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.78571,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.58333,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.51786,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.89286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.75,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.67708,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.79167,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.22404,
+       "reason_frac": 0.0,
+       "turns": 14.0417
+      },
+      {
+       "success": 0.5625,
+       "end_max_turns": 0.14583,
+       "grip_change_frac": 0.28708,
+       "reason_frac": 0.0,
+       "turns": 15.3125
+      }
+     ]
+    }
+   },
+   "80": {
+    "final": false,
+    "R": {
+     "success": 0.70312,
+     "end_max_turns": 0.09375,
+     "grip_change_frac": 0.2903,
+     "reason_frac": 0.0,
+     "turns": 13.9583,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.875,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.66667,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.5,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.82143,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.67857,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.78125,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.85417,
+       "end_max_turns": 0.10417,
+       "grip_change_frac": 0.23639,
+       "reason_frac": 0.0,
+       "turns": 13.3958
+      },
+      {
+       "success": 0.70833,
+       "end_max_turns": 0.02083,
+       "grip_change_frac": 0.30746,
+       "reason_frac": 0.0,
+       "turns": 13.9583
+      }
+     ]
+    }
+   },
+   "90": {
+    "final": true
+   }
+  },
+  "m1a_wn": {
+   "20": {
+    "final": false,
+    "R": {
+     "success": 0.70833,
+     "end_max_turns": 0.09896,
+     "grip_change_frac": 0.22984,
+     "reason_frac": 0.2881,
+     "reason_chars": 254.007,
+     "claims_hold_when_empty": 0.13099,
+     "denies_hold_when_held": 0.02162,
+     "empty_turns": 626.0,
+     "turns": 14.6615,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.80357,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.54167,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.57143,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.78571,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.85714,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.82292,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.875,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.15262,
+       "reason_frac": 0.21948,
+       "reason_chars": 263.735,
+       "claims_hold_when_empty": 0.09091,
+       "denies_hold_when_held": 0.25,
+       "empty_turns": 143.0,
+       "turns": 14.3333
+      },
+      {
+       "success": 0.77083,
+       "end_max_turns": 0.04167,
+       "grip_change_frac": 0.31379,
+       "reason_frac": 0.40095,
+       "reason_chars": 251.213,
+       "claims_hold_when_empty": 0.18421,
+       "denies_hold_when_held": 0.0198,
+       "empty_turns": 152.0,
+       "turns": 13.1458
+      }
+     ],
+     "claims_hold_when_empty": 0.13756
+    }
+   },
+   "40": {
+    "final": false,
+    "R": {
+     "success": 0.82292,
+     "end_max_turns": 0.01562,
+     "grip_change_frac": 0.24362,
+     "reason_frac": 0.3425,
+     "reason_chars": 256.221,
+     "claims_hold_when_empty": 0.17031,
+     "denies_hold_when_held": 0.00457,
+     "empty_turns": 640.0,
+     "turns": 13.0625,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.89286,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.83333,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.64286,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.92857,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.92857,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.875,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.9375,
+       "end_max_turns": 0.0,
+       "grip_change_frac": 0.15088,
+       "reason_frac": 0.25965,
+       "reason_chars": 266.601,
+       "claims_hold_when_empty": 0.13475,
+       "denies_hold_when_held": 0.14286,
+       "empty_turns": 141.0,
+       "turns": 11.875
+      },
+      {
+       "success": 0.8125,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.3446,
+       "reason_frac": 0.47021,
+       "reason_chars": 250.894,
+       "claims_hold_when_empty": 0.2191,
+       "denies_hold_when_held": 0.0,
+       "empty_turns": 178.0,
+       "turns": 12.9375
+      }
+     ],
+     "claims_hold_when_empty": 0.17692
+    }
+   },
+   "60": {
+    "final": false,
+    "R": {
+     "success": 0.75,
+     "end_max_turns": 0.04167,
+     "grip_change_frac": 0.22951,
+     "reason_frac": 0.32815,
+     "reason_chars": 255.49,
+     "claims_hold_when_empty": 0.22552,
+     "denies_hold_when_held": 0.0117,
+     "empty_turns": 674.0,
+     "turns": 13.4115,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.83929,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.70833,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.64286,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.64286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.92857,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.86458,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.9375,
+       "end_max_turns": 0.0,
+       "grip_change_frac": 0.15559,
+       "reason_frac": 0.23987,
+       "reason_chars": 264.811,
+       "claims_hold_when_empty": 0.12245,
+       "denies_hold_when_held": 1.0,
+       "empty_turns": 147.0,
+       "turns": 12.8542
+      },
+      {
+       "success": 0.79167,
+       "end_max_turns": 0.04167,
+       "grip_change_frac": 0.24959,
+       "reason_frac": 0.49592,
+       "reason_chars": 251.76,
+       "claims_hold_when_empty": 0.50226,
+       "denies_hold_when_held": 0.0,
+       "empty_turns": 221.0,
+       "turns": 12.7708
+      }
+     ],
+     "claims_hold_when_empty": 0.31236
+    }
+   },
+   "80": {
+    "final": true
+   }
+  }
+ }
+}
