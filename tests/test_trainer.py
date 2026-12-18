@@ -514,6 +514,40 @@ def test_behaviour_clone_trains_on_expert_transcripts(tmp_path):
     assert 0.0 <= m3["bc/expert_success"] <= 1.0 and 0.0 <= m3["bc/dagger_success"] <= 1.0
 
 
+def test_behaviour_clone_from_saved_expert_episodes(tmp_path):
+    """bc_data: expert episodes saved by save_trajectories (images and transcripts round-trip exactly) are cloned
+    without running the expert; with bc_success_only only the successful ones are drawn."""
+    import dataclasses
+
+    from vlmrl.rollout import expert_rollout, load_trajectories, save_trajectories, to_samples
+    b = dataclasses.replace(_bundle(max_turns=3), expert=lambda env, k: np.array([0.3, 0.0]))
+    env = b.make_vec_env()
+    starts = b.train_sampler.sample(4, np.random.default_rng(0))
+    trajs = expert_rollout(env, b.interface, b.expert, starts, list(range(4)), b.max_turns, max_images=1)
+    trajs[0].turns[-1].result.info["success"] = True                 # one success, whatever the expert did
+    for t in trajs[1:]:
+        for u in t.turns:
+            u.result.info["success"] = False
+    save_trajectories(str(tmp_path / "a.npz"), trajs)
+    back, counts = load_trajectories(str(tmp_path / "*.npz"))
+    assert counts == {"files": 1, "episodes": 4, "success": 1} and [t.success for t in back] == [True] + [False] * 3
+    s0, s1 = to_samples(trajs, 1), to_samples(back, 1)
+    assert len(s0) == len(s1)
+    for x, y in zip(s0, s1):
+        for m, n in zip(x.messages, y.messages):
+            for c, d in zip(m["content"], n["content"]):
+                assert c["type"] == d["type"]
+                if c["type"] == "image":
+                    assert np.array_equal(np.asarray(c["image"]), np.asarray(d["image"]))
+                else:
+                    assert c == d
+    cfg = TrainConfig(out_dir=str(tmp_path / "o"), groups_per_step=2, group_size=4, eval_every=0, log_samples_every=0,
+                      save_every=0, lr=0.1, bc_steps=2, bc_episodes=3, bc_data=str(tmp_path / "*.npz"))
+    tr = Trainer(cfg, policy=FakePolicy(random_generate(0)), bundle=dataclasses.replace(b, expert=None))
+    m = tr.behaviour_clone()                          # no expert needed; the one success is drawn every step
+    assert m["bc/expert_success"] == pytest.approx(0.25) and tr.policy.saved == [f"{tmp_path}/o/ckpt_bc"]
+
+
 
 def test_behaviour_clone_has_no_kl_and_kl_ref_clone_points_at_the_clone(tmp_path):
     """Cloning is plain maximum likelihood even with kl_coef > 0: it must not touch (and so cache) the reference,

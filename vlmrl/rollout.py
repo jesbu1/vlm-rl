@@ -250,6 +250,86 @@ def expert_rollout(env: VecEnv, interface: TextInterface, expert: Callable, star
     return trajs
 
 
+def _jsonable(x):
+    if isinstance(x, dict):
+        return {str(k): _jsonable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_jsonable(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    if isinstance(x, np.generic):
+        return x.item()
+    return x
+
+
+def save_trajectories(path: str, trajs: Sequence[Trajectory]):
+    """Episodes as one ``.npz``: their images (uint8, stacked) and a JSON skeleton (start state, the transcript with
+    each image as an index into the stack, and per turn the reply, the parsed action and the step's reward, flags,
+    info and resulting state / extras without the image). Nothing is pickled. ``load_trajectories`` reads them back
+    for behaviour cloning (``bc_data``)."""
+    import json
+    images, eps = [], []
+    for tr in trajs:
+        msgs = []
+        for m in tr.messages:
+            content = []
+            for c in m["content"]:
+                if c.get("type") == "image":
+                    content.append({"type": "image", "index": len(images)})
+                    images.append(np.asarray(c["image"], np.uint8))
+                else:
+                    content.append(c)
+            msgs.append({"role": m["role"], "content": content})
+        turns = [{"response": t.response, "action": t.action, "reward": t.result.reward,
+                  "terminated": t.result.terminated, "truncated": t.result.truncated, "info": t.result.info,
+                  "state": t.result.obs.state,
+                  "extras": {k: v for k, v in (t.result.obs.extras or {}).items() if k != "image"}} for t in tr.turns]
+        eps.append({"group_id": tr.group_id, "start_state": tr.start_state, "end_reason": tr.end_reason,
+                    "success": tr.success, "messages": msgs, "turns": turns})
+    tmp = path + ".tmp.npz"
+    np.savez_compressed(tmp, images=np.stack(images) if images else np.zeros((0, 1, 1, 3), np.uint8),
+                        meta=np.array(json.dumps(_jsonable(eps))))
+    import os
+    os.replace(tmp, path)
+
+
+def load_trajectories(paths: str | Sequence[str], success_only: bool = False) -> tuple[list[Trajectory], dict]:
+    """``save_trajectories``' episodes (comma-separated globs or a list of files) as ``Trajectory``s whose messages
+    carry PIL images again and whose turns hold the recorded replies and step results (no observation images).
+    ``success_only``: only the successful episodes are rebuilt. Returns the episodes and counts over every episode
+    read (``episodes``, ``success``)."""
+    import glob
+    import json
+
+    from PIL import Image
+
+    from vlmrl.types import Obs
+    files = sorted({f for g in ([paths] if isinstance(paths, str) else paths) for p in str(g).split(",") if p
+                    for f in glob.glob(p.strip())})
+    out, n, n_succ = [], 0, 0
+    for f in files:
+        with np.load(f) as z:
+            eps = json.loads(str(z["meta"]))
+            keep = [e for e in eps if e["success"] or not success_only]
+            n, n_succ = n + len(eps), n_succ + sum(bool(e["success"]) for e in eps)
+            if not keep:
+                continue
+            images = z["images"]
+        for e in keep:
+            msgs = [{"role": m["role"], "content": [
+                {"type": "image", "image": Image.fromarray(images[c["index"]])} if c.get("type") == "image" else c
+                for c in m["content"]]} for m in e["messages"]]
+            turns = [Turn(obs=Obs(), response=t["response"],
+                          action=None if t["action"] is None else np.asarray(t["action"], np.float64),
+                          result=StepResult(obs=Obs(state=None if t["state"] is None else np.asarray(t["state"]),
+                                                    extras=t["extras"]),
+                                            reward=t["reward"], terminated=t["terminated"], truncated=t["truncated"],
+                                            info=t["info"])) for t in e["turns"]]
+            out.append(Trajectory(group_id=e["group_id"], start_state=e["start_state"], messages=msgs, turns=turns,
+                                  done=True, end_reason=e["end_reason"]))
+    return out, {"files": len(files), "episodes": n, "success": n_succ}
+
+
 def to_samples(trajs: Sequence[Trajectory], max_images: int | None, max_frames: int | None = None) -> list[Sample]:
     """Full context -> one sequence per episode with every assistant turn in the loss (PEAR-style).
     Truncated image/frame history -> one sequence per turn, each with exactly the context that turn saw."""

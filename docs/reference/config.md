@@ -76,6 +76,7 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | `init_adapter` | `str` | `''` | start from a saved LoRA adapter (dir or s3:// URI); a resume wins |
 | `bc_steps` | `int` | `0` | behaviour cloning on the env's scripted expert before RL (fresh runs) |
 | `bc_episodes` | `int` | `64` | expert episodes per BC step |
+| `bc_data` | `str` | `''` | saved expert episodes (globs, comma-separated; vlmrl.rollout.save_trajectories): BC steps draw bc_episodes of them instead of running the expert |
 | `bc_success_only` | `bool` | `True` | clone only the expert episodes that succeed |
 | `bc_lr` | `float` | `0.0` | lr during behaviour cloning (0 = lr) |
 | `bc_dagger_steps` | `int` | `0` | the last N of bc_steps run the current clone, labelled by the expert (DAgger) |

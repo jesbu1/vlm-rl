@@ -298,8 +298,10 @@ class _Worker:
 
     def expert(self, sids):
         """The move (VLM frame, cm, grip) to each slot's demonstration waypoints in turn; a waypoint the last move did
-        not reach (farther than 1.5 cm, or the trust radius + 0.5 cm, e.g. a move clipped to ``max_delta``) is
-        issued again."""
+        not reach (farther than 1.5 cm, or with a trust executor (``trust``, ``wamtrust``) the trust radius + 0.5 cm,
+        e.g. a move clipped to ``max_delta``) is issued again. (A trust move ends anywhere within its radius, and a
+        move to a target already inside it does nothing: a tighter test would issue the same no-op until the turns
+        run out.)"""
         from vlmrl.flexpi.libero_sim import eef
         out = []
         for sid in sids:
@@ -308,7 +310,7 @@ class _Worker:
                 out.append((sid, np.zeros(4)))
                 continue
             p = eef(s.obs)
-            tol = self.cfg["radius"] + 0.005 if s.mover.method == "trust" else 0.015
+            tol = self.cfg["radius"] + 0.005 if s.mover.method in ("trust", "wamtrust") else 0.015
             last = s.waypoints[s.wp - 1] if s.wp > 0 else None
             if last is not None and (np.linalg.norm(last[0] - p) > tol or last[1] != s.mover.grip):
                 target, g = last

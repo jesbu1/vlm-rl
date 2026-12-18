@@ -81,6 +81,7 @@ class TrainConfig:
     init_adapter: str = ""                              # start from a saved LoRA adapter (dir or s3:// URI); a resume wins
     bc_steps: int = 0                                   # behaviour cloning on the env's scripted expert before RL (fresh runs)
     bc_episodes: int = 64                               # expert episodes per BC step
+    bc_data: str = ""                                   # saved expert episodes (globs, comma-separated; vlmrl.rollout.save_trajectories): BC steps draw bc_episodes of them instead of running the expert
     bc_success_only: bool = True                        # clone only the expert episodes that succeed
     bc_lr: float = 0.0                                  # lr during behaviour cloning (0 = lr)
     bc_dagger_steps: int = 0                            # the last N of bc_steps run the current clone, labelled by the expert (DAgger)
@@ -767,10 +768,17 @@ class Trainer:
         cloned policy; the rollout engine gets the cloned weights before RL starts. The last ``bc_dagger_steps`` steps
         are DAgger: the current clone drives the episodes and the expert labels every state it reaches, so the clone
         also learns what to do after its own mistakes (pure cloning only shows the expert's states)."""
-        from vlmrl.rollout import expert_rollout
+        from vlmrl.rollout import expert_rollout, load_trajectories
         c = self.cfg
-        if self.bundle.expert is None:
-            raise ValueError("bc_steps > 0 needs an env with a scripted expert (EnvBundle.expert)")
+        pool, order, counts = None, [], {}
+        if c.bc_data:
+            assert not (c.bc_dagger_steps or c.bc_noise or c.bc_rationale), "bc_data: the saved episodes as they are"
+            pool, counts = load_trajectories(c.bc_data, success_only=c.bc_success_only)
+            assert pool, f"no episodes in bc_data={c.bc_data!r} ({counts})"
+            print(f"[bc] bc_data: {len(pool)} episodes used of {counts['episodes']} ({counts['success']} successful) "
+                  f"in {counts['files']} files", flush=True)
+        elif self.bundle.expert is None:
+            raise ValueError("bc_steps > 0 needs an env with a scripted expert (EnvBundle.expert) or bc_data")
         rng = np.random.default_rng(20_000 + c.seed)
         succ, last = [], {}
         self._lr_base = c.bc_lr or c.lr
@@ -779,11 +787,17 @@ class Trainer:
             dagger = i >= c.bc_steps - c.bc_dagger_steps
             if dagger and i > 0 and self.generator is not self.policy:
                 self.generator.sync(self.policy, 0)          # DAgger rolls out the current clone
-            starts = (self.bundle.bc_sampler or self.bundle.train_sampler).sample(c.bc_episodes, rng)
-            trajs = expert_rollout(self.env, self.bundle.interface, self.bundle.expert, starts,
-                                   list(range(len(starts))), self.bundle.max_turns,
-                                   generate=self._gen(c.temperature) if dagger else None, max_images=c.max_images,
-                                   max_frames=c.max_frames, thinking=self._thinking, noise=c.bc_noise, rng=rng)
+            if pool is not None:                 # saved episodes, each once per pass
+                trajs = []
+                while len(trajs) < min(c.bc_episodes, len(pool)):
+                    order = order or list(rng.permutation(len(pool)))
+                    trajs.append(pool[order.pop()])
+            else:
+                starts = (self.bundle.bc_sampler or self.bundle.train_sampler).sample(c.bc_episodes, rng)
+                trajs = expert_rollout(self.env, self.bundle.interface, self.bundle.expert, starts,
+                                       list(range(len(starts))), self.bundle.max_turns,
+                                       generate=self._gen(c.temperature) if dagger else None, max_images=c.max_images,
+                                       max_frames=c.max_frames, thinking=self._thinking, noise=c.bc_noise, rng=rng)
             succ.append(float(np.mean([t.success for t in trajs])))
             if dagger:   # every turn has the expert's label for the state the clone reached, failed episodes included
                 keep = trajs
@@ -803,6 +817,8 @@ class Trainer:
         if self.generator is not self.policy:
             self.generator.sync(self.policy, 0)
         n_exp = c.bc_steps - min(c.bc_dagger_steps, c.bc_steps)
+        if pool is not None:                     # the saved episodes' success, not the draws' (successful only)
+            succ = [counts["success"] / max(1, counts["episodes"])] * len(succ)
         out = {"bc/expert_success": float(np.mean(succ[:n_exp])) if n_exp else float("nan"),
                "bc/mean_logp": last.get("train/mean_logp", 0.0), "bc/steps": c.bc_steps}
         if c.bc_dagger_steps:
