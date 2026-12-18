@@ -247,6 +247,17 @@ def test_native_wam_drives_the_libero_wam_env(native_shards, native_ckpt, tmp_pa
              for s, o, r in zip(starts, obs, res)]
     (scores,) = build_reward("pref_wam_value_reach")([trajs])
     assert len(scores) == 2
+    bt = make_libero_wam(wam="vlmrl.wam.native_wam:make_native_wam",     # the simulator's wamtrust executor, plan stop
+                         wam_kwargs={"checkpoint": native_ckpt[0], "device": "cpu", "sample_steps": 2, "policy_steps": 2,
+                                     "max_chunks": 2, "vlm_size": 48, "mode": "none", "project": "trust",
+                                     "track": "plan"},
+                         dataset_loader="vlmrl.wam.native:native_records",
+                         dataset_kwargs={"paths": paths, "tasks": "libero_spatial:0"}, task_meta=str(meta),
+                         train_tasks=["libero_spatial:0"], object_text=True, wam_max_turns=3)
+    et = bt.make_vec_env()
+    et.reset(starts)
+    rt = et.step([0, 1], [a, a])
+    assert all(1 <= r.info["chunks"] <= 3 for r in rt)                  # 1 move chunk (plan) + the grip chunk
 
 
 def test_native_probe_summarizes_sensitivity_and_rankings():

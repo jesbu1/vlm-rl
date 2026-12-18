@@ -423,14 +423,17 @@ class NativeWAMRuntime:
 
 def make_native_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_steps: int = 10,
                     policy_steps: int = 10, max_chunks: int = 4, tol_cm: float = 1.5, vlm_size: int = 256,
-                    mode: str = "3d", seed: int = 0) -> "NativeLiberoWAM":
+                    mode: str = "3d", seed: int = 0, project: str | None = None, radius_cm: float = 3.0,
+                    track: str = "world") -> "NativeLiberoWAM":
     """Factory for ``env=libero_wam`` (``wam="vlmrl.wam.native_wam:make_native_wam"``, ``wam_kwargs={checkpoint:
-    ...}``, ``dataset_loader="vlmrl.wam.native:native_records"``): every VLM move is executed in imagination."""
+    ...}``, ``dataset_loader="vlmrl.wam.native:native_records"``): every VLM move is executed in imagination.
+    ``mode`` / ``project`` / ``radius_cm`` / ``track``: ``imagine_moves``' executor (e.g. ``mode=none project=trust``:
+    the simulator's ``wamtrust`` with its default base, as ``vlmrl.flexpi.server --method wamtrust`` executes)."""
     assert checkpoint, "make_native_wam needs wam_kwargs.checkpoint"
     from vlmrl.remote import local_copy
     return NativeLiberoWAM(local_copy(checkpoint), device=device, sample_steps=sample_steps, policy_steps=policy_steps,
                            max_chunks=max_chunks, tol_cm=tol_cm, max_delta=getattr(cfg, "max_delta", 15.0),
-                           vlm_size=vlm_size, mode=mode, seed=seed)
+                           vlm_size=vlm_size, mode=mode, seed=seed, project=project, radius_cm=radius_cm, track=track)
 
 
 class NativeLiberoWAM:
@@ -442,11 +445,13 @@ class NativeLiberoWAM:
 
     def __init__(self, checkpoint: str, device=None, sample_steps: int = 10, policy_steps: int = 10,
                  max_chunks: int = 4, tol_cm: float = 1.5, max_delta: float = 15.0, vlm_size: int = 256,
-                 mode: str = "3d", seed: int = 0):
+                 mode: str = "3d", seed: int = 0, project: str | None = None, radius_cm: float = 3.0,
+                 track: str = "world"):
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
         self.wam = NativeWAM(ck, device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed)
         self.R = np.asarray(ck["frame"], np.float64)                     # columns: move axes in world coordinates
         self.max_chunks, self.tol, self.max_delta, self.size, self.mode = max_chunks, tol_cm, max_delta, vlm_size, mode
+        self.project, self.radius, self.track = project, radius_cm, track
 
     def _image(self, frame):
         if frame.shape[0] == self.size:
@@ -475,7 +480,8 @@ class NativeLiberoWAM:
         hand0 = np.stack([s["state"][NATIVE_HAND] for s in states]).astype(np.float64)
         targets = hand0 + d @ self.R.T                                   # move frame -> world, cm
         grips = np.where(np.abs(acts[:, 3]) < 1e-6, 0.0, np.where(acts[:, 3] < 0, 1.0, -1.0))   # VLM -> LIBERO sign
-        end, info = imagine_moves(self.wam, list(states), targets, grips, self.mode, self.tol, self.max_chunks)
+        end, info = imagine_moves(self.wam, list(states), targets, grips, self.mode, self.tol, self.max_chunks,
+                                  project=self.project, radius_cm=self.radius, track=self.track)
         ex = [self._extras(s, h) for s, h in zip(end, hand0)]
         p = info["success_prob"]
         extras = {k: [e[k] for e in ex] for k in ex[0]} if ex else {}
