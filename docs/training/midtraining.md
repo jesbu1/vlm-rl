@@ -301,16 +301,88 @@ and 0.16 on LIBERO-PLUS. A CPU-only comparison of the two stacks on LIBERO-PLUS 
 - **Greedy vLLM evaluations are not reproducible run to run:** vLLM is not batch-invariant, and the same adapter on
   the same stack gave different first replies in 4 of 4 matched episodes and 0.54 vs 0.49 on the main set.
 
-Pins for every Qwen evaluation and RL rollout on this stack, to be verified against the shipped numbers (VLLM_EXTRA
-and the environment of `scripts/libero_job.sh`): `--additional-config '{"gdn_prefill_backend": "triton"}'
---no-enable-prefix-caching` and `VLLM_BATCH_INVARIANT=1` (reproducible greedy decoding).
+Pins for every Qwen evaluation and RL rollout on this stack (VLLM_EXTRA and the environment of
+`scripts/libero_job.sh`): `--additional-config '{"gdn_prefill_backend": "triton"}' --no-enable-prefix-caching` and
+`VLLM_BATCH_INVARIANT=1` (reproducible greedy decoding).
+
+**The pins, measured** (round 2: the recipe clone on the main set and LIBERO-PLUS, twice with batch invariance and
+twice without):
+
+| pinned stack | main (192) | LIBERO-PLUS (96) | episodes that differ between the two runs | wall time (main + PLUS) |
+|---|---|---|---|---|
+| batch-invariant | 0.53, 0.52 | 0.66, 0.67 | 1 of 192, 1 of 96 | 2426 s, 2420 s |
+| not batch-invariant | 0.48, 0.50 | 0.58, 0.62 | at least 32 of 192, at least 38 of 96 | 2432 s, 2377 s |
+
+- **Batch invariance makes greedy evaluations reproducible** (one episode in 192) **at no cost** (0.996x the wall
+  time), so every round-2 evaluation and RL rollout runs with it.
+- **The pinned, batch-invariant stack sits about 0.1 below the shipped stack's run of the same adapter:** 0.53 vs
+  0.64 on the main set, 0.52 vs 0.66 in domain R, 0.66 vs 0.74 on LIBERO-PLUS. That shipped number was a single,
+  non-reproducible draw (unpinned reruns move by 0.05), so part of the gap may be noise; the GDN prefill kernel and
+  prefix caching are not all of it. Round 2 compares every arm on this one deterministic stack and does not chase the
+  remaining difference.
+
+### Round 2: one deterministic stack, and M1a-when-needed
+
+Every Qwen arm re-evaluated on the pinned, batch-invariant stack (vLLM serving, greedy, straight-line executor,
+privileged object lines unless "img"), plus a new reasoning arm, **M1a-when-needed**: stage B from M1a's stage A with
+`reason=when_needed` (the facts' rationale, recovery relabels included at 0.15, only at the episode's decision
+points: its start, a grip change, a move that made no progress; a bare move otherwise), 60 x 480, episode-weighted
+(micro-batch 4 after a CUDA out-of-memory at 8; 333 s per step on one GPU). Differences under about 0.07 on 192
+episodes are still sampling noise across start states, though no longer run-to-run noise.
+
+| arm | main (192) | TL | main in R (192) | TL | LIBERO-PLUS (96) | TL | hold claims |
+|---|---|---|---|---|---|---|---|
+| recipe clone (reference) | 0.53 | 0.21 | 0.52 | 0.24 | 0.66 | 0.16 | |
+| M0-answer (stage B only) | 0.55 | 0.22 | 0.58 | 0.16 | 0.57 | 0.22 | |
+| M1a (stage A answer only, then B) | 0.61 | 0.15 | 0.58 | 0.19 | 0.73 | 0.09 | |
+| **M1a-when-needed** | **0.67** | 0.11 | **0.71** | 0.11 | **0.77** | 0.07 | 0.14 |
+| M1 (stage A motion, then B) | 0.22 | 0.36 | | | 0.33 | 0.34 | 0.43 |
+| M2 (stage A motion + perception, then B) | 0.34 | 0.23 | | | 0.41 | 0.35 | 0.39 |
+| M3 (stage A motion + perception + replay, then B) | 0.25 | 0.27 | | | 0.27 | 0.34 | 0.46 |
+| M0-motion (stage B only) | 0.21 | 0.31 | | | 0.21 | 0.41 | 0.37 |
+| M1-img | 0.07 | 0.55 | 0.04 | 0.53 | 0.08 | 0.58 | 0.48 |
+| M0-answer-img | 0.02 | 0.67 | 0.02 | 0.65 | 0.01 | 0.72 | |
+| Qwen-locate-img | 0.07 | 0.51 | 0.05 | 0.44 | 0.08 | 0.48 | |
+
+("hold claims": on the main set, the share of turns with nothing held whose reasoning says the gripper holds
+something.)
+
+- **M1a-when-needed is the strongest arm on every set:** over M1a +0.06 on the main set (held out 0.71 vs 0.46),
+  +0.13 in domain R, +0.04 on LIBERO-PLUS, and the fewest turn-limit endings. It reasons on a third of its turns
+  (`reason_frac` 0.33, 252 characters) and its rationales still claim a hold with nothing held on 0.14 of the empty
+  turns (0.13 on LIBERO-PLUS, 0.18 in R): a third of the templated motion arms' 0.37-0.46, but not faithful by
+  construction once the policy runs its own episodes. The reverse error (denying a real hold) is 0.02.
+- **Round 1's ordering holds on the deterministic stack:** answer-only mid-training over stage B alone (M1a 0.61 vs
+  M0-answer 0.55 on the main set, 0.73 vs 0.57 on LIBERO-PLUS) over the clone (0.53, 0.66); templated motion
+  reasoning in every reply far below (0.21-0.34), with 0.37-0.46 hold claims; image-only clones fail (0.02-0.08).
+  M2 and M3 reproduce their unpinned main-set numbers (0.34, 0.25 vs 0.34, 0.24); M1, measured for the first time,
+  is the weakest of the three.
+- **Domain R:** mid-training adds +0.06 over the clone (M1a and M0-answer 0.58 vs 0.52), reasoning when needed +0.19.
+
+**Forgetting, batch 2** (after stage B; base Qwen3.5-4B: CV-Bench 0.82, RoboSpatial configuration 0.71,
+compatibility 0.34, context 0.36, mean 0.47):
+
+| adapter | CV-Bench | RoboSpatial configuration | compatibility | context | RoboSpatial mean |
+|---|---|---|---|---|---|
+| M0-motion | 0.84 | 0.76 | 0.39 | 0.21 | 0.46 |
+| M1 | 0.84 | 0.79 | 0.32 | 0.15 | 0.42 |
+| M2 | 0.83 | 0.56 | 0.18 | 0.21 | 0.32 |
+| M3 | 0.85 | 0.62 | 0.17 | 0.30 | 0.36 |
+| M1-img | 0.84 | 0.76 | 0.35 | 0.17 | 0.43 |
+| M0-answer-img | 0.84 | 0.76 | 0.26 | 0.32 | 0.45 |
+
+No CV-Bench forgetting after stage B either. The perception targets' yes/no bias survives stage B (M2 and M3:
+compatibility 0.17-0.18), and the motion arms lose RoboSpatial context (0.15-0.21 vs 0.36).
+
+**The RL gate** for the reasoning arm, M1a-when-needed's main set >= 0.60 and hold claims < 0.10, passed on success
+(0.67) and failed on faithfulness (0.14).
 
 ### Next
 
-RL from the two strongest starting points, with M0-answer as the control: M1a (answer only), and a reasoning arm
-that keeps M1a's strength, **M1a-when-needed**: stage B from M1a's stage A with `reason=when_needed`, whose replies
-carry the facts' rationale (recovery relabels included) only at the episode's decision points (its start, a grip
-change, a move that made no progress) and a bare move otherwise, so the reasoning is faithful by construction and RL
-can keep, lengthen or drop it. Every reasoning run logs its reasoning rate and length and its rationale faithfulness
-(`rollout/` and `eval/` `reason_frac`, `reason_chars`, `claims_hold_when_empty`) against held-out and LIBERO-PLUS
-success.
+RL from the mid-trained clones on the deterministic stack, 100 GRPO steps each (the LIBERO RL setup: lr 2e-6, 6
+groups x 8, reward success + 0.25 x goal progress), one shared pinned, batch-invariant vLLM serving all three runs'
+LoRAs: M1a, M0-answer (the control) and a reasoning arm, either M1a-when-needed (the gate's faithfulness clause
+overridden) or M1a with Qwen's native thinking (`enable_thinking=true`, the gate's fallback). The main set (96) is
+evaluated every 10 steps, LIBERO-PLUS and domain R at steps 20 / 40 / 60 / 80, and the full three sets on each run's
+last checkpoint. Every reasoning run logs `reason_frac`, `reason_chars`, `reply_tokens` and `claims_hold_when_empty`
+against held-out and LIBERO-PLUS success.
