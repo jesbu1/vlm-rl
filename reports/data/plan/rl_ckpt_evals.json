@@ -1,5 +1,5 @@
 {
- "fetched": "2026-12-18T09:58-08:00",
+ "fetched": "2026-12-18T11:51-08:00",
  "job": "mid-r2-rl",
  "clones_pinned": {
   "m1a": {
@@ -16,7 +16,13 @@
    "main": 0.67,
    "R": 0.71,
    "plus": 0.77,
-   "claims": 0.14
+   "claims": 0.14,
+   "plus_claims": 0.13
+  },
+  "recipe": {
+   "main": 0.53,
+   "R": 0.52,
+   "plus": 0.66
   }
  },
  "ckpt": {
@@ -531,7 +537,87 @@
     }
    },
    "90": {
-    "final": true
+    "final": true,
+    "main": {
+     "success": 0.69271,
+     "end_max_turns": 0.05729,
+     "grip_change_frac": 0.28307,
+     "reason_frac": 0.0,
+     "turns": 12.9531,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.82143,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.5,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.5,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.85714,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.82143,
+       "tasks": 7
+      }
+     }
+    },
+    "R": {
+     "success": 0.73438,
+     "end_max_turns": 0.02604,
+     "grip_change_frac": 0.27037,
+     "reason_frac": 0.0,
+     "turns": 12.2708,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.82143,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.66667,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.51786,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.89286,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.89286,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.77083,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.79167,
+       "end_max_turns": 0.16667,
+       "grip_change_frac": 0.25266,
+       "reason_frac": 0.0,
+       "turns": 13.6875
+      },
+      {
+       "success": 0.75,
+       "end_max_turns": 0.02083,
+       "grip_change_frac": 0.31561,
+       "reason_frac": 0.0,
+       "turns": 12.1458
+      }
+     ]
+    }
    }
   },
   "m1a_wn": {
@@ -734,7 +820,104 @@
     }
    },
    "80": {
-    "final": true
+    "final": true,
+    "main": {
+     "success": 0.73438,
+     "end_max_turns": 0.02083,
+     "grip_change_frac": 0.26389,
+     "reason_frac": 0.44637,
+     "reason_chars": 255.454,
+     "claims_hold_when_empty": 0.29819,
+     "denies_hold_when_held": 0.02909,
+     "empty_turns": 882.0,
+     "turns": 13.5,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.89286,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.625,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.58929,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.71429,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.82143,
+       "tasks": 7
+      }
+     }
+    },
+    "R": {
+     "success": 0.76042,
+     "end_max_turns": 0.02604,
+     "grip_change_frac": 0.27283,
+     "reason_frac": 0.45281,
+     "reason_chars": 256.891,
+     "claims_hold_when_empty": 0.28275,
+     "denies_hold_when_held": 0.00372,
+     "empty_turns": 916.0,
+     "turns": 13.6302,
+     "episodes": 192,
+     "subsets": {
+      "training": {
+       "success": 0.82143,
+       "tasks": 14
+      },
+      "held_out": {
+       "success": 0.83333,
+       "tasks": 6
+      },
+      "pro_positions": {
+       "success": 0.67857,
+       "tasks": 14
+      },
+      "pro_objects": {
+       "success": 0.71429,
+       "tasks": 7
+      },
+      "pro_language": {
+       "success": 0.78571,
+       "tasks": 7
+      }
+     }
+    },
+    "plus": {
+     "success": 0.8125,
+     "episodes": 96,
+     "halves": [
+      {
+       "success": 0.875,
+       "end_max_turns": 0.04167,
+       "grip_change_frac": 0.19967,
+       "reason_frac": 0.36497,
+       "reason_chars": 261.942,
+       "claims_hold_when_empty": 0.26512,
+       "denies_hold_when_held": 0.375,
+       "empty_turns": 215.0,
+       "turns": 12.7292
+      },
+      {
+       "success": 0.75,
+       "end_max_turns": 0.0625,
+       "grip_change_frac": 0.27301,
+       "reason_frac": 0.57566,
+       "reason_chars": 251.201,
+       "claims_hold_when_empty": 0.47244,
+       "denies_hold_when_held": 0.0,
+       "empty_turns": 254.0,
+       "turns": 13.3542
+      }
+     ],
+     "claims_hold_when_empty": 0.36878
+    }
    }
   }
  }

@@ -1,0 +1,14 @@
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Policy & step & training (56) & held out (24) & PRO pos. (56) & PRO obj. (28) & PRO lang. (28) & all (192) \\
+\midrule
+recipe clone & 0 & 0.84 & 0.67 & 0.55 & 0.79 & 0.61 & 0.69 \\
+M0-answer & 0 & 0.77 & 0.58 & 0.38 & 0.79 & 0.64 & 0.61 \\
+M1a & 0 & 0.84 & 0.79 & 0.61 & 0.75 & 0.82 & 0.75 \\
+M1a-when-needed & 0 & 0.91 & 0.71 & 0.70 & 0.82 & 0.82 & 0.80 \\
+\midrule
+M0-answer, RL & 90 & 0.89 & 0.83 & 0.64 & 0.82 & 0.79 & 0.79 \\
+M1a, RL & 100 & 0.93 & 0.75 & 0.80 & 0.93 & 0.86 & 0.86 \\
+M1a-when-needed, RL & 80 & 0.95 & 0.92 & 0.73 & 0.89 & 0.89 & 0.86 \\
+\bottomrule
+\end{tabular}

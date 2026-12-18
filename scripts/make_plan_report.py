@@ -13,8 +13,10 @@ reports/tables/plan_*.tex from the cache in reports/data/plan/*.json, so the PDF
 
 --fetch reads the round-2 RL job's output prefix (an s3:// URI, given with --runs_uri or $PLAN_RUNS_URI; never
 committed) with the aws CLI: each run's metrics.jsonl (rl_<run>/) and the checkpoint evaluations (ev_<run>_s<k>/,
-fin_<run>_s<k>/), and keeps only the numeric metrics this report uses. Evaluations that have not landed yet stay
-"pending" in the tables and fill in on the next fetch.
+fin_<run>_s<k>/), and keeps only the numeric metrics this report uses. It also reads the clean re-evaluation job
+(--clean_uri or $PLAN_CLEAN_URI; by default the RL job's sibling mid-r2-clean/): the clones and the RL finals on the
+fixed simulator server, without env rebuilds. Evaluations that have not landed yet stay "pending" in the tables and
+fill in on the next fetch.
 """
 from __future__ import annotations
 
@@ -36,12 +38,17 @@ TEX = "plan_report.tex"
 # the round-2 RL runs (docs/training/midtraining.md, "Round 2"): key -> label
 RUNS = {"m1a": "M1a", "m0a": "M0-answer", "m1a_wn": "M1a-when-needed"}
 # their starting clones on the pinned, batch-invariant stack (node P of round 2; docs/training/midtraining.md, round-2
-# table): main set and domain R 192 episodes, LIBERO-PLUS 96; hold claims on the main set
+# table), all measured with env rebuilds: main set and domain R 192 episodes, LIBERO-PLUS 96; hold claims on the main
+# set and on LIBERO-PLUS
 CLONES = {
     "m1a": {"main": 0.61, "R": 0.58, "plus": 0.73},
     "m0a": {"main": 0.55, "R": 0.58, "plus": 0.57},
-    "m1a_wn": {"main": 0.67, "R": 0.71, "plus": 0.77, "claims": 0.14},
+    "m1a_wn": {"main": 0.67, "R": 0.71, "plus": 0.77, "claims": 0.14, "plus_claims": 0.13},
+    "recipe": {"main": 0.53, "R": 0.52, "plus": 0.66},
 }
+# the clean re-evaluation's policy names -> (run key, "clone" | "final"); the recipe clone is the reference
+CLEAN = {"clone": ("recipe", "clone"), "m0a": ("m0a", "clone"), "m1a": ("m1a", "clone"), "m1a_wn": ("m1a_wn", "clone"),
+         "m0a_s90": ("m0a", "final"), "m1a_s100": ("m1a", "final"), "m1a_wn_s80": ("m1a_wn", "final")}
 EVAL_KEYS = ["success", "end_max_turns", "grip_change_frac", "reason_frac", "reason_chars", "claims_hold_when_empty",
              "denies_hold_when_held", "empty_turns", "turns"]
 ROLLOUT_KEYS = ["success", "score", "reason_frac", "reason_chars", "claims_hold_when_empty", "empty_turns",
@@ -167,12 +174,70 @@ def fetch(uri: str):
         json.dump({"fetched": stamp, "job": "mid-r2-rl", "clones_pinned": CLONES, "ckpt": ckpt}, f, indent=1)
 
 
+def fetch_clean(uri: str):
+    """The clean re-evaluation: <lane>/<policy>_main/ and <policy>_plus<k>/ (two halves of 48) under the job's prefix."""
+    uri = uri.rstrip("/")
+    pol = {}
+    for line in (_aws("ls", f"{uri}/") or "").splitlines():
+        m = re.fullmatch(r"\s*PRE (.+)/", line)
+        if not m:
+            continue
+        lane = m.group(1)
+        for sl in (_aws("ls", f"{uri}/{lane}/") or "").splitlines():
+            sm = re.fullmatch(r"\s*PRE (.+)_(main|plus\d)/", sl)
+            if not sm or sm.group(1) not in CLEAN:
+                continue
+            name, kind = sm.group(1), sm.group(2)
+            text = _aws("cp", f"{uri}/{lane}/{name}_{kind}/metrics.jsonl", "-")
+            rows = _jsonl(text) if text else []
+            if not rows:
+                continue
+            r = rows[-1]
+            res = {k: _num(r.get(f"eval/{k}")) for k in EVAL_KEYS if f"eval/{k}" in r}
+            e = pol.setdefault(name, {})
+            if kind == "main":
+                e["main"] = {**res, "episodes": 192, "subsets": _subsets(r)}
+            else:
+                e.setdefault("plus_halves", []).append(res)
+    for name, e in pol.items():
+        h = e.pop("plus_halves", [])
+        if h:
+            n = len(h)
+            e["plus"] = {"success": round(sum(x["success"] for x in h) / n, 5), "episodes": 48 * n, "halves": h}
+            for k in ("claims_hold_when_empty", "reason_frac"):
+                if all(x.get(k) is not None for x in h):
+                    e["plus"][k] = round(sum(x[k] for x in h) / n, 5)
+        print(f"  clean {name}: {', '.join(k for k in ('main', 'plus') if k in e)}")
+    stamp = dt.datetime.now().astimezone().isoformat(timespec="minutes")
+    with open(os.path.join(DATA, "clean_evals.json"), "w") as f:
+        json.dump({"fetched": stamp, "job": "mid-r2-clean", "policies": pol}, f, indent=1)
+
+
 def load():
     with open(os.path.join(DATA, "rl_inloop.json")) as f:
         inloop = json.load(f)
     with open(os.path.join(DATA, "rl_ckpt_evals.json")) as f:
         ck = json.load(f)
+    p = os.path.join(DATA, "clean_evals.json")
+    clean = json.load(open(p)) if os.path.exists(p) else {"policies": {}}
+    ck["clean"] = clean
     return inloop, ck
+
+
+def _clean(ck, key, kind, what="main", field="success"):
+    """A clean value: key = run key or "recipe", kind = "clone" | "final"."""
+    for name, (k, kd) in CLEAN.items():
+        if k == key and kd == kind:
+            return ((ck.get("clean", {}).get("policies", {}).get(name) or {}).get(what) or {}).get(field)
+    return None
+
+
+def _clean_sub(ck, key, kind, sub):
+    for name, (k, kd) in CLEAN.items():
+        if k == key and kd == kind:
+            e = (ck.get("clean", {}).get("policies", {}).get(name) or {}).get("main") or {}
+            return (e.get("subsets", {}).get(sub) or {}).get("success")
+    return None
 
 
 # ----------------------------------------------------------------------------- figures
@@ -220,27 +285,41 @@ def save(fig, name):
     plt.close(fig)
 
 
-def fig_rl_main(inloop):
+def fig_rl_main(inloop, ck):
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(6.2, 2.9))
+    from matplotlib.lines import Line2D
+    fig, ax = plt.subplots(figsize=(6.2, 3.0))
     items = []
     for key, run in inloop["runs"].items():
         ev = [e for e in run["eval"] if e.get("success") is not None]
         if not ev:
             continue
         xs, ys = [e["step"] for e in ev], [e["success"] for e in ev]
-        ax.plot(xs, ys, color=C[key], lw=1.8, marker="o", ms=3.6, mec="white", mew=0.7, label=run["label"])
-        items.append((xs[-1], ys[-1], f"{run['label']}  {ys[-1]:.2f} (step {xs[-1]})", C[key]))
+        ax.plot(xs, ys, color=C[key], lw=1.6, alpha=0.75, marker="o", ms=3.2, mec="white", mew=0.6,
+                label=run["label"])
+        c0, c1, fs = _clean(ck, key, "clone"), _clean(ck, key, "final"), _final(ck, key)
+        if c0 is not None:
+            ax.plot([0], [c0], ls="none", marker="D", ms=5.5, mfc="white", mec=C[key], mew=1.6, zorder=6)
+        if c1 is not None and fs is not None:
+            ax.plot([fs], [c1], ls="none", marker="D", ms=5.5, mfc="white", mec=C[key], mew=1.6, zorder=6)
+            text = f"{run['label']}  clean {c0:.2f} → {c1:.2f}" if c0 is not None else f"{run['label']}  clean {c1:.2f}"
+            items.append((fs, c1, text, C[key]))
+        else:
+            items.append((xs[-1], ys[-1], f"{run['label']}  {ys[-1]:.2f} (step {xs[-1]})", C[key]))
     ax.set_ylim(0.5, 0.95)
     ax.set_xlim(-3, 103)
     ax.set_xticks(range(0, 101, 20))
     ax.set_xlabel("GRPO step (step 0 = the clone)")
     ax.set_ylabel("success, main set")
-    ax.set_title("In-loop main-set success during RL in the simulator (96 episodes per point)")
+    ax.set_title("Main-set success during RL in the simulator")
     # the noise scale of one 96-episode evaluation, drawn once
     ax.errorbar([4], [0.89], yerr=[[0.1], [0.0]], color=MUTED, lw=1.0, capsize=2.5)
-    ax.text(6, 0.84, "±0.10: noise of one\n96-episode evaluation", fontsize=6.8, color=MUTED, va="center")
-    ax.legend(loc="lower right", ncol=3, fontsize=7)
+    ax.text(6, 0.855, "±0.10: noise of one\n96-episode evaluation", fontsize=6.8, color=MUTED, va="center")
+    h, l = ax.get_legend_handles_labels()
+    h += [Line2D([], [], ls="-", marker="o", ms=3.2, color=MUTED, mec="white"),
+          Line2D([], [], ls="none", marker="D", ms=5.5, mfc="white", mec=INK2, mew=1.4)]
+    l += ["in-loop (96, env rebuilds)", "clean (192)"]
+    ax.legend(h, l, loc="upper center", bbox_to_anchor=(0.45, -0.17), ncol=5, fontsize=6.8)
     end_labels(ax, items, x_text=106)
     save(fig, "plan_rl_main.pdf")
 
@@ -273,7 +352,16 @@ def fig_wn_faith(inloop, ck):
         ax.plot(mx, my, color=INK2, lw=1.6, label="training rollouts (48 per step; 10-step mean)")
         ex, ey = [e["step"] for e in ev], [e[key] for e in ev]
         ax.plot(ex, ey, color=C["m1a_wn"], lw=1.8, marker="o", ms=3.8, mec="white", mew=0.7,
-                label="greedy main-set evaluation (96)")
+                label="greedy main set, in-loop (96, env rebuilds)")
+        cl = [(0, _clean(ck, "m1a_wn", "clone", "main", key)),
+              (_final(ck, "m1a_wn"), _clean(ck, "m1a_wn", "final", "main", key))]
+        cl = [(x, y) for x, y in cl if x is not None and y is not None]
+        if cl:
+            ax.plot([c[0] for c in cl], [c[1] for c in cl], ls="none", marker="s", ms=5.2, mfc="white",
+                    mec=INK, mew=1.4, zorder=7, label="clean main set (192)")
+            for x, y in cl:
+                ax.annotate(f"{y:.2f}", xy=(x, y), xytext=(5, -9), textcoords="offset points", fontsize=7.2,
+                            color=INK, ha="left")
         if key == "claims_hold_when_empty":
             ax.axhline(0.10, color=MUTED, lw=0.9, ls=(0, (3, 2)))
             ax.text(84, 0.085, "RL gate: < 0.10", fontsize=6.8, color=MUTED, ha="right", va="top")
@@ -282,7 +370,7 @@ def fig_wn_faith(inloop, ck):
                          if "R" in e and e["R"].get(key) is not None)
             if pts:
                 ax.plot([p[0] for p in pts], [p[1] for p in pts], ls="none", marker="D", ms=4.2, color=C["m1a_wn"],
-                        mfc="white", mew=1.2, label="domain R checkpoints (192)")
+                        mfc="white", mew=1.2, label="domain R checkpoints (192, env rebuilds)")
         if ex:
             ax.annotate(f"{ey[-1]:.2f}", xy=(ex[-1], ey[-1]), xytext=(4, 0), textcoords="offset points",
                         fontsize=7.2, color=INK2, va="center")
@@ -293,7 +381,7 @@ def fig_wn_faith(inloop, ck):
         ax.set_title(title, fontsize=8.3)
         ax.set_xlabel("GRPO step")
     h, l = axes[0].get_legend_handles_labels()
-    fig.legend(h, l, loc="upper center", ncol=3, bbox_to_anchor=(0.5, -0.05), fontsize=7)
+    fig.legend(h, l, loc="upper center", ncol=2, bbox_to_anchor=(0.5, -0.05), fontsize=7)
     save(fig, "plan_wn_faith.pdf")
 
 
@@ -321,7 +409,7 @@ def table_ckpt(inloop, ck):
              " ".join(r"\cmidrule(lr){%d-%d}" % (2 + 3 * i, 4 + 3 * i) for i in range(len(keys))),
              "step & " + " & ".join(["main & R & PLUS"] * len(keys)) + r" \\",
              r"\midrule"]
-    row = ["clone (pinned)"]
+    row = [r"clone (node P)"]
     for k in keys:
         row += [_f(CLONES[k]["main"]), _f(CLONES[k]["R"]), _f(CLONES[k]["plus"])]
     lines.append(" & ".join(row) + r" \\")
@@ -352,6 +440,65 @@ def table_ckpt(inloop, ck):
         fs = _final(ck, k)
         row += [r"\multicolumn{3}{c}{%s}" % (fs if fs is not None else "--")]
     lines.append(" & ".join(row) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines)
+
+
+def table_clean(ck):
+    """Clean re-evaluation against the same policies measured with env rebuilds (marked with a dagger)."""
+    rows = [("recipe clone", "recipe", "clone"), ("M0-answer", "m0a", "clone"), ("M1a", "m1a", "clone"),
+            ("M1a-when-needed", "m1a_wn", "clone"), None,
+            ("M0-answer, RL", "m0a", "final"), ("M1a, RL", "m1a", "final"), ("M1a-when-needed, RL", "m1a_wn", "final")]
+    lines = [r"\begin{tabular}{@{}lrrrrrrrr@{}}", r"\toprule",
+             r"& & \multicolumn{2}{c}{main set (192)} & \multicolumn{2}{c}{LIBERO-PLUS (96)} & R (192) & "
+             r"\multicolumn{2}{c}{hold claims, main / PLUS} \\",
+             r"\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-7}\cmidrule(lr){8-9}",
+             r"Policy & step & clean & \rb & clean & \rb & \rb & clean & \rb \\", r"\midrule"]
+    for row in rows:
+        if row is None:
+            lines.append(r"\midrule")
+            continue
+        label, key, kind = row
+        fs = _final(ck, key) if kind == "final" else 0
+        if kind == "clone":
+            rb = CLONES[key]
+            reb = (rb["main"], rb["plus"], rb["R"], rb.get("claims"), rb.get("plus_claims"))
+        else:
+            reb = (_get(ck, key, fs, "main"), _get(ck, key, fs, "plus"), _get(ck, key, fs, "R"),
+                   _get(ck, key, fs, "main", "claims_hold_when_empty"), _get(ck, key, fs, "plus", "claims_hold_when_empty"))
+        cm, cp = _clean(ck, key, kind), _clean(ck, key, kind, "plus")
+        cc = (_clean(ck, key, kind, "main", "claims_hold_when_empty"), _clean(ck, key, kind, "plus", "claims_hold_when_empty"))
+
+        def g(v, bold=False):
+            return "--" if v is None else (r"\textbf{%.2f}" % v if bold else "%.2f" % v)
+
+        def nr(v):                 # not re-run clean
+            return r"\textit{not run}" if v is None else "%.2f" % v
+        claims_c = "--" if cc[0] is None else "%.2f / %s" % (cc[0], "--" if cc[1] is None else "%.2f" % cc[1])
+        claims_r = "--" if reb[3] is None else "%.2f / %s" % (reb[3], "--" if reb[4] is None else "%.2f" % reb[4])
+        lines.append(" & ".join([label, str(fs if fs is not None else "?"), nr(cm), g(reb[0]), nr(cp), g(reb[1]),
+                                 g(reb[2]), claims_c, claims_r]) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines)
+
+
+def table_clean_cats(ck):
+    rows = [("recipe clone", "recipe", "clone"), ("M0-answer", "m0a", "clone"), ("M1a", "m1a", "clone"),
+            ("M1a-when-needed", "m1a_wn", "clone"), None,
+            ("M0-answer, RL", "m0a", "final"), ("M1a, RL", "m1a", "final"), ("M1a-when-needed, RL", "m1a_wn", "final")]
+    subs = ["training", "held_out", "pro_positions", "pro_objects", "pro_language"]
+    lines = [r"\begin{tabular}{@{}lrrrrrrr@{}}", r"\toprule",
+             r"Policy & step & training (56) & held out (24) & PRO pos. (56) & PRO obj. (28) & "
+             r"PRO lang. (28) & all (192) \\", r"\midrule"]
+    for row in rows:
+        if row is None:
+            lines.append(r"\midrule")
+            continue
+        label, key, kind = row
+        fs = _final(ck, key) if kind == "final" else 0
+        vals = [_clean_sub(ck, key, kind, s) for s in subs] + [_clean(ck, key, kind)]
+        lines.append(" & ".join([label, str(fs if fs is not None else "?")] +
+                                ["--" if v is None else "%.2f" % v for v in vals]) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
@@ -432,20 +579,52 @@ def macros(inloop, ck):
             ls, lv = rs[-1]
             m[f"{tag}RBest"] = f"{bv:.2f}"
             m[f"{tag}RBestStep"] = str(bs)
-            m[f"{tag}RBestGain"] = f"{bv - CLONES[k]['R']:+.2f}"
+            m[f"{tag}RBestGain"] = f"{round(bv, 2) - CLONES[k]['R']:+.2f}"
             m[f"{tag}RLast"] = f"{lv:.2f}"
             m[f"{tag}RLastStep"] = str(ls)
-            m[f"{tag}RLastGain"] = f"{lv - CLONES[k]['R']:+.2f}"
+            m[f"{tag}RLastGain"] = f"{round(lv, 2) - CLONES[k]['R']:+.2f}"
         else:
             for x in ("RBest", "RBestStep", "RBestGain", "RLast", "RLastStep", "RLastGain"):
                 m[f"{tag}{x}"] = r"\pend{}"
+    # the clean re-evaluation
+    for k, tag in (("m1a", "Ma"), ("m0a", "Mz"), ("m1a_wn", "Mw"), ("recipe", "Rc")):
+        for kind, kn in (("clone", "Clone"), ("final", "Fin")):
+            for what, wn in (("main", "Main"), ("plus", "Plus")):
+                put(f"Cl{tag}{kn}{wn}", _clean(ck, k, kind, what))
+                put(f"Cl{tag}{kn}{wn}Claims", _clean(ck, k, kind, what, "claims_hold_when_empty"))
+                put(f"Cl{tag}{kn}{wn}Reason", _clean(ck, k, kind, what, "reason_frac"))
+            for sub, sn in (("training", "Train"), ("held_out", "Held"), ("pro_positions", "Pos"),
+                            ("pro_objects", "Obj"), ("pro_language", "Lang")):
+                put(f"Cl{tag}{kn}{sn}", _clean_sub(ck, k, kind, sub))
+        a, b = _clean(ck, k, "clone"), _clean(ck, k, "final")
+        m[f"Cl{tag}Gain"] = f"{round(b, 2) - round(a, 2):+.2f}" if a is not None and b is not None else r"\pend{}"
+        a, b = _clean(ck, k, "clone", "plus"), _clean(ck, k, "final", "plus")
+        m[f"Cl{tag}PlusGain"] = f"{round(b, 2) - round(a, 2):+.2f}" if a is not None and b is not None else r"\pend{}"
+    # the plateau rule: the last 3 in-loop evals' mean against the 3 evals 60 steps earlier
+    gains = []
+    for k, tag in (("m1a", "Ma"), ("m0a", "Mz"), ("m1a_wn", "Mw")):
+        ev = {e["step"]: e["success"] for e in inloop["runs"].get(k, {}).get("eval", []) if e.get("success") is not None}
+        st = sorted(ev)
+        if len(st) >= 9:
+            last = st[-3:]
+            early = [x - 60 for x in last]
+            if all(x in ev for x in early):
+                g = sum(ev[x] for x in last) / 3 - sum(ev[x] for x in early) / 3
+                gains.append(g)
+                m[f"{tag}PlateauGain"] = f"{g:+.2f}"
+                continue
+        m[f"{tag}PlateauGain"] = r"\pend{}"
+    m["PlateauMin"] = f"{min(gains):+.2f}" if gains else r"\pend{}"
+    m["PlateauMax"] = f"{max(gains):+.2f}" if gains else r"\pend{}"
     m["Fetched"] = inloop.get("fetched", "unknown")[:16].replace("T", " ")
+    m["CleanFetched"] = (ck.get("clean", {}).get("fetched") or "not fetched")[:16].replace("T", " ")
     return "\n".join(r"\newcommand{\pr%s}{%s}" % (k, v) for k, v in sorted(m.items()))
 
 
 def write_tables(inloop, ck):
     os.makedirs(TAB, exist_ok=True)
     for name, body in (("plan_rl_ckpt.tex", table_ckpt(inloop, ck)), ("plan_rl_faith.tex", table_faith(inloop, ck)),
+                       ("plan_clean.tex", table_clean(ck)), ("plan_clean_cats.tex", table_clean_cats(ck)),
                        ("plan_numbers.tex", macros(inloop, ck))):
         with open(os.path.join(TAB, name), "w") as f:
             f.write(body + "\n")
@@ -456,7 +635,7 @@ def write_tables(inloop, ck):
 def figures_and_tables():
     inloop, ck = load()
     style()
-    fig_rl_main(inloop)
+    fig_rl_main(inloop, ck)
     fig_wn_faith(inloop, ck)
     write_tables(inloop, ck)
 
@@ -489,12 +668,16 @@ if __name__ == "__main__":
     ap.add_argument("--fetch", action="store_true", help="refresh reports/data/plan/*.json from the RL job's outputs")
     ap.add_argument("--runs_uri", default=os.environ.get("PLAN_RUNS_URI"),
                     help="the round-2 RL job's output prefix (s3://...); default $PLAN_RUNS_URI")
+    ap.add_argument("--clean_uri", default=os.environ.get("PLAN_CLEAN_URI"),
+                    help="the clean re-evaluation job's prefix; default $PLAN_CLEAN_URI, else the RL job's sibling "
+                         "mid-r2-clean/")
     ap.add_argument("--figures_only", action="store_true", help="skip pdflatex")
     a = ap.parse_args()
     if a.fetch:
         if not a.runs_uri:
             raise SystemExit("--fetch needs --runs_uri or $PLAN_RUNS_URI")
         fetch(a.runs_uri)
+        fetch_clean(a.clean_uri or a.runs_uri.rstrip("/").rsplit("/", 1)[0] + "/mid-r2-clean")
     if a.figures_only:
         figures_and_tables()
     else:

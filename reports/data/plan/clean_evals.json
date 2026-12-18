@@ -1,0 +1,340 @@
+{
+ "fetched": "2026-12-18T11:51-08:00",
+ "job": "mid-r2-clean",
+ "policies": {
+  "clone": {
+   "main": {
+    "success": 0.69271,
+    "end_max_turns": 0.14062,
+    "grip_change_frac": 0.32252,
+    "reason_frac": 0.0,
+    "turns": 13.0,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.83929,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.66667,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.55357,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.78571,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.60714,
+      "tasks": 7
+     }
+    }
+   }
+  },
+  "m0a": {
+   "main": {
+    "success": 0.61458,
+    "end_max_turns": 0.16667,
+    "grip_change_frac": 0.27118,
+    "reason_frac": 0.0,
+    "turns": 13.4635,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.76786,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.58333,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.375,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.78571,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.64286,
+      "tasks": 7
+     }
+    }
+   }
+  },
+  "m1a": {
+   "main": {
+    "success": 0.75,
+    "end_max_turns": 0.09375,
+    "grip_change_frac": 0.25477,
+    "reason_frac": 0.0,
+    "turns": 12.0,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.83929,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.79167,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.60714,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.75,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.82143,
+      "tasks": 7
+     }
+    }
+   },
+   "plus": {
+    "success": 0.85417,
+    "episodes": 96,
+    "halves": [
+     {
+      "success": 0.875,
+      "end_max_turns": 0.02083,
+      "grip_change_frac": 0.12395,
+      "reason_frac": 0.0,
+      "turns": 9.91667
+     },
+     {
+      "success": 0.83333,
+      "end_max_turns": 0.125,
+      "grip_change_frac": 0.31757,
+      "reason_frac": 0.0,
+      "turns": 12.3333
+     }
+    ],
+    "reason_frac": 0.0
+   }
+  },
+  "m1a_wn": {
+   "main": {
+    "success": 0.79688,
+    "end_max_turns": 0.04167,
+    "grip_change_frac": 0.22388,
+    "reason_frac": 0.31101,
+    "reason_chars": 252.624,
+    "claims_hold_when_empty": 0.07027,
+    "denies_hold_when_held": 0.01852,
+    "empty_turns": 555.0,
+    "turns": 12.9115,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.91071,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.70833,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.69643,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.82143,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.82143,
+      "tasks": 7
+     }
+    }
+   },
+   "plus": {
+    "success": 0.91667,
+    "episodes": 96,
+    "halves": [
+     {
+      "success": 0.95833,
+      "end_max_turns": 0.02083,
+      "grip_change_frac": 0.14312,
+      "reason_frac": 0.23853,
+      "reason_chars": 262.123,
+      "claims_hold_when_empty": 0.03125,
+      "denies_hold_when_held": 0.0,
+      "empty_turns": 128.0,
+      "turns": 11.3542
+     },
+     {
+      "success": 0.875,
+      "end_max_turns": 0.08333,
+      "grip_change_frac": 0.33333,
+      "reason_frac": 0.42636,
+      "reason_chars": 248.487,
+      "claims_hold_when_empty": 0.04651,
+      "denies_hold_when_held": 0.0,
+      "empty_turns": 129.0,
+      "turns": 13.4375
+     }
+    ],
+    "claims_hold_when_empty": 0.03888,
+    "reason_frac": 0.33244
+   }
+  },
+  "m0a_s90": {
+   "main": {
+    "success": 0.78646,
+    "end_max_turns": 0.05208,
+    "grip_change_frac": 0.2613,
+    "reason_frac": 0.0,
+    "turns": 11.6406,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.89286,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.83333,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.64286,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.82143,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.78571,
+      "tasks": 7
+     }
+    }
+   }
+  },
+  "m1a_s100": {
+   "main": {
+    "success": 0.85938,
+    "end_max_turns": 0.04688,
+    "grip_change_frac": 0.22453,
+    "reason_frac": 0.0,
+    "turns": 11.5521,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.92857,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.75,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.80357,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.92857,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.85714,
+      "tasks": 7
+     }
+    }
+   },
+   "plus": {
+    "success": 0.92708,
+    "episodes": 96,
+    "halves": [
+     {
+      "success": 0.89583,
+      "end_max_turns": 0.02083,
+      "grip_change_frac": 0.12241,
+      "reason_frac": 0.0,
+      "turns": 11.0625
+     },
+     {
+      "success": 0.95833,
+      "end_max_turns": 0.02083,
+      "grip_change_frac": 0.33275,
+      "reason_frac": 0.0,
+      "turns": 11.9583
+     }
+    ],
+    "reason_frac": 0.0
+   }
+  },
+  "m1a_wn_s80": {
+   "main": {
+    "success": 0.86458,
+    "end_max_turns": 0.00521,
+    "grip_change_frac": 0.23194,
+    "reason_frac": 0.38805,
+    "reason_chars": 258.118,
+    "claims_hold_when_empty": 0.2032,
+    "denies_hold_when_held": 0.0,
+    "empty_turns": 625.0,
+    "turns": 11.6771,
+    "episodes": 192,
+    "subsets": {
+     "training": {
+      "success": 0.94643,
+      "tasks": 14
+     },
+     "held_out": {
+      "success": 0.91667,
+      "tasks": 6
+     },
+     "pro_positions": {
+      "success": 0.73214,
+      "tasks": 14
+     },
+     "pro_objects": {
+      "success": 0.89286,
+      "tasks": 7
+     },
+     "pro_language": {
+      "success": 0.89286,
+      "tasks": 7
+     }
+    }
+   },
+   "plus": {
+    "success": 0.95833,
+    "episodes": 96,
+    "halves": [
+     {
+      "success": 0.95833,
+      "end_max_turns": 0.0,
+      "grip_change_frac": 0.16606,
+      "reason_frac": 0.33029,
+      "reason_chars": 267.354,
+      "claims_hold_when_empty": 0.22034,
+      "denies_hold_when_held": 0.0,
+      "empty_turns": 177.0,
+      "turns": 11.4167
+     },
+     {
+      "success": 0.95833,
+      "end_max_turns": 0.0,
+      "grip_change_frac": 0.33916,
+      "reason_frac": 0.50699,
+      "reason_chars": 251.659,
+      "claims_hold_when_empty": 0.09322,
+      "denies_hold_when_held": 0.01163,
+      "empty_turns": 118.0,
+      "turns": 11.9167
+     }
+    ],
+    "claims_hold_when_empty": 0.15678,
+    "reason_frac": 0.41864
+   }
+  }
+ }
+}

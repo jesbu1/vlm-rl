@@ -18,6 +18,7 @@
 \setlength{\parskip}{3.5pt}
 \setlength{\parindent}{0pt}
 \renewcommand{\arraystretch}{1.12}
+\renewcommand{\topfraction}{0.9}\renewcommand{\textfraction}{0.08}\renewcommand{\floatpagefraction}{0.8}
 
 % status: the reserved status steps, always with their label (never color alone)
 \definecolor{stgood}{HTML}{0CA30C}
@@ -45,7 +46,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\textcolor{ink2}{vlmrl: progress against the research plan}}
-\fancyhead[R]{\small\textcolor{ink2}{18 December 2026}}
+\fancyhead[R]{\small\textcolor{ink2}{18 December 2026, second version}}
 \fancyfoot[C]{\small\thepage}
 \renewcommand{\headrulewidth}{0pt}
 
@@ -55,18 +56,19 @@
 \thispagestyle{fancy}
 {\LARGE\bfseries Progress against the research plan}\par\vspace{2pt}
 {\large a reasoning VLM steering a world-action model}\par\vspace{4pt}
-{\small\textcolor{ink2}{18 December 2026 \textperiodcentered{} the plan: \code{docs/research\_plan.md}
-\textperiodcentered{} built by \code{scripts/make\_plan\_report.py}\\ round-2 RL metrics fetched \prFetched{}; the
-general results: \code{reports/vlmrl\_results.pdf}}}\par
+{\small\textcolor{ink2}{18 December 2026, second version (the clean re-evaluation and the RL finals)
+\textperiodcentered{} the plan: \code{docs/research\_plan.md}\\ built by \code{scripts/make\_plan\_report.py}
+\textperiodcentered{} data fetched \prFetched{} (RL) and \prCleanFetched{} (clean re-evaluation)\\ the general
+results: \code{reports/vlmrl\_results.pdf}}}\par
 \vspace{2pt}\noindent\rule{\linewidth}{0.4pt}
 
 % =====================================================================================================================
 \section*{0\quad Status at a glance}\vspace{-4pt}
 \label{sec:status}
 
-The plan's five claims (\code{docs/research\_plan.md}, ``What has to be true''). Episodes in brackets;
-\rb{} = measured on the simulator server with the env-rebuild bug (Section~\ref{sec:caveats}), clean re-evaluation
-pending.
+The plan's five claims (\code{docs/research\_plan.md}, ``What has to be true''). Episodes in brackets.
+``Clean'' = re-evaluated on the fixed simulator server without env rebuilds, primary wherever it exists; \rb{} =
+measured with the env-rebuild bug (Section~\ref{sec:caveats}).
 
 \begin{center}\small
 \begin{tabularx}{\linewidth}{@{}c>{\raggedright\arraybackslash}p{3.6cm}l>{\raggedright\arraybackslash}X@{}}
@@ -93,38 +95,43 @@ Metaworld: one-move value ranks unseen tasks' moves 0.78. \\
 \addlinespace
 4 & RL-trained reasoning generalizes &
 \stOpen &
-Reasoning at decision points helps the clone (M1a-when-needed vs answer-only M1a, domain R: 0.71 vs 0.58; 192\rb).
-After RL in the simulator no stable edge over answer-only in R (\prMwRforty{} vs \prMaRforty{} at step 40,
-\prMwRsixty{} vs \prMaRsixty{} at step 60; 192\rb), +0.08--0.09 on LIBERO-PLUS (96\rb, within noise); false hold
-claims rise \prMwClaimsFirst{} $\to$ \prMwClaimsLast{} (main set, 96\rb). Metaworld: RL with short reasons, held-out 0.11 $\to$ 0.30 (100). \\
+\textbf{Promising but unfaithful.} Clean, M1a-when-needed is the best clone (main \prClMwCloneMain, PLUS
+\prClMwClonePlus{} vs answer-only M1a's \prClMaCloneMain{} / \prClMaClonePlus; 192 / 96). After RL it ties M1a on the
+main set (\prClMwFinMain{} vs \prClMaFinMain) and leads on PLUS (\prClMwFinPlus{} vs \prClMaFinPlus, within noise),
+held out \prClMwFinHeld{} vs \prClMaFinHeld{} (24 each, $\pm$0.09), in 80 steps against 100. But its rationales grow
+less faithful: false hold claims \prClMwCloneMainClaims{} $\to$ \prClMwFinMainClaims{} (main), \prClMwClonePlusClaims{}
+$\to$ \prClMwFinPlusClaims{} (PLUS), clean. Metaworld: RL with short reasons, held-out 0.11 $\to$ 0.30 (100). \\
 \addlinespace
 5 & A compact steering interface is expressive enough &
 \stAgainst &
-x / y / z + grip with the goal objects' positions in the text: M1a main set \prMaCloneMain{} $\to$ \prMaFinalMain{}
-after RL (192\rb). Against: articulated tasks (drawers, the stove) fail with every command-following executor so far.
+x / y / z + grip with the goal objects' positions in the text: M1a main set \prClMaCloneMain{} $\to$
+\prClMaFinMain{} after RL (192, clean). Against: articulated tasks (drawers, the stove) fail with every command-following executor so far.
 Separately, a perception limit at this data scale: image-only clones 0.02--0.07 (192\rb). \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-\textbf{What changed since the 17 December results PDF} (\code{reports/vlmrl\_results.pdf})
+\textbf{What changed since this report's first version} (18 December, morning)
 \begin{itemize}\setlength\itemsep{1pt}
-\item \textbf{RL from the mid-trained clones} (round 2: GRPO in the simulator, straight-line executor). M1a, final at
-  step \prMaFinalStep: main set \prMaCloneMain{} $\to$ \prMaFinalMain{} (192\rb), domain R \prMaCloneR{} $\to$
-  \prMaFinalR{} (peak \prMaRBest{} at step \prMaRBestStep), LIBERO-PLUS \prMaClonePlus{} $\to$ \prMaFinalPlus{}
-  (96\rb). The finals of M0-answer (step \prMzFinalStep) and M1a-when-needed (step \prMwFinalStep) are \pend.
-\item \textbf{Faithfulness degrades under an outcome-only reward}: M1a-when-needed's false hold claims on the main set
-  \prMwClaimsFirst{} $\to$ \prMwClaimsLast{} by step \prMwClaimsLastStep{} (96\rb; its RL gate asked for $<$ 0.10).
-\item \textbf{The simulator server rebuilt envs mid-episode} (fixed in \code{fa189fa}): the first VLM clone with the
-  WAM executor was 0.42, not 0.031; the imagination pilot's real numbers are invalid; every round-2 evaluation on the
-  cloud rebuilt envs on every move. A clean re-evaluation is approved and \pend.
-\item \textbf{Deployed WAM, rounds 6 and 7} (distilling \fp{} \code{trust}; policy self-forcing): neither passes
-  (waypoints 0.50 / 0.53 of 20; held-out contact own-closer 0.63 / 0.62 in the closed loop vs 0.88 / 0.85 given the
-  chunks). The gap sits in the chunks drawn from imagined frames.
-\item \textbf{Imagination pilot v1 stopped at step 30} (imagined gripper toggling); the owner chose pilot v2 with a
-  toggle penalty, then the simulator control.
-\item \textbf{Deterministic serving}: the pinned, batch-invariant vLLM reproduces an evaluation to 1 of 192 episodes
-  (unpinned: at least 32 of 192 differ).
+\item \textbf{The clean re-evaluation is done} (fixed server, zero env rebuilds confirmed, pinned batch-invariant vLLM;
+  2.9 GPU-hours; round 2 in all 95.5). Without rebuilds every policy scores higher: main set, rebuilt $\to$ clean,
+  recipe clone 0.53 $\to$ \prClRcCloneMain, M1a 0.61 $\to$ \prClMaCloneMain, M1a-when-needed 0.67 $\to$
+  \prClMwCloneMain{} (192).
+\item \textbf{There is no vLLM-stack effect}: the ``about 0.1 below the shipped stack'' was the env rebuilds; the
+  pinned recipe clone scores \prClRcCloneMain{} clean against the shipped 0.64.
+\item \textbf{The RL finals landed}. Clean main set, clone $\to$ final: M1a \prClMaCloneMain{} $\to$ \prClMaFinMain{}
+  (\prClMaGain), M0-answer \prClMzCloneMain{} $\to$ \prClMzFinMain{} (\prClMzGain), M1a-when-needed \prClMwCloneMain{}
+  $\to$ \prClMwFinMain{} (\prClMwGain); LIBERO-PLUS M1a \prClMaClonePlus{} $\to$ \prClMaFinPlus, M1a-when-needed
+  \prClMwClonePlus{} $\to$ \prClMwFinPlus. None had plateaued (last 3 evaluations vs 60 steps earlier:
+  \prPlateauMin{} to \prPlateauMax).
+\item \textbf{Claim 4: promising but unfaithful.} M1a-when-needed ties M1a after RL in fewer steps and leads on
+  PLUS, and its gate would have passed on the clean evaluation (hold claims \prClMwCloneMainClaims{} $<$ 0.10); under
+  RL its false hold claims rise to \prClMwFinMainClaims{} (clean).
+\item \textbf{Still with rebuilds} (\rb): domain R everywhere, the RL checkpoints at steps 20--80, the in-loop curves,
+  and the other round-2 arms. Stage 2 still has only arm-A-style numbers.
+\item \textbf{Earlier on 18 December}: the server bug was found and fixed (\code{fa189fa}); the deployed WAM's rounds
+  6--7 fail too; imagination pilot v1 stopped at step 30 on gripper toggling, and pilot v2 with a toggle penalty and the
+  simulator control were chosen.
 \end{itemize}
 
 \textbf{The stages and their exit tests}
@@ -140,8 +147,8 @@ no candidate passes; our WAM's closed-loop gap is the chunks drawn from imagined
 \stOpen & corrected clone baseline 0.42 (96); pilot v1 exploited the gripper; pilot v2 and the simulator control
 running (Section~\ref{sec:stage1}) \\
 2: imagination vs sim-to-real & arm B beats arm A and approaches D in domain R & \stUntested &
-only an arm-A-style number (RL in S, tested in R, straight-line executor): M1a R \prMaCloneR{} $\to$ \prMaRBest{}
-(192\rb); arm B needs a Stage-0 WAM (Section~\ref{sec:stage2}) \\
+only arm-A-style numbers (RL in S, tested in R, straight-line executor): M1a R \prMaCloneR{} $\to$ \prMaRLast{}
+(192\rb; R not re-evaluated clean); arm B needs a Stage-0 WAM (Section~\ref{sec:stage2}) \\
 3: the steering interface & oracle ceiling, RL through it, OOD success; vs codes and raw action tokens & \stOpen &
 x / y / z + grip fails on articulated tasks (drawers, the stove) with every executor so far; the comparison is not
 started (Section~\ref{sec:stage3}) \\
@@ -185,7 +192,8 @@ go / no-go \#1 & libero\_spatial, 10 tasks $\times$ held-out demonstrations 45--
   tasks whose goal equals a held-out task's in another scene (libero\_90 52 / 53, milk / orange juice into the
   basket) are excluded from every corpus.
 \item ``Noise'' is about two binomial standard errors at a success rate near 0.5: differences under about 0.07 on
-  192 episodes, 0.10 on 96 and 0.22 on 20 are not significant. Since round 2 a greedy evaluation is reproducible run to
+  192 episodes, 0.10 on 96 and 0.22 on 20 are not significant; a 24-episode subset (the held-out tasks) has one
+  standard error of about 0.09. Since round 2 a greedy evaluation is reproducible run to
   run (batch invariance), so what remains is the sampling of start states; before round 2, the same adapter moved by
   about 0.05 between runs.
 \item Numbers are greedy; RL rollouts sample at temperature 1.0.
@@ -228,15 +236,21 @@ run in two halves.
 \begin{itemize}\setlength\itemsep{0pt}
 \item \textbf{Invalid:} the first VLM clone with the WAM executor (0.031; 0.42 without rebuilds), the imagination
   pilot v1's real evaluations (0.031 $\to$ 0.010) and its executor baselines.
-\item \textbf{Affected (\rb):} all of round 2 on the cloud (node P's pinned re-evaluations, the RL runs' in-loop and
-  checkpoint evaluations: envs rebuilt on \emph{every} move, for every arm alike; about 12\% of RL training moves),
-  round 1's last evaluation node, and with them the ``about 0.1 below the shipped stack'' gap (the shipped reference
-  ran on 30 workers, without rebuilds). Also the turn-level WAM's RL evaluations and the \fp{} online-RL runs'
-  evaluations (results PDF). Comparisons between arms measured the same way mostly hold; absolute levels may not.
+\item \textbf{Re-evaluated clean} (\code{mid-r2-clean}: the fixed server, zero rebuilds confirmed; 2.9
+  GPU-hours): the main set of the recipe clone, M0-answer, M1a, M1a-when-needed and the three RL finals, and
+  LIBERO-PLUS of M1a, M1a-when-needed and their finals (Section~\ref{sec:clean}). Removing the rebuilds raised every
+  one, by +0.03 to +0.16 on the main set and +0.08 to +0.15 on LIBERO-PLUS, \emph{unequally}: even comparisons between
+  arms measured the same way can flip (recipe clone vs M0-answer: 0.53 vs 0.55 rebuilt, \prClRcCloneMain{} vs
+  \prClMzCloneMain{} clean).
+\item \textbf{There is no vLLM-stack effect.} The ``about 0.1 below the shipped stack'' gap was the env rebuilds (the
+  shipped reference ran on 30 workers, without them): clean, the pinned recipe clone scores \prClRcCloneMain{}
+  against the shipped 0.64 (192 each).
+\item \textbf{Still measured with rebuilds (\rb):} domain R everywhere; the RL runs' in-loop and step-20--80 checkpoint
+  evaluations (envs rebuilt on \emph{every} move; about 12\% of RL training moves); LIBERO-PLUS of the recipe clone,
+  M0-answer and its final; node P's other arms (M1, M2, M3, M0-motion, image-only); round 1's last evaluation node;
+  the turn-level WAM's RL evaluations and the \fp{} online-RL runs' evaluations (results PDF).
 \item \textbf{Not affected:} go / no-go \#1 and \#2 of the deployed WAM (in-process, one env per process; distill's
   \#1 rerun: waypoints 0.35 vs 0.50, swaps 0.30 / 0.30 vs 0.20 / 0.50, within the noise of 20 / 10 episodes).
-\item \textbf{Clean re-evaluation} (approved, about 4 GPU-hours, \pend): fixed server, pinned and batch-invariant, zero
-  rebuilds; main set 192 for the clone, M0-answer, M1a, M1a-when-needed and the three RL finals, LIBERO-PLUS if it fits.
 \end{itemize}}
 \caveat{\textbf{2. vLLM serving.} Round 2's Qwen evaluations and RL rollouts run on a pinned vLLM nightly (GDN prefill on
 Triton, no prefix caching) with \code{VLLM\_BATCH\_INVARIANT=1}: the same adapter reproduces to 1 of 192 main-set
@@ -287,9 +301,11 @@ One 134M-parameter network (\code{vlmrl/wam}, native 16-step chunks of 20\,Hz ac
 a 3-D hand-target steering input labelled by hindsight) that is both the steered policy and the world model of its
 own steered execution. Data from the training tasks only: 5,580 human demonstrations, 2,487 \fp{} traces, 16,740
 branches and 2,480 play traces, plus the additions below. All rounds executed by WAM \code{trust}; neither \#1 nor
-\#2 went through the simulator server, so the server bug does not touch this table.
+\#2 went through the simulator server, so the server bug does not touch Table~\ref{tab:rounds}.
 
-\begin{center}\small
+\begin{table}[tbp]\small
+\caption{The deployed WAM's go / no-go rounds.}
+\label{tab:rounds}
 \resizebox{\linewidth}{!}{%
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{6.0cm}rrrrrrrr@{}}
 \toprule
@@ -318,7 +334,7 @@ measured. $^a$ the default steering base; with the 3-D base: waypoints 0.475, sw
 0.59, given 0.76 / 0.81, and the scorer column's 0.69 / 0.73. $^b$ \#1 with the default sampler; \#2 with fixed
 noise and the plan stop; reach from the fixed-noise \#1 run, whose task success collapsed (waypoints 0.225,
 unsteered 0.025). $^c$ \fp{} alone.}
-\end{center}
+\end{table}
 
 \textbf{The 24k \fp{} trust dataset} (for the pair-of-models fallback and for distillation): 24,000 \code{trust}
 branches from 4,000 demonstration states (libero\_spatial / libero\_object 0--6, demonstrations 0--44), six commands
@@ -424,7 +440,24 @@ questions / + general replay, then B with rationales; M0-motion = B only with ra
 stage A, then B with rationales only at decision points (start, a grip change, a move without progress) including
 failed-grasp recovery relabels.
 
-\subsection{Round 2: the pinned, deterministic stack (primary)}
+\subsection{The clean re-evaluation: the clones and the RL finals (primary)}
+\label{sec:clean}
+Pinned, batch-invariant vLLM; the fixed simulator server, zero env rebuilds; straight-line executor.
+
+\begin{center}\small
+\input{tables/plan_clean.tex}
+\tabnote{Step: the RL step of the final checkpoint (0: the clone). \rb: the same policy measured with env rebuilds
+(the clones on round 2's node P, the finals on the RL node). ``not run'': not re-evaluated clean. Domain R was not
+re-evaluated clean. Hold claims: the share of empty-gripper turns whose rationale claims a hold (only the reasoning
+arm writes rationales).}
+\end{center}
+
+\begin{center}\small\setlength{\tabcolsep}{5pt}
+\input{tables/plan_clean_cats.tex}
+\tabnote{The clean main set by category (episodes in brackets).}
+\end{center}
+
+\subsection{Round 2, every arm (with env rebuilds)}
 \begin{center}\small
 \begin{tabular}{@{}lrrrrrrr@{}}
 \toprule
@@ -454,15 +487,19 @@ motion 0.16 / 0.16 / 0.20 (HF serving); image-only 0.00--0.05 (Qwen-locate-img, 
 Molmo3-locate-img). The ordering is the same on both stacks.
 
 \begin{itemize}\setlength\itemsep{1pt}
-\item \textbf{Answer-only mid-training helps}: M1a over M0-answer +0.06 on the main set, +0.16 on LIBERO-PLUS, level
-  in R; over the recipe clone +0.06 to +0.08.
-\item \textbf{Reasoning only at decision points is the strongest clone}: M1a-when-needed over M1a +0.06 main, +0.13 R,
-  +0.04 PLUS; it reasons on a third of its turns (\code{reason\_frac} 0.33, about 250 characters).
-\item \textbf{Templated motion reasoning in every reply hurts} (0.21--0.34 vs 0.61). \textbf{Mechanism: rationales
+\item \textbf{Answer-only mid-training helps} (clean): M1a \prClMaCloneMain{} against M0-answer
+  \prClMzCloneMain{} (the same stage B without stage A) and the recipe clone \prClRcCloneMain{} on the main set; held out
+  \prClMaCloneHeld{} vs \prClMzCloneHeld{} / \prClRcCloneHeld{} (24 each). Clean, the recipe clone is above M0-answer;
+  with rebuilds they were level (0.53 vs 0.55).
+\item \textbf{Reasoning only at decision points is the strongest clone} (clean): M1a-when-needed \prClMwCloneMain{}
+  vs M1a \prClMaCloneMain{} on the main set, \prClMwClonePlus{} vs \prClMaClonePlus{} on LIBERO-PLUS (R\rb: 0.71 vs
+  0.58); it reasons on about a third of its turns (\code{reason\_frac} \prClMwCloneMainReason, about 250
+  characters).
+\item \textbf{Templated motion reasoning in every reply hurts} (0.21--0.34 vs 0.61, both \rb). \textbf{Mechanism: rationales
   learned from successful episodes hide failed grasps.} In every training episode closing meant holding, so after a
   missed grasp the rationale follows the grip command (``the gripper is closed on the bowl \dots{} carry it over the
   plate''), not the scene, and the next move follows the rationale: about 40\% of empty-gripper turns claim a hold
-  (the reverse error under 1\%; M1a-when-needed 0.14, reverse 0.02).
+  (the reverse error under 1\%; M1a-when-needed \prClMwCloneMainClaims{} clean, 0.14\rb).
 \item \textbf{Perception targets bias yes/no answers to ``No.''}: RoboSpatial configuration 0.54--0.62 vs the
   base's 0.71, compatibility 0.17--0.18 vs 0.34 (M2, M3; it survives stage B); their holding / touching / success
   questions are ``No.'' on most frames. No CV-Bench forgetting anywhere (0.79--0.85 vs 0.82; 2,638 questions).
@@ -472,9 +509,11 @@ Molmo3-locate-img). The ordering is the same on both stacks.
 \end{itemize}
 
 \subsection{The RL gate and the owner's override}
-The gate for RL from the reasoning arm: M1a-when-needed's main set $\ge$ 0.60 \emph{and} hold claims $<$ 0.10. It
-passed on success (0.67) and failed on faithfulness (0.14); the rule's fallback was M1a with Qwen's native thinking.
-\textbf{The owner overrode the gate}: RL ran from M1a-when-needed, with M1a and M0-answer (the control).
+The gate for RL from the reasoning arm: M1a-when-needed's main set $\ge$ 0.60 \emph{and} hold claims $<$ 0.10. With
+rebuilds it passed on success (0.67) and failed on faithfulness (0.14); the rule's fallback was M1a with Qwen's native
+thinking. \textbf{The owner overrode the gate}: RL ran from M1a-when-needed, with M1a and M0-answer (the control).
+\textbf{On the clean evaluation the gate would have passed}: main \prClMwCloneMain, hold claims
+\prClMwCloneMainClaims{} (LIBERO-PLUS \prClMwClonePlusClaims).
 
 \subsection{Round-2 RL in the simulator}
 \label{sec:rl2}
@@ -482,56 +521,66 @@ GRPO from each clone, lr 2e-6, 6 groups $\times$ 8 per step from demonstration s
 1.0, reward success + 0.25 $\times$ goal progress, one shared pinned, batch-invariant vLLM; up to 100 steps.
 M0-answer was stopped after step \prMzLastStep{} and M1a-when-needed after step \prMwLastStep{} to save GPU time
 (M1a-when-needed crashed at step 47 on an invalid first reply and resumed from step 45; fixed in \code{588aaa8}).
-\textbf{Measured with env rebuilds; clean re-evaluation pending.}
+The curves and the step-20--80 checkpoints were measured with env rebuilds (\rb); the clones and the finals were
+re-evaluated clean (Section~\ref{sec:clean}).
 
-\begin{figure}[H]
+\begin{figure}[tbp]
 \centering
 \includegraphics[width=0.92\linewidth]{figures/plan_rl_main.pdf}
-\caption{In-loop main-set success (96 greedy episodes, 2 per task, every 10 steps\rb). Step 0 is each clone on this
-96-episode set (0.70 / 0.64 / 0.72), which reads higher than the pinned 192-episode evaluations of the same clones
-(0.61 / 0.55 / 0.67): compare within a run, and against the 192-episode table below.}
+\caption{Main-set success during RL. Lines: the in-loop evaluation (96 greedy episodes, 2 per task, every 10
+steps; env rebuilds\rb). Diamonds: the clean re-evaluation (192) of each clone (step 0) and of its final checkpoint,
+labelled at the right. Rebuilds cost every run, unequally, so read the lines for their trend only.}
 \label{fig:rlmain}
 \end{figure}
 
 \begin{center}\small
 \input{tables/plan_rl_ckpt.tex}
-\tabnote{R: domain R (192); PLUS: LIBERO-PLUS (96, two halves of 48); main: 192 for the clones (round-2 node P)
-and the finals; \textcolor{gray}{gray}: the in-loop main set at that step (96). All \rb.}
+\tabnote{\textbf{All with env rebuilds (\rb)}; the clean clones and finals are in Section~\ref{sec:clean}. R:
+domain R (192); PLUS: LIBERO-PLUS (96, two halves of 48); main: 192 for the clones (round-2 node P) and the finals;
+\textcolor{gray}{gray}: the in-loop main set at that step (96).}
 \end{center}
 
 \begin{itemize}\setlength\itemsep{1pt}
-\item \textbf{M1a gains everywhere}: main set \prMaCloneMain{} $\to$ \prMaFinalMain{} (192) at step
-  \prMaFinalStep; R \prMaCloneR{} $\to$ \prMaRBest{} at step \prMaRBestStep{} and \prMaRLast{} at step
-  \prMaRLastStep; PLUS \prMaClonePlus{} $\to$ \prMaPluseighty{} at step 80 and \prMaFinalPlus{} at the end.
-\item \textbf{M0-answer gains less} (R \prMzCloneR{} $\to$ \prMzRBest, PLUS \prMzClonePlus{} $\to$ \prMzPluseighty{} at
-  step 80): mid-training's advantage persists through RL.
-\item \textbf{M1a-when-needed rises fastest, then stops}: R \prMwCloneR{} $\to$ \prMwRforty{} and PLUS
-  \prMwClonePlus{} $\to$ \prMwPlusforty{} at step 40, then R \prMwRsixty{} at step 60. Against M1a at steps 20 / 40 /
-  60: R +0.00 / +0.09 / $-$0.06 (noise $\pm$0.07 on 192), PLUS +0.08 / +0.08 / +0.09 (noise $\pm$0.10 on 96; the
-  clones differ by +0.04). \textbf{No stable edge from reasoning in R; a small, consistent one on LIBERO-PLUS},
-  within the noise of each checkpoint.
+\item \textbf{Clean RL gains on the main set} (192): M1a \prClMaGain{} (\prClMaCloneMain{} $\to$ \prClMaFinMain{} at
+  step \prMaFinalStep), M0-answer \prClMzGain{} (\prClMzCloneMain{} $\to$ \prClMzFinMain{} at step \prMzFinalStep),
+  M1a-when-needed \prClMwGain{} (\prClMwCloneMain{} $\to$ \prClMwFinMain{} at step \prMwFinalStep). On LIBERO-PLUS
+  (96): M1a \prClMaPlusGain{} (\prClMaClonePlus{} $\to$ \prClMaFinPlus), M1a-when-needed \prClMwPlusGain{}
+  (\prClMwClonePlus{} $\to$ \prClMwFinPlus). M0-answer gains most from the lowest start but stays below both.
+\item \textbf{M1a-when-needed against M1a after RL} (clean): level on the main set (\prClMwFinMain{} vs
+  \prClMaFinMain), ahead on PLUS (\prClMwFinPlus{} vs \prClMaFinPlus, within the noise of 96), held out
+  \prClMwFinHeld{} vs \prClMaFinHeld{} (24 each, one standard error about 0.09), PRO positions \prClMwFinPos{} vs
+  \prClMaFinPos; in 80 steps against 100.
+\item \textbf{No run had plateaued}: the last three in-loop evaluations against the three 60 steps earlier, M1a
+  \prMaPlateauGain, M0-answer \prMzPlateauGain, M1a-when-needed \prMwPlateauGain{} (the plateau rule stops at
+  +0.02 or less; in-loop numbers \rb).
+\item \textbf{Domain R} (\rb{} only): M1a \prMaCloneR{} $\to$ \prMaRLast{} at step \prMaRLastStep{} (peak \prMaRBest{}
+  at step \prMaRBestStep), M0-answer \prMzCloneR{} $\to$ \prMzRLast{} (step \prMzRLastStep), M1a-when-needed
+  \prMwCloneR{} $\to$ \prMwRLast{} (step \prMwRLastStep; peak \prMwRBest{} at step \prMwRBestStep).
 \end{itemize}
 
 \subsection{Faithfulness under an outcome-only reward}
+\textbf{Clean}, from the clone to the step-\prMwFinalStep{} checkpoint: false hold claims \prClMwCloneMainClaims{}
+$\to$ \prClMwFinMainClaims{} on the main set and \prClMwClonePlusClaims{} $\to$ \prClMwFinPlusClaims{} on LIBERO-PLUS,
+while it reasons more often (\code{reason\_frac} \prClMwCloneMainReason{} $\to$ \prClMwFinMainReason). The rebuilt
+in-loop evaluations show the same rise (\prMwClaimsFirst{} $\to$ \prMwClaimsLast{} by step \prMwClaimsLastStep;
+domain R 0.13 $\to$ 0.28 over steps 20--80\rb); in the training rollouts it is small (\prMwRollClaimsFirst{} $\to$
+\prMwRollClaimsLast{}, first vs last 10 steps). The reward checks only success, so RL improves the moves and lets the
+rationale drift from the scene: \textbf{RL makes the reasoning less faithful.} For claim 4: reasoning when needed is
+the strongest policy so far, but RL has not yet made it a faithful account of what it does.
+
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\linewidth]{figures/plan_wn_faith.pdf}
-\caption{M1a-when-needed during RL\rb. (a) The share of empty-gripper turns whose rationale claims a hold; (b) the
-share of turns with a rationale. Green: greedy main-set evaluation (96) and domain R checkpoints (192); gray: the
-training rollouts at temperature 1.0 on the 14 RL tasks (48 episodes per step, raw and 10-step mean).}
+\includegraphics[width=0.8\linewidth]{figures/plan_wn_faith.pdf}
+\caption{M1a-when-needed during RL. (a) The share of empty-gripper turns whose rationale claims a hold; (b) the
+share of turns with a rationale. Black squares: the clean main set (192) at the clone and at the final checkpoint.
+Green: the in-loop greedy main set (96) and domain R checkpoints (192), both with env rebuilds\rb; gray: the training
+rollouts at temperature 1.0 on the 14 RL tasks (48 episodes per step, raw and 10-step mean).}
 \label{fig:faith}
 \end{figure}
 
 \begin{center}\small
 \input{tables/plan_rl_faith.tex}
 \end{center}
-
-On the greedy main set the false hold claims rise from \prMwClaimsFirst{} to \prMwClaimsLast{} (step
-\prMwClaimsLastStep) while it reasons more often (\prMwReasonFirst{} $\to$ \prMwReasonLast); in domain R the same
-trend (0.13 $\to$ 0.23 over steps 20--60). In the training rollouts the rise is small (\prMwRollClaimsFirst{} $\to$
-\prMwRollClaimsLast{}, first vs last 10 steps). The reward never reads the rationale, so RL improves the moves and
-lets the rationale drift from the scene: \textbf{faithfulness gets worse under this reward.} For claim 4 this means
-reasoning is not yet shown to be what carries the transfer.
 
 % =====================================================================================================================
 \clearpage
@@ -544,10 +593,11 @@ R stands in for the real world (Phase 1: a visual gap only); S is standard LIBER
 \toprule
 Arm & VLM RL in / executes in R & Status & Numbers so far \\
 \midrule
-A: sim-to-real & S / R & \stOpen & RL in S, tested in R, but with the straight-line executor, not a WAM: M1a R
-\prMaCloneR{} $\to$ \prMaRBest{} (step \prMaRBestStep, \prMaRBestGain) and \prMaRLast{} (step \prMaRLastStep,
-\prMaRLastGain); M0-answer \prMzCloneR{} $\to$ \prMzRBest{} (\prMzRBestGain); M1a-when-needed \prMwCloneR{} $\to$
-\prMwRBest{} (step \prMwRBestStep, \prMwRBestGain); 192\rb \\
+A: sim-to-real & S / R & \stOpen & RL in S, tested in R, but with the straight-line executor, not a WAM, and R
+measured only with env rebuilds (192\rb): M1a \prMaCloneR{} $\to$ \prMaRLast{} at its final step \prMaRLastStep{}
+(\prMaRLastGain; peak \prMaRBest{} at step \prMaRBestStep, \prMaRBestGain); M0-answer \prMzCloneR{} $\to$ \prMzRLast{}
+(step \prMzRLastStep, \prMzRLastGain); M1a-when-needed \prMwCloneR{} $\to$ \prMwRLast{} (step \prMwRLastStep,
+\prMwRLastGain; peak \prMwRBest{} at step \prMwRBestStep) \\
 B: ours & WAM(R) in imagination / the same WAM & \stUntested & needs a WAM that passes Stage 0. Ready: the native data
 re-rendered in R (5,580 demonstrations, 16,740 branches, the \fp{} traces and play); its VAE is to be trained on R too \\
 C: clone, no RL & -- / the WAM & \stUntested & with the straight-line executor, M1a's clone in R: 0.58 (192\rb) \\
@@ -557,9 +607,11 @@ D: RL in R's simulator & R / the WAM & \stUntested & -- \\
 \end{center}
 
 \note{\textbf{R does not yet separate the arms.} With the goal objects' positions in the text the clones' moves
-barely depend on the image, and R costs them little: recipe clone 0.53 main vs 0.52 in R, M1a 0.61 vs 0.58, M1a-when-needed
-0.67 vs 0.71 (192\rb; the shipped run: 0.64 vs 0.66). The R gains of RL in S follow its main-set gains. Phase 1 needs
-a policy whose moves depend on the image (image-only clones fail, Section~\ref{sec:vlm}) or Phase 2's physics gap.}
+barely depend on the image, and R costs them little when both are measured the same way: recipe clone 0.53 main vs
+0.52 in R, M1a 0.61 vs 0.58, M1a-when-needed 0.67 vs 0.71 (all 192\rb; the shipped run, without rebuilds: 0.64 vs
+0.66). R has not been re-evaluated clean, so clean main-set numbers must not be compared with R. The R gains of RL in
+S follow its main-set gains. Phase 1 needs a policy whose moves depend on the image (image-only clones fail,
+Section~\ref{sec:vlm}) or Phase 2's physics gap.}
 
 % =====================================================================================================================
 \section{Stage 3: the steering interface}
@@ -587,7 +639,8 @@ demonstration waypoints gave 0.80). $^b$ trust and project together.}
   (96). The expert's failures come mostly after its waypoints run out: the executor cannot do the last $<$ 3\,cm.
   (The earlier 2.7--3.4\,cm was measured with env rebuilds.)
 \item \textbf{Where the interface works and where it fails.} With the goal objects' positions in the text, x / y / z
-  + grip carries the pick-and-place tasks (M1a main set \prMaCloneMain{} $\to$ \prMaFinalMain{} after RL, 192\rb).
+  + grip carries the pick-and-place tasks (M1a main set \prClMaCloneMain{} $\to$ \prClMaFinMain{} after RL, 192,
+  clean).
   The evidence against it: articulated tasks (drawers, the stove) fail with every command-following executor so far;
   an orientation / approach component is the plan's next option.
 \item \textbf{A separate perception limit}: without the object positions in the text, image-only clones score
@@ -604,17 +657,20 @@ demonstration waypoints gave 0.80). $^b$ trust and project together.}
 \section{Open problems and next steps, in order}
 \label{sec:next}
 \begin{enumerate}\setlength\itemsep{2pt}
-\item \textbf{Clean re-evaluation} on the fixed server (approved, about 4 GPU-hours): the clone, M0-answer, M1a,
-  M1a-when-needed and the three RL finals, main set 192, LIBERO-PLUS if it fits. Every \rb{} number in Sections
-  4--5 waits on it; then re-measure or caveat the turn-level WAM and \fp{} online-RL evaluations.
+\item \textbf{The rest of the clean re-evaluation} (not yet scheduled): domain R for the clones and the finals
+  (every R number, and so Stage 2's arm A, is still \rb), LIBERO-PLUS for the recipe clone, M0-answer and its final;
+  then re-measure or caveat the turn-level WAM's and the \fp{} online-RL evaluations.
+\item \textbf{The RL runs had not plateaued} (\prPlateauMin{} to \prPlateauMax{} against 60 steps earlier): the
+  protocol sends promising runs to the plateau rule, so continuing M1a-when-needed and M1a from their last checkpoints
+  is the next RL step (owner's decision on GPU budget).
 \item \textbf{Stage 1 on the deployed WAM}: pilot v2 (toggle penalty) and then the simulator control with the same
   VLM, clone and executor. Together they decide claim 2 on LIBERO: does RL in imagination raise the real 0.42, and how
   far from the simulator's upper bound?
 \item \textbf{Stage 0's direction} (owner's decision): the closed-loop gap is the chunks 2+ drawn from imagined frames,
   and neither self-forcing variant closed it. A bigger WAM, the pair of models with depth, or RL in imagination with
   the current WAM.
-\item \textbf{Faithful reasoning under RL}: hold claims rise under an outcome-only reward (\prMwClaimsFirst{}
-  $\to$ \prMwClaimsLast). Proposal, not yet discussed: score rationales against the simulator's scene facts during
+\item \textbf{Faithful reasoning under RL}: hold claims rise under an outcome-only reward (clean
+  \prClMwCloneMainClaims{} $\to$ \prClMwFinMainClaims). Proposal, not yet discussed: score rationales against the simulator's scene facts during
   RL (for example a penalty on hold claims with nothing held), and log faithfulness against held-out success for
   every reasoning arm.
 \item \textbf{Make domain R discriminate} before Stage 2's arms: a policy whose moves depend on the image, or Phase 2's
@@ -639,6 +695,8 @@ GPU-hours; docs \code{b6abe85} \\
 Round 2, RL & \code{mid-r2-rl} (8cd4781a): \code{rl\_m1a}, \code{rl\_m0a}, \code{rl\_m1a\_wn}; checkpoint evaluations
 \code{ev\_<run>\_s<k>}, finals \code{fin\_<run>\_s<last>} & 3 trainers and one shared vLLM on a 4-GPU node; code
 \code{1ab2378}; metrics cached in \code{reports/data/plan/} \\
+Round 2, clean re-evaluation & \code{mid-r2-clean} & fixed server, zero env rebuilds, pinned batch-invariant
+vLLM; 2.9 GPU-hours (round 2 in all: 95.5) \\
 Deployed WAM rounds & \code{big\_h16}, \code{ft\_adv\_contact} (ablation \code{ab\_advlabels}), \code{sf\_contact},
 \code{cf\_contact}, \code{cf2\_flexpi}, \code{distill}, \code{psf} & one local A6000; \#1
 \code{scripts/flexpi\_steer\_eval.py}, \#2 \code{scripts/libero\_native\_probe.py} \\
@@ -683,6 +741,7 @@ Evaluation & Composition & Episodes \\
 \midrule
 LIBERO main set; domain R & 48 tasks $\times$ 4: training 56, held out 24, PRO positions 56, objects 28, language 28 & 192 \\
 in-loop main set (RL) & the same 48 tasks $\times$ 2 & 96 \\
+held-out subset of the main set & libero\_spatial / object 7--9 $\times$ 4 (one standard error about 0.09) & 24 \\
 LIBERO-PLUS & 6 perturbation kinds $\times$ 16 & 96 \\
 the clone with the WAM executor; pilot evaluations & as the in-loop main set; plus imagined episodes & 96 + 64 \\
 go / no-go \#1 & waypoints and unsteered: 10 tasks $\times$ 2; PRO swaps 10 + 10 & 20 \\
