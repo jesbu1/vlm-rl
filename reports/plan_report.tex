@@ -100,9 +100,9 @@ claims rise \prMwClaimsFirst{} $\to$ \prMwClaimsLast{} (main set, 96\rb). Metawo
 \addlinespace
 5 & A compact steering interface is expressive enough &
 \stAgainst &
-x / y / z + grip works with the goal objects' positions in the text (M1a 0.61, 192\rb) and fails without them:
-image-only clones 0.02--0.07 (192\rb), also when they point at the target first. Drawers and the stove fail with
-every command-following executor. \\
+x / y / z + grip with the goal objects' positions in the text: M1a main set \prMaCloneMain{} $\to$ \prMaFinalMain{}
+after RL (192\rb). Against: articulated tasks (drawers, the stove) fail with every command-following executor so far.
+Separately, a perception limit at this data scale: image-only clones 0.02--0.07 (192\rb). \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -143,7 +143,8 @@ running (Section~\ref{sec:stage1}) \\
 only an arm-A-style number (RL in S, tested in R, straight-line executor): M1a R \prMaCloneR{} $\to$ \prMaRBest{}
 (192\rb); arm B needs a Stage-0 WAM (Section~\ref{sec:stage2}) \\
 3: the steering interface & oracle ceiling, RL through it, OOD success; vs codes and raw action tokens & \stOpen &
-x / y / z + grip leans on privileged object positions; the comparison is not started (Section~\ref{sec:stage3}) \\
+x / y / z + grip fails on articulated tasks (drawers, the stove) with every executor so far; the comparison is not
+started (Section~\ref{sec:stage3}) \\
 4: scale and benchmark & RoboCasa / SimplerEnv, a real Franka & \stUntested & not started \\
 \bottomrule
 \end{tabularx}
@@ -585,10 +586,13 @@ demonstration waypoints gave 0.80). $^b$ trust and project together.}
   commanded median 2.4\,cm for the expert (1,926 episodes, swap-free; 6\% of moves stall), 2.0--2.1\,cm for the clones
   (96). The expert's failures come mostly after its waypoints run out: the executor cannot do the last $<$ 3\,cm.
   (The earlier 2.7--3.4\,cm was measured with env rebuilds.)
-\item \textbf{The interface leans on privileged object positions}: every working clone reads the goal objects'
-  offsets in the text; image-only clones 0.02--0.08 (192\rb), also when pointing first (Section~\ref{sec:vlm}).
-  x / y / z + grip fails on drawers and the stove with every command-following executor; an orientation / approach
-  component is the plan's next option.
+\item \textbf{Where the interface works and where it fails.} With the goal objects' positions in the text, x / y / z
+  + grip carries the pick-and-place tasks (M1a main set \prMaCloneMain{} $\to$ \prMaFinalMain{} after RL, 192\rb).
+  The evidence against it: articulated tasks (drawers, the stove) fail with every command-following executor so far;
+  an orientation / approach component is the plan's next option.
+\item \textbf{A separate perception limit}: without the object positions in the text, image-only clones score
+  0.02--0.08 (192\rb), also when they point at the target first (Section~\ref{sec:vlm}). That is the VLM's perception
+  at this data scale, not the command interface.
 \item \textbf{Built, untrained}: the WAM's image-point steering input (u, v, grip) and its slot for discrete codes.
   The dexterity comparison (compact command vs codes vs raw action tokens) is not started.
 \item \textbf{Ora-BF16 closed, Qwen3.5 kept.} ML10 at RL step 60, training / held-out: the object-and-goal clone then
