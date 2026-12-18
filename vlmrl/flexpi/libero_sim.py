@@ -99,8 +99,11 @@ class MoveResult:
 class Mover:
     def __init__(self, env, instruction: str, method: str = "project", fp=None, replan: int = 8, tol: float = 0.01,
                  max_steps: int = 64, grip_steps: int = 10, strength: float = 0.5, speed: float = SPEED,
-                 radius: float = 0.03):
-        """``radius``: the ``trust`` method's ball around each command (a move then ends within it)."""
+                 radius: float = 0.03, wam_cut: bool = False):
+        """``radius``: the ``trust`` method's ball around each command (a move then ends within it). ``wam_cut``: the
+        ``wamtrust`` / ``wamproject`` chunks are executed up to the end of their projected path, not through the hold
+        after it (the next chunk, or the next move, starts there)."""
+        self.wam_cut = wam_cut
         assert method == "straight" or fp is not None, "Flex-π methods need fp="
         self.env, self.text, self.method, self.fp = env, instruction, method, fp
         self.radius = radius
@@ -155,6 +158,9 @@ class Mover:
                 inp = self.fp.inputs_from_libero(obs, self.env)
                 chunk = yield ({**inp, "prev": self._prev}, self.prompt, d, self.fp.horizon, grip)
                 run = np.asarray(chunk)[:budget - steps]
+                if self.wam_cut and until_reached and self.method in ("wamtrust", "wamproject"):
+                    moving = np.nonzero(np.abs(run[:, :3]).max(1) > 1e-6)[0]
+                    run = run[:int(moving[-1]) + 1] if len(moving) else run[:1]
                 for a in run:
                     obs = self._step(a)
                     steps += 1

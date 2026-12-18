@@ -172,7 +172,7 @@ class _Worker:
             env, text, inits = self.env(key)
             c = self.cfg
             mover = Mover(env, text, st.get("controller") or c["method"], self.fp, replan=c["replan"],
-                          max_steps=c["max_steps"], radius=c["radius"])
+                          max_steps=c["max_steps"], radius=c["radius"], wam_cut=c.get("wam_cut", False))
             s = _Slot(key, text, mover)
             env.reset()
             if st.get("demo") is not None:
@@ -579,6 +579,8 @@ def main():
     p.add_argument("--wam-steps", type=int, default=10, help="the WAM policy's denoising steps")
     p.add_argument("--wam-trust-base", default="none", help="wamtrust / wamproject: the policy projected (none / 3d)")
     p.add_argument("--wam-guidance", type=float, default=1.0)
+    p.add_argument("--wam-cut", action="store_true", help="wamtrust / wamproject: execute each chunk up to the end of its "
+                   "projected path, not through the hold after it")
     p.add_argument("--domain", default=None, help="render in a visual domain (vlmrl.flexpi.domain: R); default S")
     a = p.parse_args()
     from vlmrl.envs.remote import serve
@@ -591,7 +593,7 @@ def main():
         fp = FlexPi(a.repo, a.ckpt, intrinsics=a.intrinsics, steps=a.steps, libero_root=a.libero_root,
                     load_model=a.method != "straight")
     cfg = {"repo": a.repo, "ckpt": a.ckpt, "intrinsics": a.intrinsics, "libero_root": a.libero_root,
-           "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan,
+           "hdf5_dir": a.hdf5_dir, "method": a.method, "radius": a.radius, "replan": a.replan, "wam_cut": a.wam_cut,
            "max_steps": a.max_steps, "max_delta": a.max_delta, "envs_per_worker": a.envs_per_worker,
            "domain": a.domain, "wam": a.wam, "wam_horizon": getattr(fp, "horizon", None), "wam_size": getattr(getattr(fp, "wam", None),
                                                                                         "size", None)}
