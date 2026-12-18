@@ -631,6 +631,20 @@ and value labels for the heads (success under that finisher, the probe's truth).
 * The unsteered policy fell to 0.25 on the waypoint tasks: wammoves are 63% of the transitions, so the policy saw
   fewer labelled rows (`split_batch` keeps the policy's share fixed for the next round).
 
+**Later rounds** (each 10,000 steps; #1 trust-steered waypoints / PRO swaps, #2 contact own-closer on held-out tasks
+closed loop vs given the executed chunks):
+
+| model | recipe | waypoints | swaps (spatial / object) | unsteered | #2 closed / given |
+|---|---|---|---|---|---|
+| `cf2_flexpi` | + Flex-π's 24k trust branches as world data | 0.38 | 0.40 / 0.50 | 0.50 | 0.61 / 0.85 |
+| `distill` | + `split_batch`, the branches' recorded commands as 3-D-steered policy labels (`distill_rows`) | 0.50 | 0.20 / 0.50 | 0.35 | 0.63 / 0.88 |
+| `psf` | + policy self-forcing (`p_rollout_policy`: policy samples from the model's own rollout context) | 0.53 | 0.10 / 0.50 | 0.20 | 0.62 / 0.85 (fixed noise, plan stop) |
+
+Matching imagination's stop to the real executor's (`track="plan"`) equalizes the chunk counts (1.7 each) but not
+the outcomes: on multi-chunk moves the closed loop still ends 7–10 cm off where the given chunks end 4–5 cm off, so
+the chunks drawn from imagined frames are the remaining gap. Drawing every chunk from one fixed noise makes the
+executor worse in the simulator (distill: waypoints 0.50 → 0.30, unsteered 0.35 → 0.15).
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
