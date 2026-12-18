@@ -645,6 +645,41 @@ the outcomes: on multi-chunk moves the closed loop still ends 7–10 cm off wher
 the chunks drawn from imagined frames are the remaining gap. Drawing every chunk from one fixed noise makes the
 executor worse in the simulator (distill: waypoints 0.50 → 0.30, unsteered 0.35 → 0.15).
 
+**The VLM's clone with this executor** (`distill`, `wamtrust` 3 cm, the default sampler; GPU 0, 8 simulator
+workers). *Env swaps invalidated the earlier numbers.* The server's workers keep `--envs-per-worker` LIBERO envs and
+swap a slot's state into its task's env; the old assignment spread every task's slots over the least loaded workers,
+so a 14-16-task batch put 3-4 tasks on each worker with 2 envs, and the 48-task evaluation 6. Envs were then rebuilt
+before almost every chunk, and a rebuilt env does not reproduce the restored state (fixtures placed anew, the hand
+~0.5 cm off on the next step, the wrist frame changed). The demonstration expert on the same 28 libero_spatial starts:
+2/28 with swaps, 8/28 alone; and the first clone's 96-episode evaluation with the WAM executing (8 workers, 2 envs
+each) gave 0.031 with 95% of episodes at the step budget. Now a task's slots stay on one worker (`_assign`), a worker
+warns when it evicts an env a live slot uses, and evaluations run in two halves of 24 tasks with 3 envs per worker.
+
+*Expert data* (`scripts/libero_expert_collect.py`: the demonstration-waypoint expert of `bc_steps`, closed loop
+through the server's executor, every move computed from the true hand position; the expert's re-issue tolerance for
+`wamtrust` is now the trust radius + 0.5 cm, as for `trust`: a move to a target already inside the ball does
+nothing). Training tasks only (libero_spatial / object 0-6 all demonstrations 0-44, the other 108 training tasks
+demonstrations 0-11; held-out tasks, LIBERO-PRO and LIBERO-PLUS refused by the script): 1,926 episodes in about an hour
+(swap-free), expert success 0.540 on the 14 RL tasks (straight-line executor: 0.56) and 0.567 on the rest (libero_90
+0.61, goal 0.41, libero_10 0.37); executed-vs-commanded median 2.4 cm, 6% of moves stall (4 chunks, under half the
+command; 18% with swaps). Failures are mostly 24 turns after the waypoints run out (the trust executor cannot do the
+last < 3 cm).
+
+*Clones* (BC on the saved successful episodes, `bc_data`: the first clone's recipe, 60 steps of 36 episodes at
+5e-5), 96 greedy episodes in the simulator with the WAM executing, zero-shot outside the training tasks, plus 64
+imagined:
+
+| clone | all | training | held-out | PRO positions | objects | language | step budget / 24 turns | turns | grip changes | move error (median) | imagined |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| first (straight-line expert), with swaps | 0.031 | 0.04 | 0.00 | 0.00 | 0.07 | 0.07 | 0.95 / – | 11.3 | 0.15 | 2.8 cm | 0.23 |
+| first, no swaps | 0.42 | 0.54 | 0.25 | 0.21 | 0.50 | 0.64 | 0.35 / 0.23 | 15.4 | 0.25 | 2.0 cm | 0.23 |
+| WAM-executed expert (122 tasks) | 0.39 | 0.43 | 0.25 | 0.36 | 0.36 | 0.50 | 0.16 / 0.46 | 17.0 | 0.20 | 2.1 cm | 0.25 |
+
+Without swaps the first clone already uses this executor (0.42; 0.63 with the straight-line executor), and cloning the
+expert as executed by the WAM gives no gain (0.39, within the ±0.05 of 96 episodes): fewer episodes run out of steps
+(0.16 vs 0.35), more run out of turns (0.46 vs 0.23), and the training tasks drop (their share of the data is 14 of
+122 tasks). The imagination pilot's real evaluations (0.03 → 0.01) ran with swaps too.
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
@@ -664,6 +699,9 @@ arrays (frames travel as binary; nothing is pickled).
 Every request carries a `session` and a `group`; a start state may also set `"controller"` (e.g. `straight`, for
 cheap expert episodes). With `--reserve collect:6`, the last 6 workers serve only the `collect` group and requests are
 served concurrently (Flex-π's forwards take turns), so a data collection can share the server with a trainer.
+A task's slots stay on one worker; a batch's tasks must fit the workers' envs (`--workers` x `--envs-per-worker`, each
+env ~0.45 GB of GPU memory, kept until evicted), or envs are swapped in and out, and a rebuilt env does not reproduce
+a restored state (the workers warn): run a 48-task evaluation on 8 workers in two halves with 3 envs each, or with 6.
 
 `env=libero` (`vlmrl/envs/libero.py`) is the trainer side: the VLM sees the agentview camera (upright, 256x256) and
 replies `{"dx", "dy", "dz", "grip"}` in centimetres (+dx right in the image, +dy away from the camera, +dz up; at
@@ -764,6 +802,12 @@ python scripts/libero_native_collect.py --source wammoves --wam runs/libero_nati
     --wam-states 10 --workers 8 --gpus 0
 python scripts/train.py experiment=libero_flexpi env_kwargs.reason=always env_kwargs.scene_notes=true \
     max_new_tokens=256 bc_steps=60 steps=0 out_dir=runs/clone_reason_always           # arm A's clone (B: when_needed)
+# the VLM's clone for the WAM executor: expert episodes executed by it, then BC on them (a server with
+# --method wamtrust --wam <wam.pt> --envs-per-worker 6 on :8775)
+python scripts/libero_expert_collect.py --url http://localhost:8775 --out data/libero_expert_wam/so \
+    --tasks libero_spatial:0-6 libero_object:0-6 --demos 0-44 --batch-tasks 14 --batch 56
+python scripts/train.py experiment=libero_flexpi rollout=hf env_kwargs.url=http://localhost:8775 \
+    "bc_data='data/libero_expert_wam/*/*.npz'" bc_steps=60 bc_episodes=36 steps=0 eval_every=0 out_dir=runs/clone_wam
 python -m vlmrl.flexpi.server $SRV --method wam --wam runs/libero_native/wam/wam.pt --port 8766 &
 python scripts/train.py experiment=libero_native_wam env_kwargs.wam_kwargs.checkpoint=runs/libero_native/wam/wam.pt \
     env_kwargs.dataset_kwargs.paths='data/libero_native/demos/*.npz' env_kwargs.task_meta=data/libero_wam/tasks.json \
