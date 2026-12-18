@@ -55,7 +55,7 @@ def summary(out: str):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", default="http://localhost:8775")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", default=None)
     p.add_argument("--tasks", nargs="+", default=[])
     p.add_argument("--demos", default="0-44", help="demonstration indices, lo-hi")
     p.add_argument("--batch", type=int, default=64)
@@ -68,6 +68,7 @@ def main():
     a = p.parse_args()
     if a.summary:
         return summary(a.summary)
+    assert a.out, "--out is required to collect"
     from vlmrl.envs.libero import make_libero, parse_tasks
     from vlmrl.rollout import expert_rollout, save_trajectories
     tasks = parse_tasks(a.tasks)

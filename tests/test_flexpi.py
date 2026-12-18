@@ -285,3 +285,24 @@ def test_snapshot_restores_the_grippers_accumulated_command():
     assert np.allclose(g.current_action, [-1.0, 1.0]) and env.env.timestep == 0 and not env.env.done
     restore(env, np.ones(3), grip=-1.0)                      # a bare demonstration state, last commanded open
     assert np.allclose(g.current_action, [1.0, -1.0]) and np.allclose(env.sim, 1.0)
+
+
+def test_server_keeps_each_tasks_slots_on_one_worker():
+    """A batch of tasks x demonstrations never puts more tasks on a worker than it keeps envs (no env swaps, whose
+    rebuilt envs do not reproduce the restored state), and the load stays balanced."""
+    import collections
+
+    from vlmrl.flexpi.server import LiberoServer
+
+    class S:
+        _assign = LiberoServer._assign
+
+    for cap, n_tasks, per in [(2, 14, 4), (2, 16, 4), (6, 48, 2)]:
+        s = S()
+        s.cfg = {"envs_per_worker": cap}
+        keys = [("suite", t) for t in range(n_tasks) for _ in range(per)] if cap == 2 else \
+            [("suite", t) for _ in range(per) for t in range(n_tasks)]          # the eval sampler's order: tasks in turn
+        live, tasks = collections.Counter(), collections.defaultdict(set)
+        ws = s._assign(keys, live, tasks, list(range(8)))
+        assert len(ws) == len(keys) and max(len(v) for v in tasks.values()) <= cap
+        assert max(live.values()) - min(live.values()) <= per

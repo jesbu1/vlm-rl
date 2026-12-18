@@ -101,6 +101,7 @@ class _Worker:
         self.slots: dict[int, _Slot] = {}
         self.gens: dict = {}
         self._demos: dict = {}
+        self.swaps = 0                                                     # evictions of envs live slots still use
 
     # -- envs
     def env(self, key):
@@ -110,6 +111,12 @@ class _Worker:
             self.envs.move_to_end(key)
         else:
             while len(self.envs) >= self.cfg["envs_per_worker"]:
+                old = next(iter(self.envs))
+                if any(s.key == old for s in self.slots.values()):     # a live slot's env: it will be rebuilt
+                    self.swaps += 1
+                    if self.swaps in (1, 10, 100, 1000, 10000):
+                        print(f"[worker {os.getpid()}] {self.swaps} env swaps: more tasks than --envs-per-worker here; "
+                              "a rebuilt env does not reproduce a restored state exactly", flush=True)
                 close_env(self.envs.popitem(last=False)[1][0])          # no other reference may outlive the close
             self.envs[key] = libero_task(key[0], key[1], self.cfg.get("seed", 0), hard_reset=False,
                                          domain=self.cfg.get("domain"))
@@ -403,18 +410,28 @@ class LiberoServer:
             self.conns[w].send((cmd, payload))
         return {w: self._reply(w) for w in by_worker}
 
-    def _assign(self, key, live: collections.Counter, tasks: dict, pool: list) -> int:
-        """The worker (of ``pool``) for a new slot: the least loaded among those already serving its task or with
-        room for one more task's env (``envs_per_worker``), so no worker swaps envs in and out."""
+    def _assign(self, keys, live: collections.Counter, tasks: dict, pool: list) -> list[int]:
+        """The workers (of ``pool``) for new slots of the tasks ``keys``: a task's slots stay together on a worker that
+        already has its env, up to that worker's share of the load (the mean, rounded up, plus one), else go to the
+        least loaded worker with room for one more task's env (``envs_per_worker``). Only when no worker has room does
+        a task join a full worker, which then swaps envs in and out (``_Worker.env``), and a rebuilt env does not
+        reproduce a restored state exactly (fixtures placed anew, the hand off by ~0.5 cm on the next step): give the
+        server ``--envs-per-worker`` >= tasks per batch / workers. (Spreading each task over the least loaded workers,
+        as before, put 3-4 tasks on every worker of a 14-16-task batch with 2 envs each: a rebuild before almost
+        every chunk, and executor success down by half or more.)"""
         cap = self.cfg["envs_per_worker"]
-        avg = (sum(live[w] for w in pool) + 1) / len(pool)
-        serving = [w for w in pool if key in tasks[w] and live[w] < avg + 2]
-        room = [w for w in pool if len(tasks[w]) < cap]
-        cand = serving + [w for w in room if live[w] < avg + 1] or room or list(pool)
-        w = min(cand, key=lambda w: (live[w], key not in tasks[w]))
-        live[w] += 1
-        tasks[w].add(key)
-        return w
+        share = -(-(sum(live[w] for w in pool) + len(keys)) // len(pool)) + 1
+        out = []
+        for key in keys:
+            serving = [w for w in pool if key in tasks[w] and live[w] < share]
+            room = [w for w in pool if len(tasks[w]) < cap and live[w] < share]
+            cand = (serving or room or [w for w in pool if key in tasks[w]] or
+                    [w for w in pool if len(tasks[w]) < cap] or list(pool))
+            w = min(cand, key=lambda w: live[w])
+            live[w] += 1
+            tasks[w].add(key)
+            out.append(w)
+        return out
 
     def _sids(self, msg):
         with self.state_lock:
@@ -446,10 +463,11 @@ class LiberoServer:
                 live[self.owner[s]] += 1
                 tasks[self.owner[s]].add(self.keys[s])
         sids, items = [], collections.defaultdict(list)
-        for st in msg["start_states"]:
-            sid, key = self.next_sid, (st["suite"], int(st["task_id"]))
+        keys = [(st["suite"], int(st["task_id"])) for st in msg["start_states"]]
+        workers = self._assign(keys, live, tasks, self.pools.get(group, self.default_pool))
+        for st, key, w in zip(msg["start_states"], keys, workers):
+            sid = self.next_sid
             self.next_sid += 1
-            w = self._assign(key, live, tasks, self.pools.get(group, self.default_pool))
             self.owner[sid], self.keys[sid] = w, key
             self.sessions.setdefault(session, []).append(sid)
             sids.append(sid)
