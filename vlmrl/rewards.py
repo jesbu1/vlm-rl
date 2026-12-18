@@ -38,9 +38,15 @@ def return_reward() -> RewardFn:
 
 
 def info_reward(key: str, reduce: str = "last", scale: float = 1.0) -> RewardFn:
-    """Read a per-step ``info[key]`` (e.g. ``dist`` for PointMaze -> use scale=-1)."""
+    """Read a per-step ``info[key]`` (e.g. ``dist`` for PointMaze -> use scale=-1). Turns without the key are skipped
+    (an invalid first reply ends the episode before the env reported anything: ``rollout`` carries only the obs
+    extras then), and an episode with none scores 0."""
     red = {"last": lambda xs: xs[-1], "sum": sum, "mean": np.mean, "min": min, "max": max}[reduce]
-    return per_traj(lambda t: scale * float(red([s.result.info[key] for s in t.turns])) if t.turns else 0.0)
+
+    def one(t) -> float:
+        xs = [s.result.info[key] for s in t.turns if key in s.result.info]
+        return scale * float(red(xs)) if xs else 0.0
+    return per_traj(one)
 
 
 def format_penalty(coef: float = 1.0) -> RewardFn:
