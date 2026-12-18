@@ -287,8 +287,11 @@ GPU budget; they are first in the next round's evaluations.
 
 ### The serving stack
 
-The molmo3 stack (transformers 5.27.1, a vLLM nightly) costs the recipe clone 0.06 on the main set, 0.18 in domain R
-and 0.16 on LIBERO-PLUS. A CPU-only comparison of the two stacks on LIBERO-PLUS frames and the evaluation's prompts:
+The molmo3 stack (transformers 5.27.1, a vLLM nightly) measured 0.06 below the shipped stack for the recipe clone on
+the main set, 0.18 in domain R and 0.16 on LIBERO-PLUS; those runs also differed in how often the simulator was
+rebuilt mid-episode (never in the shipped run, before every move in the molmo3 runs: see "Env rebuilds" below), so
+the gaps are not the stack's alone. A CPU-only comparison of the two stacks on LIBERO-PLUS frames and the evaluation's
+prompts:
 
 - **The same:** the image processor (Qwen2VLImageProcessor; a 256x256 frame is exactly its minimum pixel count, so
   no resize: 64 image tokens, pixel values bit-identical under transformers 5.20.2 and 5.27.1), the chat template
@@ -315,11 +318,71 @@ twice without):
 
 - **Batch invariance makes greedy evaluations reproducible** (one episode in 192) **at no cost** (0.996x the wall
   time), so every round-2 evaluation and RL rollout runs with it.
-- **The pinned, batch-invariant stack sits about 0.1 below the shipped stack's run of the same adapter:** 0.53 vs
-  0.64 on the main set, 0.52 vs 0.66 in domain R, 0.66 vs 0.74 on LIBERO-PLUS. That shipped number was a single,
-  non-reproducible draw (unpinned reruns move by 0.05), so part of the gap may be noise; the GDN prefill kernel and
-  prefix caching are not all of it. Round 2 compares every arm on this one deterministic stack and does not chase the
-  remaining difference.
+- **The pinned, batch-invariant stack measured about 0.1 below the shipped stack's run of the same adapter** (0.53
+  vs 0.64 on the main set, 0.52 vs 0.66 in domain R, 0.66 vs 0.74 on LIBERO-PLUS), **but that is not established as a
+  stack effect:** the shipped run was a single, non-reproducible draw, and it evaluated on 30 simulator workers, where
+  no env is ever rebuilt, while every round-2 evaluation rebuilt the simulator before every move (below).
+
+### Env rebuilds before every move (every round-2 evaluation)
+
+The simulator server (`vlmrl/flexpi/server.py`) keeps at most two tasks' envs per worker and swaps a slot's saved
+state into one of them before each move. Its slot assignment spread each task's episodes over the least loaded
+workers, so whenever a batch held more tasks than the workers' envs, workers threw envs away and rebuilt them
+mid-episode, and **a rebuilt env does not reproduce a restored state** (fixtures placed anew, up to 1.5 cm; the hand
+about 0.5 cm off on the next step). Each env build logs one benchmark line, so the server logs count them (a main-set
+evaluation makes about 2,800 moves):
+
+| evaluation | workers for 48 tasks | env builds (main set) | rebuilt before |
+|---|---|---|---|
+| shipped-stack reference (0.64 / 0.66 / 0.74) | 30 | 116 | no move |
+| round 1, some arms (24 workers) | 24 | 93-108 | no move |
+| round 1, some arms (20 workers) | 20 | 1,200-2,600 | about half the moves |
+| round 1, the main table's evaluations (10 workers) | 10 | 2,600-4,800 | every move |
+| **round 2, node P (every arm)** | 8 | 2,825-3,730 | **every move** |
+| **round 2, RL: in-loop evaluations (14), checkpoints and finals (10)** | 10-14 | | **every move** |
+| round 2, RL training rollouts (6 tasks x 8 on 14 workers) | | | about 12% of the moves |
+
+LIBERO-PLUS's halves (48 tasks, one episode each) likewise rebuild before every move on 8-10 workers and never on 30
+(a simulation of the assignment, which reproduces the counts above). So **every round-2 number shares one condition,
+per-move fixture and hand perturbations, and is comparable with the others, but not with the shipped reference** nor
+with round-1 numbers measured on 20 or more workers. Large gaps (answer only vs motion reasoning, image-only) cannot
+come from it; a gap of about 0.05-0.1 between the top arms could move if arms differ in how well they correct for
+it. The fix (a task's slots stay on one worker; a warning whenever a live slot's env is evicted) is in the server.
+
+**Without rebuilds** (the fixed server, 24 workers x 2 envs for the 48 tasks: no env of a live episode evicted in any
+evaluation; the same pinned, batch-invariant vLLM, greedy):
+
+| policy | main (192), rebuilt every move | main (192), clean | hold claims, rebuilt / clean | LIBERO-PLUS (96), rebuilt / clean | hold claims (PLUS), rebuilt / clean |
+|---|---|---|---|---|---|
+| recipe clone (shipped stack, no rebuilds: 0.64; PLUS 0.74) | 0.53 | **0.69** | | 0.66 / not run | |
+| M0-answer | 0.55 | 0.61 | | 0.57 / not run | |
+| M1a | 0.61 | 0.75 | | 0.73 / 0.85 | |
+| M1a-when-needed | 0.67 | **0.80** | 0.14 / **0.07** | 0.77 / **0.92** | 0.13 / 0.04 |
+| M1a, RL step 100 | 0.83 | **0.86** | | 0.85 / 0.93 | |
+| M0-answer, RL step 90 | 0.69 | 0.79 | | 0.77 / not run | |
+| M1a-when-needed, RL step 80 | 0.73 | **0.86** | 0.30 / 0.20 | 0.81 / **0.96** | 0.37 / 0.16 |
+
+| main set, clean | training tasks | held out | PRO positions | PRO objects | PRO language |
+|---|---|---|---|---|---|
+| recipe clone | 0.84 (56) | 0.67 (24) | 0.55 (56) | 0.79 (28) | 0.61 (28) |
+| M0-answer | 0.77 | 0.58 | 0.38 | 0.79 | 0.64 |
+| M1a | 0.84 | 0.79 | 0.61 | 0.75 | 0.82 |
+| M1a-when-needed | 0.91 | 0.71 | 0.70 | 0.82 | 0.82 |
+| M1a, RL step 100 | 0.93 | 0.75 | 0.80 | 0.93 | 0.86 |
+| M0-answer, RL step 90 | 0.89 | 0.83 | 0.64 | 0.82 | 0.79 |
+| M1a-when-needed, RL step 80 | 0.95 | 0.92 | 0.73 | 0.89 | 0.89 |
+
+- **No stack gap remains:** without rebuilds the pinned, batch-invariant stack scores the recipe clone 0.69 on the
+  main set, against the shipped stack's 0.64 (within noise). The rebuilds cost the clones 0.06-0.16 and the RL
+  policies 0.03-0.13 (RL trained with about 12% of its moves rebuilt).
+- **The ordering survives, with two changes:** M1a-when-needed 0.80 > M1a 0.75 > the recipe clone 0.69 > M0-answer
+  0.61 (stage B alone now falls below the recipe clone); after RL, M1a (100 steps) and M1a-when-needed (80 steps) tie
+  on the main set (0.86), M1a-when-needed ahead on LIBERO-PLUS (0.96 vs 0.93), M0-answer's RL at 0.79.
+- **Much of the failure-hiding rationale was the rebuilds':** clean, M1a-when-needed claims a hold with nothing held
+  on 0.07 of the empty turns (0.04 on LIBERO-PLUS), so it passes the RL gate (< 0.10). RL still doubles and more the
+  claims (0.20 / 0.16 at step 80) while it reasons more often.
+- Domain R was not re-evaluated without rebuilds, nor the motion and image-only arms (their gaps to answer only, 0.3
+  and more, are far beyond the rebuilds' effect).
 
 ### Round 2: one deterministic stack, and M1a-when-needed
 
@@ -328,7 +391,8 @@ privileged object lines unless "img"), plus a new reasoning arm, **M1a-when-need
 `reason=when_needed` (the facts' rationale, recovery relabels included at 0.15, only at the episode's decision
 points: its start, a grip change, a move that made no progress; a bare move otherwise), 60 x 480, episode-weighted
 (micro-batch 4 after a CUDA out-of-memory at 8; 333 s per step on one GPU). Differences under about 0.07 on 192
-episodes are still sampling noise across start states, though no longer run-to-run noise.
+episodes are still sampling noise across start states, though no longer run-to-run noise. Every number in this
+section was measured with the simulator rebuilt before every move (above).
 
 | arm | main (192) | TL | main in R (192) | TL | LIBERO-PLUS (96) | TL | hold claims |
 |---|---|---|---|---|---|---|---|
@@ -350,10 +414,12 @@ something.)
 - **M1a-when-needed is the strongest arm on every set:** over M1a +0.06 on the main set (held out 0.71 vs 0.46),
   +0.13 in domain R, +0.04 on LIBERO-PLUS, and the fewest turn-limit endings. It reasons on a third of its turns
   (`reason_frac` 0.33, 252 characters) and its rationales still claim a hold with nothing held on 0.14 of the empty
-  turns (0.13 on LIBERO-PLUS, 0.18 in R): a third of the templated motion arms' 0.37-0.46, but not faithful by
-  construction once the policy runs its own episodes. The reverse error (denying a real hold) is 0.02.
+  turns (0.13 on LIBERO-PLUS, 0.18 in R): a third of the templated motion arms' 0.37-0.46. The reverse error
+  (denying a real hold) is 0.02. Without rebuilds it is 0.80 on the main set and 0.92 on LIBERO-PLUS with hold claims
+  of 0.07 and 0.04 (above): most of these claims follow grasps the rebuilds made miss.
 - **Round 1's ordering holds on the deterministic stack:** answer-only mid-training over stage B alone (M1a 0.61 vs
-  M0-answer 0.55 on the main set, 0.73 vs 0.57 on LIBERO-PLUS) over the clone (0.53, 0.66); templated motion
+  M0-answer 0.55 on the main set, 0.73 vs 0.57 on LIBERO-PLUS) over the clone (0.53, 0.66; without rebuilds M1a 0.75
+  over the clone 0.69, and M0-answer below it at 0.61); templated motion
   reasoning in every reply far below (0.21-0.34), with 0.37-0.46 hold claims; image-only clones fail (0.02-0.08).
   M2 and M3 reproduce their unpinned main-set numbers (0.34, 0.25 vs 0.34, 0.24); M1, measured for the first time,
   is the weakest of the three.
@@ -375,14 +441,87 @@ No CV-Bench forgetting after stage B either. The perception targets' yes/no bias
 compatibility 0.17-0.18), and the motion arms lose RoboSpatial context (0.15-0.21 vs 0.36).
 
 **The RL gate** for the reasoning arm, M1a-when-needed's main set >= 0.60 and hold claims < 0.10, passed on success
-(0.67) and failed on faithfulness (0.14).
+(0.67) and failed on faithfulness (0.14). It was overridden, M1a-when-needed being the strongest arm on every set,
+so that RL could show whether it makes the reasoning more faithful; without rebuilds it passes (0.80, 0.07).
+
+### RL from the mid-trained clones
+
+GRPO from M1a, M0-answer (the control) and M1a-when-needed, the LIBERO RL setup (online in the simulator, the 14
+training tasks, lr 2e-6, 6 groups x 8 per step, reward success + 0.25 x goal progress, the straight-line executor),
+one pinned, batch-invariant vLLM serving the three runs' LoRAs (one 4-GPU node, a trainer per GPU and one simulator
+server, each run in its own worker group). Evaluated, greedy and zero-shot outside the training tasks: the main set
+(96 of its 192 episodes) every 10 steps, LIBERO-PLUS and domain R at steps 20 / 40 / 60 / 80, and the full three sets
+on each run's last checkpoint; every evaluation with env rebuilds before every move (above). Step times: 488 s
+(M1a), 568 s (M0-answer), 639 s (M1a-when-needed: its rationales). The round's budget ended the runs at steps 100,
+90 and 80.
+
+| run | main (192) | TL | main in R (192) | TL | LIBERO-PLUS (96) | TL |
+|---|---|---|---|---|---|---|
+| M1a (clone) | 0.61 | 0.15 | 0.58 | 0.19 | 0.73 | 0.09 |
+| **M1a, RL step 100** | **0.83** | 0.06 | **0.77** | 0.05 | **0.85** | 0.06 |
+| M0-answer (clone) | 0.55 | 0.22 | 0.58 | 0.16 | 0.57 | 0.22 |
+| M0-answer, RL step 90 | 0.69 | 0.06 | 0.73 | 0.03 | 0.77 | 0.09 |
+| M1a-when-needed (clone) | 0.67 | 0.11 | 0.71 | 0.11 | 0.77 | 0.07 |
+| M1a-when-needed, RL step 80 | 0.73 | 0.02 | 0.76 | 0.03 | 0.81 | 0.05 |
+
+| run (main set by category) | training tasks | held out | PRO positions | PRO objects | PRO language |
+|---|---|---|---|---|---|
+| M1a: clone, RL | 0.79, **0.96** | 0.46, **0.62** | 0.50, **0.71** | 0.61, **0.89** | 0.64, **0.89** |
+| M0-answer: clone, RL | 0.55, 0.82 | 0.46, 0.50 | 0.59, 0.50 | 0.57, 0.86 | 0.54, 0.82 |
+| M1a-when-needed: clone, RL | 0.73, 0.89 | 0.71, 0.62 | 0.54, 0.59 | 0.75, 0.71 | 0.71, 0.82 |
+
+The main set (96) in the loop, and the checkpoints' domain R / LIBERO-PLUS:
+
+| step | 0 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 100 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| M1a | 0.70 | 0.72 | 0.73 | 0.74 | 0.76 | 0.80 | 0.79 | 0.80 | 0.81 | 0.86 | 0.78 |
+| M0-answer | 0.64 | 0.62 | 0.60 | 0.68 | 0.73 | 0.65 | 0.69 | 0.72 | 0.66 | 0.68 | |
+| M1a-when-needed | 0.72 | 0.62 | 0.71 | 0.78 | 0.83 | 0.71 | 0.74 | 0.81 | 0.79 | | |
+| M1a, R / PLUS | | | 0.71 / 0.74 | | 0.73 / 0.80 | | 0.81 / 0.77 | | 0.83 / 0.86 | | 0.77 / 0.85 |
+| M0-answer, R / PLUS | | | 0.62 / 0.65 | | 0.70 / 0.77 | | 0.69 / 0.68 | | 0.70 / 0.78 | 0.73 / 0.77 | |
+| M1a-when-needed, R / PLUS | | | 0.71 / 0.82 | | 0.82 / 0.88 | | 0.75 / 0.86 | | 0.76 / 0.81 | | |
+
+M1a-when-needed's reasoning, greedy on the main set (96) in the loop:
+
+| step | 0 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 |
+|---|---|---|---|---|---|---|---|---|---|
+| hold claims | 0.12 | 0.13 | 0.14 | 0.21 | 0.19 | 0.17 | 0.31 | 0.33 | 0.30 |
+| reason_frac | 0.32 | 0.26 | 0.29 | 0.36 | 0.35 | 0.34 | 0.35 | 0.39 | 0.43 |
+
+All the numbers above were measured with rebuilds before every move; without them (the side-by-side table under
+"Env rebuilds"), on the main set (192):
+
+| run | clone, clean | RL, clean | gain |
+|---|---|---|---|
+| M1a (100 steps) | 0.75 | **0.86** | +0.11 |
+| M0-answer (90 steps) | 0.61 | 0.79 | +0.18 |
+| M1a-when-needed (80 steps) | **0.80** | **0.86** | +0.06 |
+
+- **RL lifts every mid-trained clone; the two stage-A arms end level and ahead of stage B alone:** without rebuilds
+  M1a (100 steps) and M1a-when-needed (80 steps) reach 0.86 on the main set (LIBERO-PLUS 0.93 and 0.96), M0-answer
+  (90 steps) 0.79. With rebuilds, M1a's RL looked clearly ahead (0.83 vs 0.73): the reasoning arm lost more to them.
+  M1a's RL gains in every category (with rebuilds: held out +0.16, PRO positions +0.21).
+- **M0-answer's RL gains most from the lowest start** (+0.18 clean; with rebuilds +0.27 on the training tasks and
+  +0.20 on LIBERO-PLUS, but not on the held-out tasks or position swaps, 0.50 / 0.50; clean its held out reaches 0.83
+  of 24 episodes).
+- **RL makes the reasoning less faithful, not more:** M1a-when-needed's greedy hold claims rise from 0.12 to 0.30
+  with rebuilds (0.28 in R, 0.37 on LIBERO-PLUS at the last checkpoint) and from 0.07 to 0.20 (0.04 to 0.16 on
+  LIBERO-PLUS) without, while it reasons more often (`reason_frac` 0.32 to 0.43-0.47 with rebuilds, 0.31 to 0.39
+  clean; `reason_chars` flat at about 254). In the rollouts (temperature 1), the quantity RL optimizes, hold claims
+  fell from about 0.2 to about 0.11 in the first 20 steps and returned to 0.14-0.19; the reward never checks the
+  rationale, so a wrong but harmless claim costs nothing. (Its held-out drop with rebuilds, 0.71 to 0.62, is not
+  there without them: 0.71 to 0.92, of 24 episodes.)
+- **None of the runs has plateaued** (the last three evaluations' mean over the one 60 steps earlier: +0.07, +0.05,
+  +0.10); the plateau rule applies from step 120.
+- Two runs hit a reward bug once each (an invalid first reply ends an episode before the simulator reports its goal
+  progress; fixed in `vlmrl/rewards.py`) and resumed from their last resume state.
+
+Compute: node P (the pinned check, the re-evaluations, forgetting batch 2 and M1a-when-needed's stage B) 24.1 GPU-h,
+the RL node 68.4 GPU-h, the clean re-evaluation 2.9 GPU-h: 95.5 GPU-h for the round (round 1: 181.1).
 
 ### Next
 
-RL from the mid-trained clones on the deterministic stack, 100 GRPO steps each (the LIBERO RL setup: lr 2e-6, 6
-groups x 8, reward success + 0.25 x goal progress), one shared pinned, batch-invariant vLLM serving all three runs'
-LoRAs: M1a, M0-answer (the control) and a reasoning arm, either M1a-when-needed (the gate's faithfulness clause
-overridden) or M1a with Qwen's native thinking (`enable_thinking=true`, the gate's fallback). The main set (96) is
-evaluated every 10 steps, LIBERO-PLUS and domain R at steps 20 / 40 / 60 / 80, and the full three sets on each run's
-last checkpoint. Every reasoning run logs `reason_frac`, `reason_chars`, `reply_tokens` and `claims_hold_when_empty`
-against held-out and LIBERO-PLUS success.
+- RL longer from both stage-A arms (none plateaued by step 80-100), every evaluation on the fixed server.
+- A reward term for the rationale's faithfulness (the simulator knows whether the gripper holds anything), since
+  success alone lets RL grow the hold claims.
+- Domain R, the motion arms and forgetting re-measured without rebuilds where a conclusion depends on them.
