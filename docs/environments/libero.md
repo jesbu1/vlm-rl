@@ -653,7 +653,7 @@ before almost every chunk, and a rebuilt env does not reproduce the restored sta
 ~0.5 cm off on the next step, the wrist frame changed). The demonstration expert on the same 28 libero_spatial starts:
 2/28 with swaps, 8/28 alone; and the first clone's 96-episode evaluation with the WAM executing (8 workers, 2 envs
 each) gave 0.031 with 95% of episodes at the step budget. Now a task's slots stay on one worker (`_assign`), a worker
-warns when it evicts an env a live slot uses, and evaluations run in two halves of 24 tasks with 3 envs per worker.
+warns when it evicts an env a live slot uses, and evaluations run in two halves of 24 tasks with 3 envs per worker. The go / no-go evaluations (`flexpi_steer_eval.py`, `libero_native_probe.py`) run in-process with one env per process and never went through the server (distill's #1 rerun: waypoints 0.35 vs 0.50, swaps 0.30 / 0.30 vs 0.20 / 0.50, within the noise of 20 / 10 episodes); the server's evaluations and collections with more tasks per batch than its workers' envs (the online RL runs' evaluations among them) did swap.
 
 *Expert data* (`scripts/libero_expert_collect.py`: the demonstration-waypoint expert of `bc_steps`, closed loop
 through the server's executor, every move computed from the true hand position; the expert's re-issue tolerance for
