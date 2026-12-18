@@ -792,3 +792,19 @@ def test_refresh_wam_uses_only_the_listed_training_sets():
     assert Trainer.refresh_wam(NS(cfg=me.cfg, env=NS()), {}) == {}                     # no WAM: nothing to do
     with pytest.raises(AssertionError):
         Trainer.refresh_wam(NS(cfg=NS(wam_refresh_sets=["heldout_tasks"], out_dir="/tmp"), env=me.env), {})
+
+
+def test_grip_toggle_penalizes_changes_beyond_two_and_eval_sequential(tmp_path):
+    from vlmrl.rewards import build_reward
+    from vlmrl.types import Obs, StepResult, Trajectory, Turn
+    st = lambda g: Obs(state=np.array([0, 0, 0, g], np.float32))
+    turns = [Turn(obs=st(1.0), response="", action=np.array([0, 0, 0, -1.0]), result=StepResult(obs=st(0.0))),
+             Turn(obs=st(0.0), response="", action=np.array([0, 0, 0, 1.0]), result=StepResult(obs=st(1.0))),
+             Turn(obs=st(1.0), response="", action=np.array([0, 0, 0, -1.0]), result=StepResult(obs=st(0.0))),
+             Turn(obs=st(0.0), response="", action=np.array([0, 0, 0, -1.0]), result=StepResult(obs=st(0.0)))]
+    t = Trajectory(group_id=0, start_state={}, turns=turns)                 # 3 changes, the last move keeps closed
+    assert build_reward("success+0.05*grip_toggle")([[t]])[0][0] == pytest.approx(-0.05)
+    tr = _trainer(tmp_path, random_generate(0), eval_sets={"a": {"episodes": 2}, "b": {"episodes": 3}},
+                  eval_sequential=True)
+    m, by_set = tr.evaluate()
+    assert len(by_set["eval/a"]) == 2 and len(by_set["eval/b"]) == 3 and "eval/a/success" in m

@@ -111,6 +111,7 @@ class TrainConfig:
     # {"id": {"eval_split": "train"}, "ood_goals": {"eval_split": "heldout"}, "ood_medium": {"maze": "medium"}}.
     # Empty = one eval set from env_kwargs (logged as eval/*). All sets run pooled in one rollout.
     eval_sets: dict = field(default_factory=dict)
+    eval_sequential: bool = False                       # the eval sets one after another, not pooled (e.g. a simulator server whose envs fit one set at a time)
     save_every: int = 50
     resume: bool = True                                 # continue from out_dir/resume/state.pt if it exists
     resume_every: int = 1                               # steps between resume checkpoints (0 = off)
@@ -579,10 +580,13 @@ class Trainer:
         c = self.cfg
         tasks = [RolloutTask(s["env"], s["bundle"].interface, s["starts"], list(range(len(s["starts"]))),
                              s["bundle"].max_turns) for s in self.eval_sets]
-        out = rollout_pooled(self._gen(c.eval_temperature), tasks, c.max_images, on_invalid=c.eval_on_invalid or c.on_invalid,
-                             max_context_tokens=c.max_context_tokens,
-                             last_tokens=lambda: getattr(self.generator, "last_num_tokens", []),
-                             max_frames=c.max_frames, thinking=self._thinking, history_answers_only=c.history_answers_only)
+        run = lambda ts: rollout_pooled(self._gen(c.eval_temperature), ts, c.max_images,
+                                        on_invalid=c.eval_on_invalid or c.on_invalid,
+                                        max_context_tokens=c.max_context_tokens,
+                                        last_tokens=lambda: getattr(self.generator, "last_num_tokens", []),
+                                        max_frames=c.max_frames, thinking=self._thinking,
+                                        history_answers_only=c.history_answers_only)
+        out = [r for t in tasks for r in run([t])] if c.eval_sequential else run(tasks)
         by_set = {s["name"]: trajs for s, trajs in zip(self.eval_sets, out)}
         m = {}
         for es, (name, trajs) in zip(self.eval_sets, by_set.items()):

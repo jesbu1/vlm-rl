@@ -28,6 +28,14 @@ def per_traj(fn: Callable[[Trajectory], float]) -> RewardFn:
     return lambda groups: [[float(fn(t)) for t in g] for g in groups]
 
 
+def grip_changes(t: Trajectory) -> int:
+    """Moves whose grip command changes the gripper from what the observation showed (open = ``state[3] > 0.5``, as
+    the trainer's ``grip_change_frac``)."""
+    return sum(1 for tn in t.turns if tn.action is not None and len(tn.action) >= 4 and tn.action[3] != 0
+               and tn.obs is not None and tn.obs.state is not None and len(tn.obs.state) >= 4
+               and np.sign(tn.action[3]) == (-1.0 if tn.obs.state[3] > 0.5 else 1.0))
+
+
 def success_reward() -> RewardFn:
     """PEAR's signal: 1 if the task succeeded, else 0."""
     return per_traj(lambda t: float(t.success))
@@ -413,6 +421,10 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         **{k: (lambda k=k: info_reward(k, "last", 1.0))
            for k in ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err", "value")},
         "efficiency": lambda: efficiency_bonus(1.0, max_turns),
+        # minus the gripper changes beyond the first two of an episode (a pick and place needs two): with a small
+        # weight, e.g. "pref_wam_value_reach+0.05*grip_toggle", a guard against toggling the gripper to game a learned
+        # world model's success / value heads
+        "grip_toggle": lambda: per_traj(lambda t: -max(0, grip_changes(t) - 2)),
         # preference pipeline driven by a privileged-state oracle: prefers lower final distance, then success
         "pref_oracle_dist": lambda: preference_reward(ScoreFnPreference(
             lambda t: (2.0 * t.success - (t.turns[-1].result.info["dist"] if t.turns else 0.0)), tau=0.2)),

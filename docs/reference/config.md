@@ -116,6 +116,7 @@ Every field of `vlmrl.trainer.TrainConfig`, the Hydra schema. Set any of them on
 | field | type | default | notes |
 |---|---|---|---|
 | `eval_sets` | `dict` | `{}` |  |
+| `eval_sequential` | `bool` | `False` | the eval sets one after another, not pooled (e.g. a simulator server whose envs fit one set at a time) |
 | `save_every` | `int` | `50` |  |
 | `resume` | `bool` | `True` | continue from out_dir/resume/state.pt if it exists |
 | `resume_every` | `int` | `1` | steps between resume checkpoints (0 = off) |
