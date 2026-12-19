@@ -680,6 +680,22 @@ expert as executed by the WAM gives no gain (0.39, within the ±0.05 of 96 episo
 (0.16 vs 0.35), more run out of turns (0.46 vs 0.23), and the training tasks drop (their share of the data is 14 of
 122 tasks). The imagination pilot's real evaluations (0.03 → 0.01) ran with swaps too.
 
+**RL from the first clone with this executor, imagination vs the simulator** (16 x 8 groups, lr 2e-6; every 10 steps
+96 real greedy episodes in two halves, `eval_sequential`, 3 envs per worker). *Imagination v2*: 4 imagined moves,
+`pref_wam_value_reach+0.05*grip_toggle` (minus 0.05 per gripper change beyond an episode's second); stopped at step
+20 by its rule (imagined grip changes 0.37 > 0.35: the guard did not stop the toggling). *Simulator control*: the
+same, but full episodes in the simulator with the WAM executing, reward success + 0.25 x goal progress.
+
+| step | imagination v2: real (train / held-out / PRO pos / obj / lang) | step budget, grip changes | imagined (64), its grip changes | simulator control: real (train / held-out / PRO pos / obj / lang) | step budget, grip changes |
+|---|---|---|---|---|---|
+| 0 | 0.49 (0.68 / 0.58 / 0.36 / 0.29 / 0.50) | 0.26, 0.29 | 0.23, 0.19 | 0.53 (0.61 / 0.50 / 0.43 / 0.57 / 0.57) | 0.30, 0.30 |
+| 10 | 0.53 (0.64 / 0.33 / 0.46 / 0.57 / 0.57) | 0.29, 0.33 | 0.25, 0.27 | 0.63 (0.71 / 0.75 / 0.43 / 0.79 / 0.57) | 0.28, 0.28 |
+| 20 | 0.40 (0.57 / 0.42 / 0.21 / 0.29 / 0.50) | 0.45, 0.36 | 0.25, 0.37 | 0.64 (0.71 / 0.42 / 0.64 / 0.71 / 0.57) | 0.27, 0.29 |
+
+The steering interface is learnable with the simulator as the world model (0.53 → 0.64 in 20 steps, about 27 min
+per step); through the WAM the imagined success stays flat (training rollouts 0.29 → 0.27) while the policy learns to
+toggle the gripper and real success falls.
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over
