@@ -841,12 +841,14 @@ the same quantity.
 |---|---|---|---|---|
 | 0 | 0.49 | 0.46 (0.54 / 0.25 / 0.36 / 0.50 / 0.64) | 0.46 (0.61 / 0.33 / 0.25 / 0.71 / 0.43) | 0.53 |
 | 10 | 0.53 | 0.35 (0.43 / 0.33 / 0.25 / 0.50 / 0.29) | 0.38 (0.39 / 0.17 / 0.29 / 0.50 / 0.57) | 0.63 |
-| 17-20 | 0.40 | 0.40 (0.54 / 0.42 / 0.29 / 0.50 / 0.21) | (step 17: pending) | 0.64 |
-| real gripper changes (step 0 / 10 / 20) | 0.29 / 0.33 / 0.36 | 0.25 / 0.28 / 0.35 | 0.27 / 0.33 / – | 0.30 / 0.28 / 0.29 |
-| imagined gripper changes | 0.19 / 0.27 / 0.37 | 0.23 / 0.29 / 0.36 | 0.23 / 0.35 / – | – |
+| 17-20 | 0.40 | 0.40 (0.54 / 0.42 / 0.29 / 0.50 / 0.21) | 0.42 at step 17 (0.68 / 0.25 / 0.21 / 0.36 / 0.50) | 0.64 |
+| real gripper changes (step 0 / 10 / 17-20) | 0.29 / 0.33 / 0.36 | 0.25 / 0.28 / 0.35 | 0.27 / 0.33 / 0.38 | 0.30 / 0.28 / 0.29 |
+| imagined gripper changes | 0.19 / 0.27 / 0.37 | 0.23 / 0.29 / 0.36 | 0.23 / 0.35 / 0.36 | – |
 | stopped | step 20 (imagined grip 0.37) | step 20 (imagined grip 0.36) | step 17 (training grip 0.35) | ran to 20 |
 
-Real success over 96 episodes (train / held-out / PRO positions / objects / language). Both pilots on the fixed
+Real success over 96 episodes (train / held-out / PRO positions / objects / language). v3b's step-17 policy was
+evaluated after the run stopped, with the same protocol (each server worker swapped one env, at most 8 of the 96
+episodes, likely at the change of halves). Both pilots on the fixed
 imagination are stopped by the gripper rule, like v2: real success falls (within about ±0.05), and the gripper
 toggling grows. Through Q, the imagined reward rose from 0.38 to 0.66 at step 17.
 
