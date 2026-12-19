@@ -46,7 +46,7 @@
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\textcolor{ink2}{vlmrl: progress against the research plan}}
-\fancyhead[R]{\small\textcolor{ink2}{18 December 2026, second version}}
+\fancyhead[R]{\small\textcolor{ink2}{18 December 2026, third version}}
 \fancyfoot[C]{\small\thepage}
 \renewcommand{\headrulewidth}{0pt}
 
@@ -56,8 +56,8 @@
 \thispagestyle{fancy}
 {\LARGE\bfseries Progress against the research plan}\par\vspace{2pt}
 {\large a reasoning VLM steering a world-action model}\par\vspace{4pt}
-{\small\textcolor{ink2}{18 December 2026, second version (the clean re-evaluation and the RL finals)
-\textperiodcentered{} the plan: \code{docs/research\_plan.md}\\ built by \code{scripts/make\_plan\_report.py}
+{\small\textcolor{ink2}{18 December 2026, third version (the imagination fix, Stage 1's first comparison, round 3
+started) \textperiodcentered{} the plan: \code{docs/research\_plan.md}\\ built by \code{scripts/make\_plan\_report.py}
 \textperiodcentered{} data fetched \prFetched{} (RL) and \prCleanFetched{} (clean re-evaluation)\\ the general
 results: \code{reports/vlmrl\_results.pdf}}}\par
 \vspace{2pt}\noindent\rule{\linewidth}{0.4pt}
@@ -76,22 +76,25 @@ measured with the env-rebuild bug (Section~\ref{sec:caveats}).
 \# & Claim & Status & The numbers that decide it \\
 \midrule
 1 & One model is both a strong steerable policy and a faithful imaginer of its own steered execution &
-\stAgainst &
-Our WAM after seven rounds: steered demonstration waypoints at most 0.65 (20; bar 0.9; \fp{} \code{trust} 0.95);
-imagined contact outcome nearer its own command's in its own closed loop at most 0.66 held out (bar 0.8), although
-0.85--0.88 when given the real chunks. \fp{} and Cosmos3-Edge: no-go. \\
+\stOpen &
+\textbf{Half met.} Imagination of its own steered execution passes \#2 after the imagination fix: contact own-closer
+in its own closed loop 0.81 training / 0.88 held out (bar 0.8; 0.58 / 0.61 before the fix). The steered policy (\#1)
+still fails: waypoints about 0.50 (20; bar 0.9; \fp{} \code{trust} 0.95), PRO swaps 0.20--0.50 (bar 0.7). \fp{} and
+Cosmos3-Edge: no-go. \\
 \addlinespace
 2 & RL inside it improves the real policy instead of exploiting the model &
 \stOpen &
-Metaworld: held-out 0.40 through the WAM vs 0.38 in the simulator (100). LIBERO: every multi-move run in imagination
-so far exploited the gripper; imagination pilot v1: imagined grip changes 0.19 $\to$ 0.42 in 30 steps while the
-imagined reward stayed flat. Pilot v2 (toggle penalty) and the simulator control: running. \\
+Metaworld: held-out 0.40 through the WAM vs 0.38 in the simulator (100). LIBERO, from one clone with the WAM executor
+(96 real): RL in the simulator 0.53 $\to$ 0.64 in 20 steps, still rising; RL inside the WAM (v2, imagination before the
+fix) 0.49 $\to$ 0.53 $\to$ 0.40, imagined grip changes 0.19 $\to$ 0.37, imagined success flat (0.23--0.25), stopped
+at step 20. v3a (fixed imagination) running. \\
 \addlinespace
 3 & The reward from the WAM's heads holds out of distribution and resists gaming &
-\stAgainst &
-The deployed WAM's value scorer, after its retraining, ranks commands 0.69--0.75 on real outcomes (bar 0.7) but
-0.50--0.56 on imagined ones; gripper toggling games it in every multi-move run (turn-level WAM: main set 0.67 $\to$ 0.45, 96\rb).
-Metaworld: one-move value ranks unseen tasks' moves 0.78. \\
+\stOpen &
+The deployed WAM's scorer on imagined outcomes now reaches its real-outcome ceiling: 0.69 / 0.75 training / held out
+(real 0.69 / 0.73; bar 0.7), from 0.50 / 0.58 before the fix. Gripper toggling on this WAM was seen only with the
+bugged imagination (pilots v1, v2); re-test pending (v3a, v3b). The earlier turn-level WAM was gamed the same way
+(main set 0.67 $\to$ 0.45, 96\rb). Metaworld: one-move value ranks unseen tasks' moves 0.78. \\
 \addlinespace
 4 & RL-trained reasoning generalizes &
 \stOpen &
@@ -111,27 +114,31 @@ Separately, a perception limit at this data scale: image-only clones 0.02--0.07 
 \end{tabularx}
 \end{center}
 
-\textbf{What changed since this report's first version} (18 December, morning)
+\textbf{What changed since the second version} (18 December, midday)
 \begin{itemize}\setlength\itemsep{1pt}
-\item \textbf{The clean re-evaluation is done} (fixed server, zero env rebuilds confirmed, pinned batch-invariant vLLM;
-  2.9 GPU-hours; round 2 in all 95.5). Without rebuilds every policy scores higher: main set, rebuilt $\to$ clean,
-  recipe clone 0.53 $\to$ \prClRcCloneMain, M1a 0.61 $\to$ \prClMaCloneMain, M1a-when-needed 0.67 $\to$
-  \prClMwCloneMain{} (192).
-\item \textbf{There is no vLLM-stack effect}: the ``about 0.1 below the shipped stack'' was the env rebuilds; the
-  pinned recipe clone scores \prClRcCloneMain{} clean against the shipped 0.64.
-\item \textbf{The RL finals landed}. Clean main set, clone $\to$ final: M1a \prClMaCloneMain{} $\to$ \prClMaFinMain{}
-  (\prClMaGain), M0-answer \prClMzCloneMain{} $\to$ \prClMzFinMain{} (\prClMzGain), M1a-when-needed \prClMwCloneMain{}
-  $\to$ \prClMwFinMain{} (\prClMwGain); LIBERO-PLUS M1a \prClMaClonePlus{} $\to$ \prClMaFinPlus, M1a-when-needed
-  \prClMwClonePlus{} $\to$ \prClMwFinPlus. None had plateaued (last 3 evaluations vs 60 steps earlier:
-  \prPlateauMin{} to \prPlateauMax).
-\item \textbf{Claim 4: promising but unfaithful.} M1a-when-needed ties M1a after RL in fewer steps and leads on
-  PLUS, and its gate would have passed on the clean evaluation (hold claims \prClMwCloneMainClaims{} $<$ 0.10); under
-  RL its false hold claims rise to \prClMwFinMainClaims{} (clean).
-\item \textbf{Still with rebuilds} (\rb): domain R everywhere, the RL checkpoints at steps 20--80, the in-loop curves,
-  and the other round-2 arms. Stage 2 still has only arm-A-style numbers.
-\item \textbf{Earlier on 18 December}: the server bug was found and fixed (\code{fa189fa}); the deployed WAM's rounds
-  6--7 fail too; imagination pilot v1 stopped at step 30 on gripper toggling, and pilot v2 with a toggle penalty and the
-  simulator control were chosen.
+\item \textbf{An imagination bug, found and fixed} (\code{4e8d033}, \code{libero-wam2}). Imagination opened a closed
+  gripper on the first move of every episode that started mid-grasp (about half of the RL starts): the previous chunk
+  was padded with an open gripper, where the real executor holds the real one. A second fix, \code{stop\_first}: a move
+  whose target is already inside the 3\,cm ball does nothing in reality, but imagination ran one chunk.
+\item \textbf{Go / no-go \#2 now passes its contact bar}: contact own-closer, closed loop, 0.575 $\to$ 0.808 on
+  training tasks and 0.61 $\to$ 0.883 held out (bar 0.8); the old scorer's imagined ranking 0.50 $\to$ 0.69 and
+  0.58 $\to$ 0.75, against real-outcome ceilings of 0.69 and 0.73 (Section~\ref{sec:fix}). The earlier diagnosis (the
+  closed-loop gap is the chunks drawn from imagined frames) was mostly this bug. \#1 still fails, so Stage 0 is half
+  met.
+\item \textbf{Stage 1's first comparison} (one clone, the WAM executor, 96 real episodes): RL in the simulator 0.53
+  $\to$ 0.64 in 20 steps and still rising; RL inside the WAM (v2, before the fix) 0.49 $\to$ 0.40 while its imagined
+  grip changes doubled. The steering setup is learnable from real rewards; v2's exploitation came from the imagined
+  reward on the bugged imagination. v3a (fixed imagination, old scorer) is running, then v3b (an IQL value-expert
+  scorer).
+\item \textbf{Mid-training round 3 started} (owner-approved, about 80 GPU-hours, hard cap 90): RL continues from
+  M1a-when-needed step 80 with and without a faithfulness penalty, and from M1a step 100, to step 180 or the plateau,
+  every evaluation clean. Re-measured clean, round 2's M1a-when-needed checkpoints score above their rebuilt in-loop
+  numbers (Section~\ref{sec:r3}).
+\item \textbf{Already in the second version}: the clean re-evaluation (no vLLM-stack effect; every policy
+  higher without rebuilds) and the round-2 RL finals (clean main set M1a \prClMaCloneMain{} $\to$ \prClMaFinMain,
+  M1a-when-needed \prClMwCloneMain{} $\to$ \prClMwFinMain{} with its hold claims \prClMwCloneMainClaims{} $\to$
+  \prClMwFinMainClaims). Still with rebuilds (\rb): domain R, the RL checkpoints at steps 20--80, the in-loop curves
+  and the other round-2 arms.
 \end{itemize}
 
 \textbf{The stages and their exit tests}
@@ -141,11 +148,12 @@ Separately, a perception limit at this data scale: image-only clones 0.02--0.07 
 \toprule
 Stage & Exit test & Status & Where it stands \\
 \midrule
-0: the WAM we deploy & \#1 steered policy, \#2 imagination of its own steered execution & \stAgainst &
-no candidate passes; our WAM's closed-loop gap is the chunks drawn from imagined frames (Section~\ref{sec:stage0}) \\
+0: the WAM we deploy & \#1 steered policy, \#2 imagination of its own steered execution & \stOpen &
+half met: our WAM passes \#2 after the imagination fix (0.81 / 0.88, bar 0.8); \#1 still fails (waypoints about 0.50,
+bar 0.9) (Section~\ref{sec:stage0}) \\
 1: RL inside the WAM & beats the clone on held-out, PRO and PLUS by $\ge$ 0.05; within noise of the simulator upper bound &
-\stOpen & corrected clone baseline 0.42 (96); pilot v1 exploited the gripper; pilot v2 and the simulator control
-running (Section~\ref{sec:stage1}) \\
+\stOpen & the simulator upper bound learns (0.53 $\to$ 0.64, 96, still rising); v2 in the bugged imagination fell
+(0.49 $\to$ 0.40); v3a on the fixed imagination running, v3b next (Section~\ref{sec:stage1}) \\
 2: imagination vs sim-to-real & arm B beats arm A and approaches D in domain R & \stUntested &
 only arm-A-style numbers (RL in S, tested in R, straight-line executor): M1a R \prMaCloneR{} $\to$ \prMaRLast{}
 (192\rb; R not re-evaluated clean); arm B needs a Stage-0 WAM (Section~\ref{sec:stage2}) \\
@@ -202,7 +210,9 @@ go / no-go \#1 & libero\_spatial, 10 tasks $\times$ held-out demonstrations 45--
 \subsection{Executors}
 How a VLM move becomes 20\,Hz actions. A WAM-executed move is a closed loop of steered 16-step chunks, each
 re-conditioned on the remaining displacement, until the hand is within 1\,cm and the gripper is as commanded, or 4
-chunks are done; imagining it is the same loop with the world mode supplying each next observation.
+chunks are done; imagining it is the same loop with the world mode supplying each next observation (since
+\code{4e8d033} with the gripper as last commanded at the start, and no chunk for a move already inside the trust ball,
+as in reality; Section~\ref{sec:fix}).
 
 \begin{center}\small
 \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{4.6cm}@{}}
@@ -257,6 +267,12 @@ Triton, no prefix caching) with \code{VLLM\_BATCH\_INVARIANT=1}: the same adapte
 and 1 of 96 LIBERO-PLUS episodes (unpinned: at least 32 of 192 and 38 of 96 differ), at 0.996$\times$ the wall time.
 Round-1 numbers are unpinned ($\pm$0.05 run to run). Molmo3 arms use the trainer's HF generation, a different
 serving path.}
+\caveat{\textbf{3. The imagination bug} (fixed in \code{4e8d033} on \code{libero-wam2}; Section~\ref{sec:fix}). Every
+imagined episode of our WAM that started mid-grasp opened the gripper during its first move, and a move already inside
+the trust ball still ran one imagined chunk. \textbf{Predate the fix:} the closed-loop and imagined-scorer columns of
+Table~\ref{tab:rounds}, the pair-of-models closed loop, and the imagined side (reward, imagined success and grip
+changes) of imagination pilots v1 and v2, whose policies were therefore trained on it. \textbf{Not affected:} \#1, the
+real outcomes and the scorer on them, and the real evaluations as measurements.}
 
 % =====================================================================================================================
 \section{Stage 0: the WAM we deploy}
@@ -265,7 +281,8 @@ serving path.}
 $\ge$ 0.7; median reach error $\le$ 3\,cm; the unsteered policy at its data's level. \#2, imagination of its own
 steered execution: the imagined outcome nearer its own command's real outcome than other commands' in $\ge$ 0.8 of
 cases (training, held-out and LIBERO-PRO states); its reward ranks moves $\ge$ 0.7 against ``the expert finishes:
-success, then fewer moves''. \textbf{No candidate passes.}
+success, then fewer moves''. \textbf{Half met}: after the imagination fix our WAM (\code{distill}) passes \#2's contact
+bar on training and held-out states (Section~\ref{sec:fix}); \#1 still fails for it, so no candidate passes both.
 
 \subsection{\fp: steers well, does not imagine its own steered execution}
 \begin{center}\small
@@ -301,7 +318,8 @@ One 134M-parameter network (\code{vlmrl/wam}, native 16-step chunks of 20\,Hz ac
 a 3-D hand-target steering input labelled by hindsight) that is both the steered policy and the world model of its
 own steered execution. Data from the training tasks only: 5,580 human demonstrations, 2,487 \fp{} traces, 16,740
 branches and 2,480 play traces, plus the additions below. All rounds executed by WAM \code{trust}; neither \#1 nor
-\#2 went through the simulator server, so the server bug does not touch Table~\ref{tab:rounds}.
+\#2 went through the simulator server, so the server bug does not touch Table~\ref{tab:rounds}. The imagination bug
+does: its \#2 closed-loop and imagined-scorer columns predate the fix, except the last row (Section~\ref{sec:fix}).
 
 \begin{table}[tbp]\small
 \caption{The deployed WAM's go / no-go rounds.}
@@ -321,6 +339,8 @@ Round (what changed; fine-tune steps) & waypoints & PRO swaps & unsteered & reac
 \code{distill}: + fixed policy share; the branches' commands as steered-policy labels (10k)$^a$ & 0.50 & 0.20 / 0.50 & 0.35 & \na & \na{} / 0.63 & \na{} / \textbf{0.88} & 0.69 / 0.73$^a$ & \na \\
 \code{psf}: + policy self-forcing, policy samples from its own rollout context (10k, from \code{distill})$^b$ & 0.53 & 0.10 / 0.50 & 0.20 & 2.2--2.4$^b$ & 0.57 / 0.62 & 0.75 / 0.85 & \na & \na \\
 \midrule
+\textbf{\code{distill}, imagination fixed} (\code{4e8d033}; Section~\ref{sec:fix})$^d$ & \multicolumn{4}{c}{the same model as \code{distill}} & \textbf{0.81 / 0.88} & 0.78 / 0.86 & 0.69 / 0.73 & \textbf{0.69 / 0.75} \\
+\midrule
 bar & 0.9 & 0.7 & data's level & $\le$ 3 & 0.8 & 0.8 & 0.7 & 0.7 \\
 \fp{} \code{trust} (reference) & 0.95 & 0.70 / 0.80 & 1.00$^c$ & 2.7--2.8 & -- & -- & -- & -- \\
 \bottomrule
@@ -333,7 +353,8 @@ real executed chunks fed in; scorer: the value scorer's pairwise ranking on real
 measured. $^a$ the default steering base; with the 3-D base: waypoints 0.475, swaps 0.30 / 0.40, closed loop 0.55 /
 0.59, given 0.76 / 0.81, and the scorer column's 0.69 / 0.73. $^b$ \#1 with the default sampler; \#2 with fixed
 noise and the plan stop; reach from the fixed-noise \#1 run, whose task success collapsed (waypoints 0.225,
-unsteered 0.025). $^c$ \fp{} alone.}
+unsteered 0.025). $^c$ \fp{} alone. $^d$ the rerun of Section~\ref{sec:fix}: training / held-out, plan-tracked
+imagination; every \#2 number above it predates the imagination fix.}
 \end{table}
 
 \textbf{The 24k \fp{} trust dataset} (for the pair-of-models fallback and for distillation): 24,000 \code{trust}
@@ -342,26 +363,69 @@ each (the waypoint expert's, random, turned 60--180\textdegree, the other grip);
 shard format; gripper--object contact in 0.55 of rows, an object moved over 1\,cm in 0.61 of traces, success 0.35;
 2.7\,h on one 8-GPU node (about 26 GPU-hours).
 
-\textbf{Diagnosis}
+\subsection{The imagination fix: \#2 passes its contact bar}
+\label{sec:fix}
+\textbf{The bug} (\code{4e8d033}). Imagination padded the previous chunk with an open gripper and held that gripper
+during a trust move, where the real executor holds the real one: on the first move of every episode that started
+mid-grasp (about half of the RL starts) the imagined gripper opened. \textbf{A second fix, \code{stop\_first}}: when
+the target is already inside the 3\,cm ball reality does nothing, but imagination ran one chunk of the policy's own
+motion. The probe rerun (\code{distill}, \code{wamtrust} 3\,cm, plan-tracked imagination, the straight-line
+finisher) imagines both ways on the same states (Table~\ref{tab:fix}).
+
+\begin{table}[tbp]\small\centering
+\caption{Go / no-go \#2 for \code{distill}, imagination before and after the fix (one probe run).}
+\label{tab:fix}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{training tasks} & \multicolumn{2}{c}{held-out tasks} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+& before & fixed & before & fixed & bar \\
+\midrule
+contact own-closer, closed loop & 0.575 & \textbf{0.808} & 0.61 & \textbf{0.883} & 0.8 \\
+\quad pairs whose real outcomes differ $>$ 5\,cm & 0.60 & 0.94 & 0.62 & 0.91 & \\
+\quad pairs whose real outcomes differ $>$ 10\,cm & 0.63 & 0.98 & 0.67 & 0.985 & \\
+contact own-closer, given the executed chunks & -- & 0.781 & -- & 0.859 & 0.8 \\
+imagined object error (cm) & 7.4 & 2.9 & 8.8 & 3.7 & \\
+imagined hand error (cm) & 4.65 & 3.33 & 5.5 & 3.9 & \\
+old scorer's ranking on imagined outcomes & 0.496 & \textbf{0.687} & 0.578 & \textbf{0.749} & 0.7 \\
+the same scorer on real outcomes (the ceiling) & \multicolumn{2}{c}{0.691} & \multicolumn{2}{c}{0.725} & 0.7 \\
+\midrule
+states $\times$ commands; contact moves; ranked pairs & \multicolumn{2}{c}{84 $\times$ 7; 506; 805} &
+\multicolumn{2}{c}{36 $\times$ 7; 213; 357} & \\
+\bottomrule
+\end{tabular}
+\tabnote{Training tasks: recorded states of demonstrations 45--49; held out: libero\_spatial / libero\_object 7--9.
+Own-closer: the imagined object outcome nearer its own command's real outcome than another command's. Old scorer:
+\code{pref\_wam\_value\_reach} (value, then object, then reach), its pairwise ranking of the commands against the
+probe's truth. Before: imagination as the pilots ran it. --: not reported for the rerun. LIBERO-PRO states are not in
+the probe.}
+\end{table}
+
+\textbf{Reading.} With the fix the closed loop is as good as, or better than, the world model given the real chunks
+(0.81 vs 0.78 training, 0.88 vs 0.86 held out), the imagined object ends within 3--4\,cm, and the old scorer ranks
+imagined outcomes as well as real ones (0.69 vs 0.69, 0.75 vs 0.73, within the noise of 805 / 357 pairs). The
+ranking is at the 0.7 bar, not clearly above it: the scorer itself, not imagination, now limits it (Stage 1's v3b
+tries an IQL value-expert scorer). \#2 passes on the contact bar; \#1 (waypoints about 0.50, PRO swaps 0.20--0.50) does
+not change with the fix and still fails.
+
+\textbf{Diagnosis, corrected}
 \begin{itemize}\setlength\itemsep{1pt}
 \item \textbf{Steering reaches but does not finish tasks}: \code{trust} reaches (2.1--2.6\,cm) yet task success stays
   at 0.375--0.65 against \fp's 0.95. Advantage conditioning made every chunk a policy label and broke the unsteered
-  prior (0.50 $\to$ 0.20; an ablation with only the new labels reproduces it).
-\item \textbf{The world model is right given the real chunks, the closed loop is not.} Held out, contact own-closer
-  is 0.85--0.88 given the executed chunks and 0.61--0.66 when the imagined executor drives itself.
+  prior (0.50 $\to$ 0.20; an ablation with only the new labels reproduces it). This, \#1, is what remains of Stage 0.
+\item \textbf{The closed-loop gap was mostly the bug.} Before the fix, held out, contact own-closer was 0.85--0.88
+  given the executed chunks and 0.61--0.66 when the imagined executor drove itself; we attributed the gap to the chunks
+  after the first being drawn from imagined frames. With the fix the closed loop is 0.88 held out.
 \item \textbf{The stop rule} first made imagination run 3.3 chunks where reality stops after 1.2--1.8 (the imagined
-  hand, about 3\,cm off, rarely lands inside the 3\,cm stop ball). Stopping on the plan (\code{track=plan}) equalizes
-  the counts (1.65 vs 1.66) but not the outcomes: on moves of several chunks the closed loop ends 7--10\,cm off where
-  the given chunks end 3.6--5\,cm off. \textbf{The remaining gap is the chunks 2+ drawn from imagined frames};
-  policy self-forcing (\code{psf}) did not close it (0.62 vs 0.85).
-\item \textbf{Fixed noise} (every policy sample from one noise, so the first chunk is the real one) does not help
-  imagination (0.56 / 0.64) and hurts execution (\code{distill}: waypoints 0.50 $\to$ 0.30, unsteered 0.35
-  $\to$ 0.15; \code{psf} collapses).
-\item \textbf{Pair of models} (\fp{} executes, our WAM imagines; on \code{cf2}): closed loop 0.56 / 0.58, given \fp's
-  chunks 0.78 / 0.86: the same gap.
-\item \textbf{Open question for the owner}: the 134M policy may be capacity-limited against \fp's 6B. Options on the
-  table: a bigger WAM, the pair of models with depth for a closed-loop \fp{} imagination, or RL in imagination with the
-  current WAM (Stage 1's pilot).
+  hand, about 3\,cm off, rarely lands inside the 3\,cm stop ball). Stopping on the plan (\code{track=plan}) equalized
+  the counts (1.65 vs 1.66); the outcomes stayed apart (7--10\,cm vs 3.6--5\,cm off on moves of several chunks) until
+  the start grip was fixed. Policy self-forcing (\code{psf}: 0.62 vs 0.85) and fixed noise (0.56 / 0.64; it also hurts
+  execution: \code{distill} waypoints 0.50 $\to$ 0.30, unsteered 0.35 $\to$ 0.15) were measured before the fix.
+\item \textbf{Pair of models} (\fp{} executes, our WAM imagines; on \code{cf2}, before the fix): closed loop 0.56 /
+  0.58, given \fp's chunks 0.78 / 0.86. Not rerun.
+\item \textbf{Open question for the owner}: with \#2 met, Stage 0 is the steered policy. The 134M policy may be
+  capacity-limited against \fp's 6B. Options: a bigger WAM, the pair of models (\fp{} executes, our WAM imagines), or
+  RL in imagination with the current WAM (Stage 1, now on the fixed imagination).
 \end{itemize}
 
 % =====================================================================================================================
@@ -390,9 +454,10 @@ executed vs commanded, median.}
 \end{center}
 The same first clone scores 0.63 with the straight-line executor. The demonstration expert through the WAM executor:
 0.540 on the 14 RL tasks (straight-line 0.56; 1,926 episodes in all, swap-free). Cloning the WAM-executed expert
-gives no gain (0.39 vs 0.42, within $\pm$0.10).
+gives no gain (0.39 vs 0.42, within $\pm$0.10). The same first clone scored 0.49 and 0.53 at step 0 of the two runs
+of Section~\ref{sec:s1cmp}: 0.42--0.53 over three evaluations of 96, the noise of one.
 
-\subsection{Imagination pilot v1: the gripper is exploited}
+\subsection{Imagination pilot v1: the gripper is exploited (bugged imagination)}
 WAM \code{distill} (default sampler) both imagines and executes; the VLM is the first clone; 4 imagined moves per
 episode, 16 groups $\times$ 8 per step; reward value, then object, then reach (\code{pref\_wam\_value\_reach}); lr
 2e-6; every 10 steps 96 real episodes through \code{wamtrust} and 64 imagined.
@@ -408,25 +473,50 @@ step & imagined success (64) & imagined grip-change share & training reward (ima
 \bottomrule
 \end{tabular}
 \end{center}
-\textbf{What stands}: in imagination the policy learns to change the gripper more and more (0.19 $\to$ 0.42) while
-neither its imagined success (0.23 $\to$ 0.28) nor its reward rises: the WAM's heads pay for gripper changes, the
-same exploitation as the turn-level WAM's 4-move runs. The real success numbers ran with env rebuilds and say
-nothing. Stopped at step 30.
+\textbf{What stood}: in imagination the policy learned to change the gripper more and more (0.19 $\to$ 0.42) while
+neither its imagined success (0.23 $\to$ 0.28) nor its reward rose. The real success numbers ran with env rebuilds and
+say nothing, and the imagined side predates the imagination fix (caveat 3): the imagined gripper opened on the first
+move of every mid-grasp start. Stopped at step 30.
 
-\subsection{Running: pilot v2 and the simulator control}
-\begin{center}\small
-\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{6.2cm}>{\raggedright\arraybackslash}p{1.4cm}>{\raggedright\arraybackslash}p{2.5cm}>{\raggedright\arraybackslash}p{1.4cm}>{\raggedright\arraybackslash}p{1.6cm}@{}}
-\toprule
-Run & Design & Status & real main (96): start / best / last & imagined success & grip changes, real / imagined \\
-\midrule
-pilot v2 & v1 plus the \code{grip\_toggle} penalty (minus the gripper changes beyond an episode's first two), from the
-0.42 clone, fixed server & running & 0.42 / \pend{} / \pend & \pend & \pend \\
-simulator control & the same VLM, clone and WAM executor, RL in the real simulator; reward success + 0.25 $\times$
-goal progress & queued after v2 & 0.42 / \pend{} / \pend & -- & \pend \\
-\bottomrule
-\end{tabular}
+\subsection{Pilot v2 against the simulator control}
+\label{sec:s1cmp}
+Both from the same first clone with the same WAM executor (\code{distill}, \code{wamtrust} 3\,cm), lr 2e-6, 16 groups
+$\times$ 8 per step; every 10 steps 96 real greedy episodes in the fixed simulator server (two halves), and for v2 64
+imagined. \textbf{v2}, RL inside the WAM: v1 with the \code{grip\_toggle} penalty, reward the old scorer
+\code{pref\_wam\_value\_reach} $+$ 0.05 $\times$ \code{grip\_toggle} (minus 0.05 per gripper change beyond an episode's
+second), 4 imagined moves per episode, on the imagination \emph{before} the fix; its stop rule ends it when the
+imagined grip changes exceed 0.35. \textbf{Simulator control}, RL in the real simulator (the plan's upper bound): full
+episodes with the WAM executing, reward success + 0.25 $\times$ goal progress; about 27 minutes per step.
+
+\begin{center}\small\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{\input{tables/plan_stage1.tex}}
+\tabnote{Categories of the 96 real episodes with their episode counts (a held-out category of 12 has one standard
+error of about 0.14). Budget: the share of episodes ending at the simulator's step budget; grip: the gripper-change
+share of moves. v3a and v3b run on the fixed imagination with the same clone and executor; v3b's scorer is an
+OPTIMIST-style value expert on the frozen WAM: V(s) and Q(s, future) trained with IQL on real and imagined futures of
+counterfactual branches.}
 \end{center}
-Stop rule for the pilot: stop if the real success falls over 3 evaluations while the imagined one rises.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.76\linewidth]{figures/plan_stage1.pdf}
+\caption{Real success during RL from the same clone and executor: in the real simulator (blue) and inside the WAM
+(v2, orange; its imagination before the fix). Solid: 96 real greedy episodes; dashed: v2's 64 imagined episodes.}
+\label{fig:stage1}
+\end{figure}
+
+\begin{itemize}\setlength\itemsep{1pt}
+\item \textbf{The steering setup is learnable from real rewards}: the simulator control rises 0.53 $\to$ 0.63 $\to$
+  0.64 (step 10: training 0.71, held out 0.75, PRO objects 0.79) without toggling (grip changes about 0.28) and is still
+  rising at step 20.
+\item \textbf{v2 exploited the imagined reward}: real 0.49 $\to$ 0.53 $\to$ 0.40 while its imagined grip changes
+  doubled (0.19 $\to$ 0.37; real 0.29 $\to$ 0.36), more episodes ran out of steps (0.26 $\to$ 0.45) and the imagined
+  success stayed flat (0.23--0.25). The penalty did not stop the toggling; the rule stopped the run at step 20.
+\item \textbf{Reading}: the same clone and executor learn from real rewards, so v2's exploitation came from its
+  imagined reward on the bugged imagination (where a mid-grasp start's gripper opened by itself on the first move).
+  Whether RL in the fixed imagination tracks the simulator control is v3a's question (the old scorer, now at its
+  real-outcome ceiling); v3b asks it with the value-expert scorer.
+\end{itemize}
 
 % =====================================================================================================================
 \section{The VLM: mid-training, reasoning, RL}
@@ -578,12 +668,36 @@ rollouts at temperature 1.0 on the 14 RL tasks (48 episodes per step, raw and 10
 \label{fig:faith}
 \end{figure}
 
-\begin{center}\small
+\begin{center}\small\setlength{\tabcolsep}{4.5pt}
 \input{tables/plan_rl_faith.tex}
+\tabnote{M1a-when-needed by RL step. Clean main set: the clean re-evaluation (192) at the clone and the final
+checkpoint (Section~\ref{sec:clean}), round 3's clean re-measurement (96) at steps 40--60; --: not re-measured. Hold
+claims: the share of empty-gripper turns whose rationale claims a hold.}
 \end{center}
 
+\subsection{Round 3: RL to the plateau, with a faithfulness penalty (running)}
+\label{sec:r3}
+Approved by the owner: about 80 GPU-hours, hard cap 90, on one node. Three GRPO runs continue round 2's from their
+checkpoints to step 180 or the plateau rule, every evaluation clean (fixed server, zero rebuilds, pinned
+batch-invariant vLLM): M1a-when-needed from step 80 with a faithfulness penalty (\code{faithfulness\_penalty}: $-$0.05
+per turn whose rationale contradicts the simulator's hold fact, at most $-$0.25 per episode), the same without it,
+and M1a from step 100.
+
+\begin{center}\small
+\input{tables/plan_r3.tex}
+\tabnote{From step: round 2's checkpoint it continues (in brackets its clean main set, 192). Penalty: the
+faithfulness penalty. Results pending.}
+\end{center}
+
+\textbf{Round 2's M1a-when-needed, re-measured clean} (main set, 96): steps 40 / 50 / 60 \prMwHistforty{} /
+\prMwHistfifty{} / \prMwHistsixty, hold claims \prMwHistfortyClaims{} / \prMwHistfiftyClaims{} /
+\prMwHistsixtyClaims, against the rebuilt in-loop \prMwInloopforty{} / \prMwInloopfifty{} / \prMwInloopsixty{} and
+\prMwInloopfortyClaims{} / \prMwInloopfiftyClaims{} / \prMwInloopsixtyClaims\rb. Clean, it scores higher and claims
+fewer false holds at each of these steps. Its hold claims stay at the clone's level to step 50
+(\prClMwCloneMainClaims{} at the clone, 192) and rise after (\prMwHistsixtyClaims{} at step 60, \prClMwFinMainClaims{}
+at step 80, 192): RL still makes the rationales less faithful, later than the rebuilt curve suggested.
+
 % =====================================================================================================================
-\clearpage
 \section{Stage 2: does RL in imagination transfer better than sim-to-real?}
 \label{sec:stage2}
 R stands in for the real world (Phase 1: a visual gap only); S is standard LIBERO.
@@ -660,19 +774,19 @@ demonstration waypoints gave 0.80). $^b$ trust and project together.}
 \item \textbf{The rest of the clean re-evaluation} (not yet scheduled): domain R for the clones and the finals
   (every R number, and so Stage 2's arm A, is still \rb), LIBERO-PLUS for the recipe clone, M0-answer and its final;
   then re-measure or caveat the turn-level WAM's and the \fp{} online-RL evaluations.
-\item \textbf{The RL runs had not plateaued} (\prPlateauMin{} to \prPlateauMax{} against 60 steps earlier): the
-  protocol sends promising runs to the plateau rule, so continuing M1a-when-needed and M1a from their last checkpoints
-  is the next RL step (owner's decision on GPU budget).
-\item \textbf{Stage 1 on the deployed WAM}: pilot v2 (toggle penalty) and then the simulator control with the same
-  VLM, clone and executor. Together they decide claim 2 on LIBERO: does RL in imagination raise the real 0.42, and how
-  far from the simulator's upper bound?
-\item \textbf{Stage 0's direction} (owner's decision): the closed-loop gap is the chunks 2+ drawn from imagined frames,
-  and neither self-forcing variant closed it. A bigger WAM, the pair of models with depth, or RL in imagination with
-  the current WAM.
-\item \textbf{Faithful reasoning under RL}: hold claims rise under an outcome-only reward (clean
-  \prClMwCloneMainClaims{} $\to$ \prClMwFinMainClaims). Proposal, not yet discussed: score rationales against the simulator's scene facts during
-  RL (for example a penalty on hold claims with nothing held), and log faithfulness against held-out success for
-  every reasoning arm.
+\item \textbf{Mid-training round 3} (running; about 80 GPU-hours, cap 90): the round-2 runs had not plateaued
+  (\prPlateauMin{} to \prPlateauMax{} against 60 steps earlier), so M1a-when-needed and M1a continue to step 180 or the
+  plateau, clean; its faithfulness-penalty arm tests whether scoring rationales against the simulator's hold fact keeps
+  them faithful (clean hold claims \prClMwCloneMainClaims{} $\to$ \prClMwFinMainClaims{} under the outcome-only reward)
+  without costing success (Section~\ref{sec:r3}).
+\item \textbf{Stage 1 on the fixed imagination}: v3a (the old scorer) is running, then v3b (the IQL value-expert
+  scorer), from the same clone and executor as the simulator control (0.53 $\to$ 0.64 at step 20). Together they decide
+  claim 2 on LIBERO: does RL in imagination raise the real success without toggling, and how far from the simulator's
+  upper bound? Claim 3's gaming question is re-tested with them.
+\item \textbf{Stage 0's direction} (owner's decision): \#2 is met after the imagination fix; \#1, the steered policy,
+  is not (waypoints about 0.50 vs \fp's 0.95). A bigger WAM, the pair of models (\fp{} executes, our WAM imagines;
+  rerun its \#2 on the fixed imagination), or RL in imagination with the current WAM. Also: \#2 on LIBERO-PRO states,
+  which the probe does not cover.
 \item \textbf{Make domain R discriminate} before Stage 2's arms: a policy whose moves depend on the image, or Phase 2's
   physics gap. Arm B also needs a Stage-0 WAM trained on R.
 \item \textbf{The interface}: image-grounded commands (Molmo3 points well raw, 0.016, but not in the protocol, 0.29),
@@ -703,6 +817,10 @@ Deployed WAM rounds & \code{big\_h16}, \code{ft\_adv\_contact} (ablation \code{a
 WAM-executor clones & \code{clone\_ckpt\_bc} (first clone), the WAM-executed expert clone & expert data
 \code{scripts/libero\_expert\_collect.py} \\
 Imagination pilot v1 & \code{rlwam\_distill}, \code{rlwam\_distill\_trust3} & stopped at step 30 \\
+Stage 1 from the WAM-executor clone & imagination v2, the simulator control; v3a, v3b & v2 stopped at step 20;
+docs \code{2aa2441}; v3a / v3b on the fixes of \code{4e8d033} \\
+Mid-training round 3 & three RL runs on one node (Section~\ref{sec:r3}) & about 80 GPU-hours approved, cap 90;
+\code{faithfulness\_penalty} \code{165f007} \\
 \fp{} trust branches & \code{fp3\_xl2} (e85f11af) & 24,000 branches; about 26 GPU-hours \\
 \fp{} world-model fine-tunes & \code{fp3\_train1} (fcfeaa22) and a second node & about 240 L40S GPU-hours; branch
 \code{flexpi3} \\
@@ -729,6 +847,10 @@ executed by the WAM; world-mode self-forcing \\
 episode weighting; the rationale-faithfulness metric \\
 \code{bf9865a}, \code{1ab2378}, \code{588aaa8} & clean stop files; evaluations on an RL job's vLLM; the \code{info\_reward}
 fix after the step-47 crash \\
+\code{4e8d033} & the imagination fixes (the start grip; \code{stop\_first}); the probe's pre-fix comparison; OPTIMIST-style
+value-expert readouts and IQL heads on the frozen WAM, the \code{wam\_q} reward (\code{libero-wam2}) \\
+\code{2aa2441}, \code{165f007} & docs: imagination v2 vs the simulator control; the \code{faithfulness\_penalty} reward
+and the clean 96-episode checkpoint evaluation (\code{main96}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -743,9 +865,10 @@ LIBERO main set; domain R & 48 tasks $\times$ 4: training 56, held out 24, PRO p
 in-loop main set (RL) & the same 48 tasks $\times$ 2 & 96 \\
 held-out subset of the main set & libero\_spatial / object 7--9 $\times$ 4 (one standard error about 0.09) & 24 \\
 LIBERO-PLUS & 6 perturbation kinds $\times$ 16 & 96 \\
-the clone with the WAM executor; pilot evaluations & as the in-loop main set; plus imagined episodes & 96 + 64 \\
-go / no-go \#1 & waypoints and unsteered: 10 tasks $\times$ 2; PRO swaps 10 + 10 & 20 \\
-go / no-go \#2 (native WAM) & 7 commands per recorded state, training / held-out / PRO states & \na \\
+the clone with the WAM executor; Stage 1's evaluations & as the in-loop main set (training 28, held out 12, PRO 28 /
+14 / 14); plus imagined episodes & 96 + 64 \\go / no-go \#1 & waypoints and unsteered: 10 tasks $\times$ 2; PRO swaps 10 + 10 & 20 \\
+go / no-go \#2 (native WAM) & 7 commands per recorded state; the fixed rerun: training / held-out states (contact
+moves 506 / 213; ranked pairs 805 / 357) & 84 / 36 states \\
 \fp{} imagination in the simulator & training / held-out / PRO moves & 32 / 24 / 32 \\
 Cosmos3-Edge & training / held-out / PRO branches (contact 139 / 84 / 41) & 336 / 144 / 168 \\
 forgetting & CV-Bench; RoboSpatial-Home & 2,638; 350 \\

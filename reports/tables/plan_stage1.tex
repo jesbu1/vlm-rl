@@ -1,0 +1,19 @@
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
+\toprule
+& & \multicolumn{8}{c}{real, in the simulator} & \multicolumn{2}{c}{imagined (64)} \\
+\cmidrule(lr){3-10}\cmidrule(lr){11-12}
+Run & step & all (96) & train (28) & held out (12) & PRO pos. (28) & PRO obj. (14) & PRO lang. (14) & budget & grip & success & grip \\
+\midrule
+imagination v2 & 0 & 0.49 & 0.68 & 0.58 & 0.36 & 0.29 & 0.50 & 0.26 & 0.29 & 0.23 & 0.19 \\
+ & 10 & 0.53 & 0.64 & 0.33 & 0.46 & 0.57 & 0.57 & 0.29 & 0.33 & 0.25 & 0.27 \\
+ & 20 & 0.40 & 0.57 & 0.42 & 0.21 & 0.29 & 0.50 & 0.45 & 0.36 & 0.25 & 0.37 \\
+\midrule
+simulator control & 0 & 0.53 & 0.61 & 0.50 & 0.43 & 0.57 & 0.57 & 0.30 & 0.30 & -- & -- \\
+ & 10 & 0.63 & 0.71 & 0.75 & 0.43 & 0.79 & 0.57 & 0.28 & 0.28 & -- & -- \\
+ & 20 & 0.64 & 0.71 & 0.42 & 0.64 & 0.71 & 0.57 & 0.27 & 0.29 & -- & -- \\
+\midrule
+imagination v3a & \multicolumn{11}{l}{\pend{}: imagination, fixed; the old scorer (running)} \\
+\midrule
+imagination v3b & \multicolumn{11}{l}{\pend{}: imagination, fixed; IQL value-expert scorer (after v3a)} \\
+\bottomrule
+\end{tabular}

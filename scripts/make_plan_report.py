@@ -17,6 +17,12 @@ fin_<run>_s<k>/), and keeps only the numeric metrics this report uses. It also r
 (--clean_uri or $PLAN_CLEAN_URI; by default the RL job's sibling mid-r2-clean/): the clones and the RL finals on the
 fixed simulator server, without env rebuilds. Evaluations that have not landed yet stay "pending" in the tables and
 fill in on the next fetch.
+
+Two caches are transcribed by hand, not fetched: reports/data/plan/stage1.json (Stage 1's RL runs from the clone with
+the WAM executor, from docs/environments/libero.md on libero-wam2: imagination v2, the simulator control, and v3a /
+v3b with empty "evals" until they report) and reports/data/plan/round3.json (mid-training round 3: the clean
+re-measurement of round 2's M1a-when-needed checkpoints and the round-3 runs, "pending" until their evaluations are
+added). Edit them there; the Stage-1 figure and table and the round-3 table follow.
 """
 from __future__ import annotations
 
@@ -62,8 +68,10 @@ SUBSETS = {
     "pro_language": lambda s, i: s == "libero_spatial_lan",
 }
 
-# palette (same validated categorical slots and text tokens as scripts/make_results_pdf.py)
+# palette (same validated categorical slots and text tokens as scripts/make_results_pdf.py); Stage 1's figure is its
+# own chart, so its two runs take slots 1 and 2 again
 C = {"m1a": "#2a78d6", "m0a": "#eb6834", "m1a_wn": "#1baf7a"}
+C_S1 = {"sim": "#2a78d6", "v2": "#eb6834"}
 INK, INK2, MUTED, GRID = "#0b0b0b", "#52514e", "#8a8985", "#e6e5e1"
 
 
@@ -221,6 +229,9 @@ def load():
     p = os.path.join(DATA, "clean_evals.json")
     clean = json.load(open(p)) if os.path.exists(p) else {"policies": {}}
     ck["clean"] = clean
+    for name, empty in (("stage1", {"runs": {}}), ("round3", {"clean_history": {}, "runs": []})):
+        p = os.path.join(DATA, f"{name}.json")
+        ck[name] = json.load(open(p)) if os.path.exists(p) else empty
     return inloop, ck
 
 
@@ -385,6 +396,44 @@ def fig_wn_faith(inloop, ck):
     save(fig, "plan_wn_faith.pdf")
 
 
+def fig_stage1(ck):
+    """Real success vs step: RL inside the WAM (v2) against RL in the simulator, from the same clone and executor."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    runs = ck.get("stage1", {}).get("runs", {})
+    if not any(runs.get(k, {}).get("evals") for k in C_S1):
+        return
+    fig, ax = plt.subplots(figsize=(4.6, 2.5))
+    items = []
+    for key in ("sim", "v2"):
+        ev = runs.get(key, {}).get("evals", [])
+        if not ev:
+            continue
+        xs, ys = [e["step"] for e in ev], [e["success"] for e in ev]
+        ax.plot(xs, ys, color=C_S1[key], lw=1.8, marker="o", ms=3.6, mec="white", mew=0.7)
+        stop = " (stopped)" if runs[key].get("status", "").startswith("stopped") else ""
+        items.append((xs[-1], ys[-1], f"{runs[key]['label']}, real  {ys[0]:.2f} → {ys[-1]:.2f}{stop}", C_S1[key]))
+        im = [(e["step"], e["imagined_success"]) for e in ev if e.get("imagined_success") is not None]
+        if im:
+            ax.plot([p[0] for p in im], [p[1] for p in im], color=C_S1[key], lw=1.3, ls=(0, (3, 2)), alpha=0.9)
+            items.append((im[-1][0], im[-1][1], f"{runs[key]['label']}, imagined  {im[0][1]:.2f} → {im[-1][1]:.2f}",
+                          C_S1[key]))
+    ax.set_ylim(0.15, 0.75)
+    ax.set_xlim(-1, 21)
+    ax.set_xticks([0, 10, 20])
+    ax.set_xlabel("GRPO step (step 0 = the clone)")
+    ax.set_ylabel("success")
+    ax.set_title("RL from the clone: in the simulator vs inside the WAM")
+    ax.errorbar([1.2], [0.72], yerr=[[0.1], [0.0]], color=MUTED, lw=1.0, capsize=2.5)
+    ax.text(1.8, 0.67, "±0.10: noise of one\n96-episode evaluation", fontsize=6.8, color=MUTED, va="center")
+    h = [Line2D([], [], color=INK2, lw=1.8, marker="o", ms=3.6, mec="white"),
+         Line2D([], [], color=INK2, lw=1.3, ls=(0, (3, 2)))]
+    ax.legend(h, ["real, simulator (96)", "imagined (64)"], loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2,
+              fontsize=6.8)
+    end_labels(ax, items, x_text=22.5, min_gap=0.09)
+    save(fig, "plan_stage1.pdf")
+
+
 # ----------------------------------------------------------------------------- tables and quoted numbers
 
 def _f(v, nd=2):
@@ -510,15 +559,27 @@ def _inloop_at(inloop, key, step):
     return "--"
 
 
+def _clean_at(ck, key, step, field="success"):
+    """A clean main-set value at an RL step: the clean re-evaluation (192) at the clone and the final, else round 3's
+    clean re-measurement of a checkpoint (96)."""
+    if step == 0:
+        return _clean(ck, key, "clone", "main", field)
+    if step == _final(ck, key):
+        return _clean(ck, key, "final", "main", field)
+    return (ck.get("round3", {}).get("clean_history", {}).get(key, {}).get(str(step)) or {}).get(field)
+
+
 def table_faith(inloop, ck):
     run = inloop["runs"].get("m1a_wn")
     if not run:
         return "% no M1a-when-needed run in the cache"
     ro = run["rollout"]
-    lines = [r"\begin{tabular}{rrrrrrr}", r"\toprule",
-             r"& \multicolumn{3}{c}{greedy main set (96)} & \multicolumn{2}{c}{rollouts, 10 steps before} & R (192) \\",
-             r"\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-7}",
-             r"step & success & hold claims & reason\_frac & hold claims & reason\_frac & hold claims \\", r"\midrule"]
+    lines = [r"\begin{tabular}{rrrrrrrrr}", r"\toprule",
+             r"& \multicolumn{2}{c}{clean main set} & \multicolumn{3}{c}{in-loop main set (96\rb)} & "
+             r"\multicolumn{2}{c}{rollouts, 10 steps before} & R (192\rb) \\",
+             r"\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-8}\cmidrule(lr){9-9}",
+             r"step & success & hold claims & success & hold claims & reason\_frac & hold claims & reason\_frac & "
+             r"hold claims \\", r"\midrule"]
     for e in run["eval"]:
         s = e["step"]
         win = [r for r in ro if s - 10 < r["step"] <= s]
@@ -526,9 +587,71 @@ def table_faith(inloop, ck):
             v = [r[k] for r in win if r.get(k) is not None]
             return _f(sum(v) / len(v)) if v else "--"
         rc = _get(ck, "m1a_wn", s, "R", "claims_hold_when_empty")
-        lines.append(" & ".join([str(s), _f(e.get("success")), _f(e.get("claims_hold_when_empty")),
+        cs, cc = _clean_at(ck, "m1a_wn", s), _clean_at(ck, "m1a_wn", s, "claims_hold_when_empty")
+        lines.append(" & ".join([str(s), "--" if cs is None else "%.2f" % cs, "--" if cc is None else "%.2f" % cc,
+                                 _f(e.get("success")), _f(e.get("claims_hold_when_empty")),
                                  _f(e.get("reason_frac")), m("claims_hold_when_empty") if s else "--",
                                  m("reason_frac") if s else "--", _f(rc) if rc is not None else "--"]) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines)
+
+
+def table_stage1(ck):
+    """Stage 1's RL runs from the clone with the WAM executor: real (and imagined) evaluations by step."""
+    s1 = ck.get("stage1", {})
+    runs = s1.get("runs", {})
+    subs = ["training", "held_out", "pro_positions", "pro_objects", "pro_language"]
+    n = s1.get("subset_episodes", {})
+    names = {"training": "train", "held_out": "held out", "pro_positions": "PRO pos.", "pro_objects": "PRO obj.",
+             "pro_language": "PRO lang."}
+    def tex(s):
+        return s.replace("_", r"\_").replace(" x ", r" $\times$ ")
+    lines = [r"\begin{tabular}{@{}lrrrrrrrrrrr@{}}", r"\toprule",
+             r"& & \multicolumn{8}{c}{real, in the simulator} & \multicolumn{2}{c}{imagined (64)} \\",
+             r"\cmidrule(lr){3-10}\cmidrule(lr){11-12}",
+             r"Run & step & all (96) & " + " & ".join(f"{names[s]} ({n.get(s, '?')})" for s in subs) +
+             r" & budget & grip & success & grip \\", r"\midrule"]
+    first = True
+    for key, run in runs.items():
+        if not first:
+            lines.append(r"\midrule")
+        first = False
+        ev = run.get("evals", [])
+        if not ev:
+            lines.append(r"%s & \multicolumn{11}{l}{\pend{}: %s; %s (%s)} \\" % (
+                run["label"], tex(run["where"]), tex(run["reward"]), tex(run.get("status", ""))))
+            continue
+        for i, e in enumerate(ev):
+            cells = [run["label"] if i == 0 else "", str(e["step"]), _f(e.get("success"))]
+            cells += [_f(e.get("subsets", {}).get(s)) for s in subs]
+            cells += [_f(e.get("end_budget")), _f(e.get("grip_change_frac"))]
+            cells += ["--" if e.get(k) is None else "%.2f" % e[k]
+                      for k in ("imagined_success", "imagined_grip_change_frac")]
+            lines.append(" & ".join(cells) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines)
+
+
+def table_r3(ck):
+    """Mid-training round 3: the continued RL runs (pending until their clean evaluations are added)."""
+    r3 = ck.get("round3", {})
+    lines = [r"\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.4cm}rlrrrrr@{}}", r"\toprule",
+             r"& & & \multicolumn{3}{c}{last evaluation, clean main set (96)} & \multicolumn{2}{c}{final, clean} \\",
+             r"\cmidrule(lr){4-6}\cmidrule(lr){7-8}",
+             r"Run & from step & penalty & step & success & hold claims & main set & LIBERO-PLUS \\", r"\midrule"]
+    for run in r3.get("runs", []):
+        ev = run.get("evals", [])
+        last = ev[-1] if ev else {}
+        fin = run.get("final", {})
+        src = _clean(ck, run["from_run"], "final") if run["from"] == _final(ck, run["from_run"]) else None
+        cells = [run["label"], str(run["from"]) + ("" if src is None else " (%.2f)" % src),
+                 "yes" if run.get("penalty") else "no"]
+        if not last and not fin:
+            cells.append(r"\multicolumn{5}{c}{\pend{} (running)}")
+        else:
+            cells += [str(last["step"]) if last else "--", _f(last.get("success")),
+                      _f(last.get("claims_hold_when_empty")), _f(fin.get("main")), _f(fin.get("plus"))]
+        lines.append(" & ".join(cells) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
@@ -564,6 +687,14 @@ def macros(inloop, ck):
     m["MwClaimsLastStep"] = str(ev[-1]["step"]) if ev else r"\pend{}"
     put("MwReasonFirst", ev[0].get("reason_frac") if ev else None)
     put("MwReasonLast", ev[-1].get("reason_frac") if ev else None)
+    # round 3's clean re-measurement of M1a-when-needed's checkpoints (96) against the rebuilt in-loop evaluations
+    for s, word in ((40, "forty"), (50, "fifty"), (60, "sixty")):
+        e = next((x for x in wn.get("eval", []) if x["step"] == s), {})
+        put(f"MwInloop{word}", e.get("success"))
+        put(f"MwInloop{word}Claims", e.get("claims_hold_when_empty"))
+        h = ck.get("round3", {}).get("clean_history", {}).get("m1a_wn", {}).get(str(s), {})
+        put(f"MwHist{word}", h.get("success"))
+        put(f"MwHist{word}Claims", h.get("claims_hold_when_empty"))
     ro = [r for r in wn.get("rollout", []) if r.get("claims_hold_when_empty") is not None]
     if len(ro) >= 20:
         put("MwRollClaimsFirst", sum(r["claims_hold_when_empty"] for r in ro[:10]) / 10)
@@ -625,6 +756,7 @@ def write_tables(inloop, ck):
     os.makedirs(TAB, exist_ok=True)
     for name, body in (("plan_rl_ckpt.tex", table_ckpt(inloop, ck)), ("plan_rl_faith.tex", table_faith(inloop, ck)),
                        ("plan_clean.tex", table_clean(ck)), ("plan_clean_cats.tex", table_clean_cats(ck)),
+                       ("plan_stage1.tex", table_stage1(ck)), ("plan_r3.tex", table_r3(ck)),
                        ("plan_numbers.tex", macros(inloop, ck))):
         with open(os.path.join(TAB, name), "w") as f:
             f.write(body + "\n")
@@ -637,6 +769,7 @@ def figures_and_tables():
     style()
     fig_rl_main(inloop, ck)
     fig_wn_faith(inloop, ck)
+    fig_stage1(ck)
     write_tables(inloop, ck)
 
 

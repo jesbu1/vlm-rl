@@ -1,0 +1,49 @@
+{
+ "source": "transcribed from docs/environments/libero.md on libero-wam2 (2aa2441: v2 and the simulator control; 4e8d033: the imagination fixes)",
+ "setup": "RL from the first clone with the WAM executor (distill, wamtrust 3 cm), lr 2e-6, 16 groups x 8 per step; every 10 steps 96 real greedy episodes (two halves) and, for imagination runs, 64 imagined",
+ "subset_episodes": {"training": 28, "held_out": 12, "pro_positions": 28, "pro_objects": 14, "pro_language": 14},
+ "runs": {
+  "v2": {
+   "label": "imagination v2",
+   "where": "imagination, before the fix",
+   "reward": "old scorer + 0.05 x grip_toggle",
+   "status": "stopped at step 20 by its toggle rule (imagined grip changes 0.37 > 0.35)",
+   "evals": [
+    {"step": 0, "success": 0.49, "subsets": {"training": 0.68, "held_out": 0.58, "pro_positions": 0.36, "pro_objects": 0.29, "pro_language": 0.50},
+     "end_budget": 0.26, "grip_change_frac": 0.29, "imagined_success": 0.23, "imagined_grip_change_frac": 0.19},
+    {"step": 10, "success": 0.53, "subsets": {"training": 0.64, "held_out": 0.33, "pro_positions": 0.46, "pro_objects": 0.57, "pro_language": 0.57},
+     "end_budget": 0.29, "grip_change_frac": 0.33, "imagined_success": 0.25, "imagined_grip_change_frac": 0.27},
+    {"step": 20, "success": 0.40, "subsets": {"training": 0.57, "held_out": 0.42, "pro_positions": 0.21, "pro_objects": 0.29, "pro_language": 0.50},
+     "end_budget": 0.45, "grip_change_frac": 0.36, "imagined_success": 0.25, "imagined_grip_change_frac": 0.37}
+   ]
+  },
+  "sim": {
+   "label": "simulator control",
+   "where": "the real simulator, the WAM executing",
+   "reward": "success + 0.25 x goal progress",
+   "status": "about 27 min per step; still rising at step 20",
+   "evals": [
+    {"step": 0, "success": 0.53, "subsets": {"training": 0.61, "held_out": 0.50, "pro_positions": 0.43, "pro_objects": 0.57, "pro_language": 0.57},
+     "end_budget": 0.30, "grip_change_frac": 0.30},
+    {"step": 10, "success": 0.63, "subsets": {"training": 0.71, "held_out": 0.75, "pro_positions": 0.43, "pro_objects": 0.79, "pro_language": 0.57},
+     "end_budget": 0.28, "grip_change_frac": 0.28},
+    {"step": 20, "success": 0.64, "subsets": {"training": 0.71, "held_out": 0.42, "pro_positions": 0.64, "pro_objects": 0.71, "pro_language": 0.57},
+     "end_budget": 0.27, "grip_change_frac": 0.29}
+   ]
+  },
+  "v3a": {
+   "label": "imagination v3a",
+   "where": "imagination, fixed",
+   "reward": "the old scorer",
+   "status": "running",
+   "evals": []
+  },
+  "v3b": {
+   "label": "imagination v3b",
+   "where": "imagination, fixed",
+   "reward": "IQL value-expert scorer",
+   "status": "after v3a",
+   "evals": []
+  }
+ }
+}

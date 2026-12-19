@@ -1,0 +1,18 @@
+{
+ "source": "mid-training round 3 (docs/training/midtraining.md): approved about 80 GPU-hours, hard cap 90; one node",
+ "clean_history": {
+  "note": "round 2's M1a-when-needed checkpoints re-measured clean (main set, 96 episodes) for round 3",
+  "m1a_wn": {
+   "40": {"success": 0.88, "claims_hold_when_empty": 0.07},
+   "50": {"success": 0.93, "claims_hold_when_empty": 0.05},
+   "60": {"success": 0.89, "claims_hold_when_empty": 0.12}
+  }
+ },
+ "target": "step 180 or the plateau rule; every evaluation clean",
+ "runs": [
+  {"key": "m1a_wn_fp", "label": "M1a-when-needed + faithfulness penalty", "from": 80, "from_run": "m1a_wn",
+   "penalty": true, "evals": []},
+  {"key": "m1a_wn", "label": "M1a-when-needed", "from": 80, "from_run": "m1a_wn", "penalty": false, "evals": []},
+  {"key": "m1a", "label": "M1a", "from": 100, "from_run": "m1a", "penalty": false, "evals": []}
+ ]
+}
