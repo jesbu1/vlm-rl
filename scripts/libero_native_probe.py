@@ -45,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from libero_wam_probe import MOVES, action_align, perturb, prefer_keys  # noqa: E402
 
 REWARDS = {"wam/value_reach": (1.0, 0.005, 1.0, 1.0), "wam/value": (0.0,), "wam/obj_reach": (1.0, 1.0, 1.0),
+           "wamnf/value_reach": (1.0, 0.005, 1.0, 1.0), "wamnf/value": (0.0,),   # imagination before the grip fix
            "real/value_reach": (1.0, 0.005, 1.0, 1.0), "real/value": (0.0,), "real/obj_reach": (1.0, 1.0, 1.0),
            "action_align": (0.0,)}               # real/*: the scorers on the real outcome (their ceiling)
 TRUTHS = {"success_then_moves": (("truth_success", "truth_neg_moves"), (0.5, 1.0)),
@@ -194,8 +195,11 @@ def run_task(job):
                                                           w.H)
             r = mover.move(o, to_world(mv, eef(o)), libero_grip(mv) or None)
             rec, mover.record = (mover.record if fp_rec is None else fp_rec), None
+            if rec and a["start_grip"]:                    # the start's gripper in the first chunk's context
+                rec[0] = ({**rec[0][0], "grip": grip0}, *rec[0][1:])
+            final_inp = libero_inputs(r.obs, env, names, w.size)
             hand1, objs1, done = eef(r.obs) * 100.0, ent(), bool(mover.success)
-            errs = chunk_errors(w, rec, libero_inputs(r.obs, env, names, w.size), text)
+            errs = chunk_errors(w, rec, final_inp, text)
             o, steps, n_moves = r.obs, r.steps, 1
             fin = mover if a["finish"] == "wam" else Mover(env, text, "straight", max_steps=a["max_steps"])
             fin.grip = mover.grip
@@ -206,13 +210,23 @@ def run_task(job):
                 o, steps, n_moves = rr.obs, steps + rr.steps, n_moves + 1
                 done = bool(mover.success or fin.success)
             real[kind] = {"success": done, "moves": n_moves if done else np.inf, "hand": hand1, "objs": objs1,
-                          "move_success": bool(r.success), "chunks": len(rec), "errs": errs}
-        st0 = w.init([inp0] * len(moves), [text] * len(moves))
+                          "move_success": bool(r.success), "chunks": len(rec), "errs": errs, "rec": rec,
+                          "final": final_inp}
+        g0 = {"grip": grip0} if a["start_grip"] else {}
+        st0 = w.init([{**inp0, **g0}] * len(moves), [text] * len(moves))
         tg = np.stack([to_world(m, eef(o0)) * 100.0 for m in moves.values()])
         proj = None if a["imagine"] == "none" else a["imagine"]
+        trace = []
         end, info = imagine_moves(w, st0, tg, [libero_grip(m) for m in moves.values()],
                                   a["trust_base"] if proj else "3d", a["tol_cm"], a["max_chunks"], project=proj,
-                                  track=a["track"])
+                                  track=a["track"], trace=trace)
+        alt = None
+        if a["save"] and a["start_grip"]:                  # imagination as before the start-grip fix, for comparison
+            st_nf, trace_nf = w.init([inp0] * len(moves), [text] * len(moves)), []
+            end_nf, info_nf = imagine_moves(w, st_nf, tg, [libero_grip(m) for m in moves.values()],
+                                            a["trust_base"] if proj else "3d", a["tol_cm"], a["max_chunks"],
+                                            project=proj, track=a["track"], trace=trace_nf)
+            alt = (st_nf, trace_nf, end_nf, info_nf)
         objs0 = ent()
         ref_out = real["expert"]                           # the second truth: distance to the expert move's outcome
         for j, kind in enumerate(moves):
@@ -243,8 +257,63 @@ def run_task(job):
                 "real_chunks": rr["chunks"], "onestep_hand": rr["errs"][0], "onestep_obj": rr["errs"][1],
                 "tf_hand": rr["errs"][2], "tf_obj": rr["errs"][3],
                 "tf_imag_obj": rr["errs"][6][8:11] if rr["errs"][6] is not None else [np.nan] * 3})
+            if a["save"]:
+                rows[-1]["save"] = save_row(a["save"], f"{suite}_{tid}_{si}_{kind}.npz", w, text, st0[j], j, rr,
+                                            trace, alt)
+                if alt is not None:
+                    e2 = alt[2][j]["state"]
+                    ik2 = keys(alt[3]["success_prob"][j] >= 0.5, alt[3]["value"][j], e2[0:3], e2[8:11],
+                               e2[11:14] if np.isfinite(rr["objs"][1]).all() else np.full(3, np.nan))
+                    rows[-1]["wamnf/value_reach"], rows[-1]["wamnf/value"] = ik2["value_reach"], ik2["value"]
+                    rows[-1]["wamnf/obj_reach"] = ik2["obj_reach"]
     env.close()
     return rows
+
+
+def _seq(start, trace, j):
+    """State j's imagined transitions from ``imagine_moves``' trace: [(state before, chunk, state after)]."""
+    cur, out = start, []
+    for live, chunks, after in trace:
+        if j in live:
+            k = live.index(j)
+            out.append((cur, chunks[k], after[k]))
+            cur = after[k]
+    return out
+
+
+def _pack(prefix, seq) -> dict:
+    """Arrays of a list of (state before, chunk, state after) NativeWAM transitions (f16 latents)."""
+    if not seq:
+        return {}
+    st = lambda xs, k: np.stack([np.asarray(x[k].cpu().numpy() if hasattr(x[k], "cpu") else x[k]) for x in xs])
+    pre, nxt = [x[0] for x in seq], [x[2] for x in seq]
+    return {f"{prefix}_pre_z": st(pre, "z").astype(np.float16), f"{prefix}_pre_past": st(pre, "past"),
+            f"{prefix}_pre_state": st(pre, "state"), f"{prefix}_next_z": st(nxt, "z").astype(np.float16),
+            f"{prefix}_next_past": st(nxt, "past"), f"{prefix}_next_state": st(nxt, "state"),
+            f"{prefix}_chunks": np.stack([np.asarray(x[1], np.float32) for x in seq])}
+
+
+def save_row(out_dir, name, w, text, start, j, rr, trace, alt) -> str:
+    """One probe row's WAM states for offline scoring (``scripts/wam_value_experts.py eval``): the start, the real
+    move's chunks (each as the state before, the executed chunk padded to H, the state after) and the imagined move's
+    (``imag``; ``imagnf``: imagination before the start-grip fix)."""
+    os.makedirs(out_dir, exist_ok=True)
+    rec, final = rr["rec"], rr["final"]
+    inps = [x[0] for x in rec] + [final]
+    real = []
+    for k in range(len(rec)):
+        pre = _state(w, inps[k], (inps[k - 1], rec[k - 1][1]) if k else None, text)
+        nxt = _state(w, inps[k + 1], (inps[k], rec[k][1]), text)
+        real.append((pre, _pad(rec[k][1], w.H), nxt))
+    d = {"text": w.text(text), **_pack("start", [(start, np.zeros((w.H, 7), np.float32), start)])}
+    d = {k: v for k, v in d.items() if not k.startswith("start_next") and k != "start_chunks"}
+    d = {k.replace("start_pre", "start"): v for k, v in d.items()}
+    d.update(_pack("real", real))
+    d.update(_pack("imag", _seq(start, trace, j)))
+    if alt is not None:
+        d.update(_pack("imagnf", _seq(alt[0][j], alt[1], j)))
+    np.savez(os.path.join(out_dir, name), **d)
+    return name
 
 
 def pair_closer(rows: list[dict], key: str = "imag_obj", gaps=(0.0, 5.0, 10.0)) -> dict:
@@ -371,6 +440,11 @@ def main():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--gpus", default="0")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--save", default="", help="a dir: every row's WAM states (start, real and imagined chunks) for "
+                   "offline scoring (scripts/wam_value_experts.py eval)")
+    p.add_argument("--no-start-grip", dest="start_grip", action="store_false",
+                   help="imagination and the first real chunk's context with the gripper open at the start, as "
+                   "before the start-grip fix")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     from vlmrl.envs.libero import parse_tasks
@@ -386,7 +460,12 @@ def main():
     res.update(set=a.set, tasks=a.tasks, wam=a.wam, states=len({r["state"] for r in rows}), moves=len(rows))
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=1)
-    json.dump(rows, open(a.out.replace(".json", "_rows.json"), "w"))
+    clean = [{k: v for k, v in r.items()} for r in rows]
+    json.dump(clean, open(a.out.replace(".json", "_rows.json"), "w"), default=lambda x: x.tolist()
+              if hasattr(x, "tolist") else str(x))
+    if a.save:
+        json.dump(clean, open(os.path.join(a.save, "rows.json"), "w"), default=lambda x: x.tolist()
+                  if hasattr(x, "tolist") else str(x))
     print(json.dumps(res, indent=1))
 
 

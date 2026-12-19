@@ -124,10 +124,20 @@ class NativeWAM:
 
     # ------------------------------------------------------------------ states
     def init(self, obs: Sequence[dict], instructions: Sequence[str]) -> list[dict]:
-        """Episode states from observations (``libero_inputs`` dicts); the history is padded with the first frame."""
+        """Episode states from observations (``libero_inputs`` dicts); the history is padded with the first frame and
+        the previous chunk with still actions, its gripper the observation's ``grip`` (LIBERO's sign, +1 closed: the
+        gripper as last commanded, e.g. mid-demonstration; default open). The gripper of the previous chunk is what
+        ``imagine_moves`` holds during a move, as the real executor holds its current grip."""
         z = self.encode([o["frames"] for o in obs])
         K = self.cfg.history
-        return [{"z": zi[None].repeat(K, *[1] * zi.dim()), "past": np.tile(NATIVE_PAD, (self.H, 1)),
+
+        def past(o):
+            p = np.tile(NATIVE_PAD, (self.H, 1))
+            g = o.get("grip")
+            if g is not None and np.isfinite(g) and g != 0:
+                p[:, 6] = 1.0 if g > 0 else -1.0
+            return p
+        return [{"z": zi[None].repeat(K, *[1] * zi.dim()), "past": past(o),
                  "state": np.asarray(o["state"], np.float32), "text": self.text(t), "frame": np.asarray(o["frames"][0]),
                  "cam": o.get("cam"), "success": 0.0, "value": 0.0}
                 for zi, o, t in zip(z, obs, instructions)]
@@ -309,7 +319,7 @@ PLAN_MARGIN_CM = 0.25          # track="plan": the stop ball's slack (the trust 
 
 def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: str = "3d", tol_cm: float = 1.5,
                   max_chunks: int = 4, project: str | None = None, radius_cm: float = 3.0, seg: int | None = 8,
-                  trace: list | None = None, track: str = "world") -> tuple[list[dict], dict]:
+                  trace: list | None = None, track: str = "world", stop_first: bool = False) -> tuple[list[dict], dict]:
     """Execute one VLM move per state in imagination: the steered policy and the world mode in a closed loop, each
     chunk re-conditioned on the remaining displacement to ``targets_cm`` (N, 3; world, cm), ``grips`` (N,) LIBERO's
     sign (0: keep). ``project`` (``trust`` / ``project``): the chunks projected onto the remaining displacement as the
@@ -318,8 +328,10 @@ def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: s
     (state indices, chunks, next states). ``track``: where the loop thinks the hand is, for the remaining displacement
     and the stop: ``world`` the imagined state's hand; ``plan`` the start's hand plus the chunks' displacement under
     the OSC gain model (``steer.displacement``: the commands the real executor would issue, the world model rendering
-    their consequences). Returns the final states and per-state ``chunks`` done, ``reached`` and the last chunk's
-    ``success_prob`` / ``value``."""
+    their consequences). ``stop_first``: a target already within the tolerance gets no chunk (as the real ``Mover``
+    checks before its first chunk; otherwise imagination runs one chunk of the policy's own motion where the simulator
+    does nothing), only the grip change if the move asks for one. Returns the final states and per-state ``chunks``
+    done, ``reached`` and the last chunk's ``success_prob`` / ``value``."""
     from vlmrl.flexpi.steer import GAIN
     assert track in ("world", "plan"), track
     targets_cm = np.asarray(targets_cm, np.float64)
@@ -347,6 +359,10 @@ def imagine_moves(wam: NativeWAM, states: list[dict], targets_cm, grips, mode: s
             plan[i] += 100.0 * np.asarray(chunks[k], np.float64)[:, :3].sum(0) * GAIN
         return chunks
 
+    if stop_first and project is not None:
+        near = [i for i in live if np.linalg.norm(targets_cm[i] - hand(i)) < tol]
+        reached[near] = True
+        live = [i for i in live if i not in set(near)]
     for _ in range(max_chunks):
         if not live:
             break
@@ -424,16 +440,26 @@ class NativeWAMRuntime:
 def make_native_wam(cfg=None, checkpoint: str = "", device: str | None = None, sample_steps: int = 10,
                     policy_steps: int = 10, max_chunks: int = 4, tol_cm: float = 1.5, vlm_size: int = 256,
                     mode: str = "3d", seed: int = 0, project: str | None = None, radius_cm: float = 3.0,
-                    track: str = "world") -> "NativeLiberoWAM":
+                    track: str = "world", start_grip: bool = True, stop_first: bool = True, scorer: str = "",
+                    scorer_k: float = 0.0) -> "NativeLiberoWAM":
     """Factory for ``env=libero_wam`` (``wam="vlmrl.wam.native_wam:make_native_wam"``, ``wam_kwargs={checkpoint:
     ...}``, ``dataset_loader="vlmrl.wam.native:native_records"``): every VLM move is executed in imagination.
     ``mode`` / ``project`` / ``radius_cm`` / ``track``: ``imagine_moves``' executor (e.g. ``mode=none project=trust``:
-    the simulator's ``wamtrust`` with its default base, as ``vlmrl.flexpi.server --method wamtrust`` executes)."""
+    the simulator's ``wamtrust`` with its default base, as ``vlmrl.flexpi.server --method wamtrust`` executes).
+    ``start_grip``: an episode starts with the gripper as the start record had it (``native_records``' ``grip``), as
+    the real executor holds it; False: open (before this fix, imagination opened a closed gripper during the first
+    move); ``stop_first``: a move whose target is already within the tolerance does nothing, as in the simulator
+    (``imagine_moves``; before, imagination ran one chunk of the policy's own motion). ``scorer``: value experts
+    (``vlmrl.wam.value_experts``, ``scripts/wam_value_experts.py train``) scoring each imagined move: extras ``q`` = Q
+    of the move's last chunk (the ensemble mean minus ``scorer_k`` x its std; reward ``wam_q``), ``q_std``, ``v_end``
+    = V of the final imagined state."""
     assert checkpoint, "make_native_wam needs wam_kwargs.checkpoint"
     from vlmrl.remote import local_copy
     return NativeLiberoWAM(local_copy(checkpoint), device=device, sample_steps=sample_steps, policy_steps=policy_steps,
                            max_chunks=max_chunks, tol_cm=tol_cm, max_delta=getattr(cfg, "max_delta", 15.0),
-                           vlm_size=vlm_size, mode=mode, seed=seed, project=project, radius_cm=radius_cm, track=track)
+                           vlm_size=vlm_size, mode=mode, seed=seed, project=project, radius_cm=radius_cm, track=track,
+                           start_grip=start_grip, stop_first=stop_first, scorer=local_copy(scorer) if scorer else "",
+                           scorer_k=scorer_k)
 
 
 class NativeLiberoWAM:
@@ -446,12 +472,19 @@ class NativeLiberoWAM:
     def __init__(self, checkpoint: str, device=None, sample_steps: int = 10, policy_steps: int = 10,
                  max_chunks: int = 4, tol_cm: float = 1.5, max_delta: float = 15.0, vlm_size: int = 256,
                  mode: str = "3d", seed: int = 0, project: str | None = None, radius_cm: float = 3.0,
-                 track: str = "world"):
+                 track: str = "world", start_grip: bool = True, stop_first: bool = True, scorer: str = "",
+                 scorer_k: float = 0.0):
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
         self.wam = NativeWAM(ck, device=device, sample_steps=sample_steps, policy_steps=policy_steps, seed=seed)
         self.R = np.asarray(ck["frame"], np.float64)                     # columns: move axes in world coordinates
         self.max_chunks, self.tol, self.max_delta, self.size, self.mode = max_chunks, tol_cm, max_delta, vlm_size, mode
-        self.project, self.radius, self.track = project, radius_cm, track
+        self.project, self.radius, self.track, self.start_grip = project, radius_cm, track, start_grip
+        self.stop_first = stop_first
+        self.scorer, self.scorer_k = None, scorer_k
+        if scorer:
+            from vlmrl.wam.value_experts import ValueScorer
+            self.scorer = ValueScorer(scorer, self.wam)
+        self.record = None              # a list: every step appends its moves (start / end states, chunk trace, extras)
 
     def _image(self, frame):
         if frame.shape[0] == self.size:
@@ -460,8 +493,12 @@ class NativeLiberoWAM:
         return np.asarray(Image.fromarray(frame).resize((self.size, self.size), Image.BILINEAR))
 
     def init(self, start_states):
-        return self.wam.init([{"frames": s["frames"], "state": s["native_state"], "cam": s.get("cam")}
-                              for s in start_states], [s.get("instruction", "") for s in start_states])
+        out = self.wam.init([{"frames": s["frames"], "state": s["native_state"], "cam": s.get("cam"),
+                              "grip": s.get("grip") if self.start_grip else None}
+                             for s in start_states], [s.get("instruction", "") for s in start_states])
+        for k, (s, st) in enumerate(zip(out, start_states)):
+            s["_start"], s["_slot"] = st, k          # carried by every later state of the episode (``record``)
+        return out
 
     def render(self, states):
         return [self._image(s["frame"]) for s in states]
@@ -480,10 +517,29 @@ class NativeLiberoWAM:
         hand0 = np.stack([s["state"][NATIVE_HAND] for s in states]).astype(np.float64)
         targets = hand0 + d @ self.R.T                                   # move frame -> world, cm
         grips = np.where(np.abs(acts[:, 3]) < 1e-6, 0.0, np.where(acts[:, 3] < 0, 1.0, -1.0))   # VLM -> LIBERO sign
+        trace = [] if (self.scorer is not None or self.record is not None) else None
         end, info = imagine_moves(self.wam, list(states), targets, grips, self.mode, self.tol, self.max_chunks,
-                                  project=self.project, radius_cm=self.radius, track=self.track)
+                                  project=self.project, radius_cm=self.radius, track=self.track, trace=trace,
+                                  stop_first=self.stop_first)
         ex = [self._extras(s, h) for s, h in zip(end, hand0)]
         p = info["success_prob"]
         extras = {k: [e[k] for e in ex] for k in ex[0]} if ex else {}
         extras.update(success=p >= 0.5, success_prob=p, done=p, value=info["value"], chunks=info["chunks"])
+        if self.scorer is not None and len(states):
+            from vlmrl.wam.value_experts import GAMMA, last_chunks
+            pre, nxt, ch = last_chunks(list(states), trace)
+            moved = [i for i in range(len(states)) if pre[i] is not None]
+            q, sd = np.zeros(len(states)), np.zeros(len(states))
+            if moved:
+                q[moved], sd[moved] = self.scorer.q([pre[i] for i in moved], [nxt[i] for i in moved],
+                                                    [ch[i] for i in moved])
+            v_end = self.scorer.v(end)
+            for i in range(len(states)):           # a move without a chunk: the state's last chunk is still the
+                if pre[i] is None:                 # previous move's (or, at the start, gamma^H V of the real start)
+                    q[i], sd[i] = states[i].get("_q", (GAMMA ** self.wam.H * v_end[i], 0.0))
+                end[i] = {**end[i], "_q": (float(q[i]), float(sd[i]))}
+            extras.update(q=q - self.scorer_k * sd, q_mean=q, q_std=sd, v_end=v_end)
+        if self.record is not None:
+            self.record.append({"states": list(states), "end": end, "trace": trace, "targets": targets,
+                                "grips": grips, "actions": acts, "extras": extras})
         return end, self.render(end), extras

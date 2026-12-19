@@ -696,6 +696,25 @@ The steering interface is learnable with the simulator as the world model (0.53 
 per step); through the WAM the imagined success stays flat (training rollouts 0.29 → 0.27) while the policy learns to
 toggle the gripper and real success falls.
 
+**Two imagination bugs, fixed after the pilots: the go / no-go #2 and imagination-pilot numbers above predate them.**
+
+* *The start grip.* `NativeWAM.init` padded the previous chunk with still actions whose gripper is open, and
+  `imagine_moves` holds that gripper during a trust move (the real `Mover` holds the gripper as it is). An imagined
+  episode starting mid-grasp (about half of the demonstration starts) therefore opened the gripper during its first
+  move. Now the start records carry the gripper as last commanded (`native_records`' `grip`), `init` sets it, and the
+  probe passes the demonstration's.
+* *Moves that do nothing.* The real `Mover` does nothing when the target is already inside the trust ball. Imagination
+  ran one chunk of the policy's own motion instead, a progress the VLM could have reached with tiny moves. Now
+  `imagine_moves(stop_first=True)` runs no chunk then (the default in `make_native_wam`).
+
+The probe rerun on the fixed start grip (distill, `wamtrust` 3 cm, imagination trust-steered with the plan's stop,
+held-out tasks, 36 states x 7 commands; the same run imagines the old way as well):
+
+| | old scorer (`pref_wam_value_reach`) on imagined outcomes | on real outcomes | contact own-closer (closed loop) |
+|---|---|---|---|
+| imagination as the pilots ran it | 0.58 | 0.73 | – |
+| start grip fixed | 0.77 | 0.73 | 0.83 |
+
 ## The server and the LIBERO env
 
 `vlmrl/flexpi/server.py` runs in Flex-π's environment and serves the real simulator with Flex-π-executed moves over

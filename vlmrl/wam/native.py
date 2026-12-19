@@ -201,7 +201,11 @@ def native_records(paths, tasks=None, max_records: int | None = None, seed: int 
         out.append({"frames": frames[i], "image": frames[i][0], "native_state": ns,
                     "state": np.r_[hand, np.clip(st["fingers"][i][0] / 4.0, 0, 1)].astype(np.float32),
                     "object_offset": rel(objs[0]), "goal_offset": rel(objs[1]), "env_name": str(data.eps["env_name"][e]),
-                    "instruction": data.instruction(e), "episode": e, "t": int(st["t"][i])})
+                    "instruction": data.instruction(e), "episode": e, "t": int(st["t"][i]),
+                    "demo": int(data.eps["demo"][e]) if "demo" in data.eps else -1,
+                    # the gripper as last commanded before this row (LIBERO's sign; open at a trace's start)
+                    "grip": float(np.sign(st["actions"][i - 1, -1, 6]) or -1.0) if i > 0 and ep[i - 1] == e
+                    and np.isfinite(st["actions"][i - 1, -1, 6]) else -1.0})
     return out
 
 

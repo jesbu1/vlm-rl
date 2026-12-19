@@ -51,6 +51,21 @@ def info_reward(key: str, reduce: str = "last", scale: float = 1.0) -> RewardFn:
     return per_traj(lambda t: scale * float(red([s.result.info[key] for s in t.turns])) if t.turns else 0.0)
 
 
+def wam_q_reward(key: str = "q", invalid: float = 0.0) -> RewardFn:
+    """A WAM's learned value of where an imagined episode ends (``vlmrl.wam.native_wam.NativeLiberoWAM(scorer=...)``:
+    ``q`` = the value experts' Q of the last imagined chunk, an estimate of the discounted real return there, in
+    [0, 1]); an episode that ended on an invalid reply scores ``invalid``."""
+    def score(t):
+        if t.end_reason == "invalid":
+            return invalid
+        for turn in reversed(t.turns):
+            info = (turn.result.info or {}) if turn.result is not None else {}
+            if key in info:
+                return float(info[key])
+        return invalid
+    return per_traj(score)
+
+
 def format_penalty(coef: float = 1.0) -> RewardFn:
     """-coef * fraction of turns whose output failed to parse."""
     return per_traj(lambda t: -coef * t.num_invalid / max(1, len(t.turns)))
@@ -421,6 +436,9 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         **{k: (lambda k=k: info_reward(k, "last", 1.0))
            for k in ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err", "value")},
         "efficiency": lambda: efficiency_bonus(1.0, max_turns),
+        # LIBERO through the native WAM with value experts (vlmrl.wam.value_experts): Q of the last imagined chunk
+        "wam_q": lambda: wam_q_reward("q"),
+        "wam_v_end": lambda: wam_q_reward("v_end"),
         # minus the gripper changes beyond the first two of an episode (a pick and place needs two): with a small
         # weight, e.g. "pref_wam_value_reach+0.05*grip_toggle", a guard against toggling the gripper to game a learned
         # world model's success / value heads

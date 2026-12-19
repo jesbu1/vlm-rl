@@ -251,14 +251,16 @@ class WAMDiT(nn.Module):
         self.success_out = nn.Linear(d, 2 if cfg.value_head else 1)
 
     def forward(self, z, a, s, t_obs, t_act, text, history, past, state, hist_level=None, target=None,
-                target2d=None, codes=None, adv=None):
+                target2d=None, codes=None, adv=None, features: bool = False):
         """One denoising step. z: noisy next latent [B,C,H,W] ([B,M,C,H,W] with ``cameras`` M > 1); a: noisy move
         [B,A] ([B,L,A] with ``chunk`` L > 1); s: noisy next state [B,S]; t_obs / t_act: [B] timesteps; text [B,T];
         history [B,K,C,H,W] ([B,K,M,C,H,W]; last = current frame); past [B,P,A] ([B,P,L,A]); state [B,S]; hist_level
         [B] noise std added to the history (training augmentation; None = 0); target [B, target_dim], target2d
         [B, target2d_dim], codes [B, code_slots] long (models with those inputs; None = absent, all zeros).
         Returns v-predictions (frame, move, state) and the success logit [B] ([B, 2]: success, value logits, for models
-        with ``value_head``)."""
+        with ``value_head``); ``features``: the final normalized tokens instead [B, M * n + L + 1, d] (frame patches
+        camera after camera, the action tokens, the state token), e.g. for value readouts
+        (``vlmrl.wam.value_experts``)."""
         cfg = self.cfg
         multi = cfg.cameras > 1
         zs = z.unbind(1) if multi else (z,)
@@ -289,6 +291,8 @@ class WAMDiT(nn.Module):
         for blk in self.blocks:
             x = blk(x, c)
         x = self.norm(x)
+        if features:
+            return x
         M = len(zs)
         frames = [self.frame_out(x[:, m * n:(m + 1) * n]).view(B, g, g, p, p, C).permute(0, 5, 1, 3, 2, 4)
                   .reshape(B, C, H, W) for m in range(M)]
