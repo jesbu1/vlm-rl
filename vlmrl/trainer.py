@@ -25,7 +25,7 @@ import torch
 from vlmrl import algo
 from vlmrl.envs.base import EnvBundle
 from vlmrl.policy import HFPolicy
-from vlmrl.rewards import build_reward
+from vlmrl.rewards import build_reward, hold_claim
 from vlmrl.rollout import RolloutTask, context_view, final_answer, rollout, rollout_pooled, to_samples
 
 
@@ -125,9 +125,7 @@ class TrainConfig:
     save_every: int = 50
     resume: bool = True                                 # continue from out_dir/resume/state.pt if it exists
     resume_every: int = 1                               # steps between resume checkpoints (0 = off)
-    stop_file: str = ""                                 # if this file appears, end cleanly after the current step:
-                                                        # resume state and a checkpoint saved (dataset SFT: its
-                                                        # resume state), wandb finished
+    stop_file: str = ""                                 # once it exists, end after this step (resume state, ckpt)
     log_samples_every: int = 5
     samples_per_log: int = 4                            # episodes (transcript + video) per train/eval sample dump
     video_format: str = "mp4"                           # episode media: mp4 (H.264, wandb video player) | gif
@@ -300,36 +298,32 @@ def goal_estimate_error(trajs, interface, prefix: str, per_task: bool = True) ->
     return m
 
 
-_CLAIMS_HOLD = re.compile(r"\b(closed on the|held between|holding the|still holding)\b", re.IGNORECASE)
-
-
 def rationale_faithfulness(trajs, interface, prefix: str, min_chars: int = 10) -> dict:
     """For replies that reason before the move (``reason=motion``, or ``when_needed``'s replies that do: at least
     ``min_chars`` before the move) on observations with scene facts: does the rationale say the gripper holds
     something when it does? ``{prefix}/claims_hold_when_empty`` (the share of turns with nothing held whose reply
-    claims a hold: a missed grasp narrated as a success), ``{prefix}/denies_hold_when_held`` (held, but not said) and
-    ``{prefix}/hold_turns`` / ``empty_turns``. ``{}`` otherwise."""
+    claims a hold: a missed grasp narrated as a success), ``{prefix}/denies_hold_when_held`` (held, but not said),
+    ``{prefix}/contradicting_turns`` (both kinds per episode: what ``faithfulness_penalty`` charges) and
+    ``{prefix}/hold_turns`` / ``empty_turns``. ``{}`` otherwise. The per-turn check is ``rewards.hold_claim``."""
     reason = getattr(interface, "reason", None)
     if reason not in ("motion", "when_needed"):
         return {}
     empty_claims, empty, held_missed, held = 0, 0, 0, 0
     for t in trajs:
         for turn in t.turns:
-            facts = ((turn.obs.extras or {}).get("facts") if turn.obs is not None else None) or None
-            if facts is None or not turn.response:
+            c = hold_claim(turn, reason, min_chars)
+            if c is None:
                 continue
-            if reason == "when_needed" and len(turn.response[:max(0, turn.response.rfind("{"))].strip()) < min_chars:
-                continue                                      # a bare move: nothing claimed
-            claims = bool(_CLAIMS_HOLD.search(turn.response))
-            if facts.get("held") is None:
+            if not c[0]:
                 empty += 1
-                empty_claims += claims
+                empty_claims += c[1]
             else:
                 held += 1
-                held_missed += not claims
+                held_missed += not c[1]
     if not (empty or held):
         return {}
-    out = {f"{prefix}/empty_turns": float(empty), f"{prefix}/hold_turns": float(held)}
+    out = {f"{prefix}/empty_turns": float(empty), f"{prefix}/hold_turns": float(held),
+           f"{prefix}/contradicting_turns": (empty_claims + held_missed) / max(1, len(trajs))}
     if empty:
         out[f"{prefix}/claims_hold_when_empty"] = empty_claims / empty
     if held:
@@ -420,7 +414,8 @@ class Trainer:
         else:
             self.generator = self.policy
         from vlmrl.rewards import bind_reward
-        bind_reward(self.reward_fn, generator=self.generator)   # a VLM judge reward uses the rollout server
+        # a VLM judge reward uses the rollout server, the faithfulness penalty the interface's reasoning mode
+        bind_reward(self.reward_fn, generator=self.generator, interface=self.bundle.interface)
         self.wandb = None
         # the standard WANDB_ENTITY / WANDB_PROJECT environment variables win over the config, so the same sweep files
         # log to anyone's own wandb (a sweep's wandb_entity is only a default)

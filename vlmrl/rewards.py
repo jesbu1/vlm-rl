@@ -71,6 +71,54 @@ def combine(*terms: tuple[RewardFn, float]) -> RewardFn:
     return fn
 
 
+# ----------------------------------------------------------------------------- the rationale's faithfulness
+
+# a rationale that says the gripper holds something (LIBERO mid-training's rationales, vlmrl.midtrain.reasoning)
+CLAIMS_HOLD = re.compile(r"\b(closed on the|held between|holding the|still holding)\b", re.IGNORECASE)
+
+
+def hold_claim(turn, reason: str | None, min_chars: int = 10) -> tuple[bool, bool] | None:
+    """One turn's hold check, for replies that reason before the move (``reason=motion``; ``when_needed``'s replies
+    with at least ``min_chars`` before the move) on observations with scene facts: ``(held, claims a hold)``, the
+    simulator's fact and the rationale's claim. None when nothing is checked (an interface that does not reason, no
+    facts, no reply, a bare move). ``vlmrl.trainer.rationale_faithfulness`` counts these; ``FaithfulnessPenalty``
+    charges the contradictions."""
+    if reason not in ("motion", "when_needed"):
+        return None
+    facts = ((turn.obs.extras or {}).get("facts") if turn.obs is not None else None) or None
+    if facts is None or not turn.response:
+        return None
+    if reason == "when_needed" and len(turn.response[:max(0, turn.response.rfind("{"))].strip()) < min_chars:
+        return None                                       # a bare move: nothing claimed
+    return facts.get("held") is not None, bool(CLAIMS_HOLD.search(turn.response))
+
+
+def contradicting_turns(t: Trajectory, reason: str | None, min_chars: int = 10) -> int:
+    """The turns whose rationale contradicts the simulator: a hold claimed with nothing held, or denied while held."""
+    return sum(1 for turn in t.turns if (c := hold_claim(turn, reason, min_chars)) is not None and c[0] != c[1])
+
+
+class FaithfulnessPenalty:
+    """``-per_turn`` for every turn whose rationale contradicts the simulator's facts (it claims a hold while the
+    gripper is empty, or denies one while holding; ``hold_claim``), at most ``-cap`` per episode (the default, -0.25,
+    equals LIBERO's whole goal-progress term). Success alone lets RL grow wrong but harmless claims. The check needs
+    the interface's reasoning mode: the trainer binds it (``bind_reward(fn, interface=...)``)."""
+
+    def __init__(self, per_turn: float = 0.05, cap: float = 0.25, min_chars: int = 10):
+        self.per_turn, self.cap, self.min_chars = per_turn, cap, min_chars
+        self.reason, self.bound = None, False
+
+    def bind(self, interface=None, **_):
+        if interface is not None:
+            self.reason, self.bound = getattr(interface, "reason", None), True
+
+    def __call__(self, groups):
+        if not self.bound:
+            raise RuntimeError("FaithfulnessPenalty is not bound to an interface (bind_reward(fn, interface=...))")
+        return [[-min(self.cap, self.per_turn * contradicting_turns(t, self.reason, self.min_chars)) for t in g]
+                for g in groups]
+
+
 # ----------------------------------------------------------------------------- preferences
 
 class PreferenceModel(Protocol):
@@ -385,8 +433,11 @@ def _judges():
 
 
 def bind_reward(fn, **ctx) -> None:
-    """Hand runtime objects (``generator=`` the trainer's rollout server) to every reward part that needs them (a
-    VLM judge), through ``combine`` and ``preference_reward``."""
+    """Hand runtime objects (``generator=`` the trainer's rollout server, ``interface=`` its env's interface) to every
+    reward part that needs them (a VLM judge, ``FaithfulnessPenalty``), through ``combine`` and
+    ``preference_reward``."""
+    if hasattr(fn, "bind"):
+        fn.bind(**ctx)
     model = getattr(fn, "model", None)
     if model is not None and hasattr(model, "bind"):
         model.bind(**ctx)
@@ -419,6 +470,9 @@ def build_reward(spec: str, max_turns: int = 1) -> RewardFn:
         **{k: (lambda k=k: info_reward(k, "last", 1.0))
            for k in ("demo_sim", "demo_patch", "goal_sim", "neg_depth_err", "value")},
         "efficiency": lambda: efficiency_bonus(1.0, max_turns),
+        # LIBERO with reasoning and scene facts: -0.05 per turn whose rationale contradicts whether the gripper holds
+        # anything, at most -0.25 per episode (FaithfulnessPenalty; e.g. success+0.25*goal_progress+faithfulness_penalty)
+        "faithfulness_penalty": lambda: FaithfulnessPenalty(),
         # preference pipeline driven by a privileged-state oracle: prefers lower final distance, then success
         "pref_oracle_dist": lambda: preference_reward(ScoreFnPreference(
             lambda t: (2.0 * t.success - (t.turns[-1].result.info["dist"] if t.turns else 0.0)), tau=0.2)),

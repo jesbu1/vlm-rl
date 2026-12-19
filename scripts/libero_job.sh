@@ -5,9 +5,11 @@
 #   scripts/libero_job.sh <out dir> <sets> <tag>=<adapter|base> ...
 #
 # sets (comma-separated): main (192 episodes: training tasks, held out, LIBERO-PRO positions / objects / language),
-# plus (96 LIBERO-PLUS episodes, two halves), main_R (the main set rendered in the visual domain R). An adapter is a
-# local dir or an s3:// prefix; "base" evaluates the base model. Per run: <out>/<tag>_<set>/metrics.jsonl, summarized
-# by scripts/libero_eval_summary.py.
+# main96 (96 of them, the episodes of an RL run's evaluation every 10 steps: eval_episodes=96), plus (96 LIBERO-PLUS
+# episodes, two halves), main_R (the main set rendered in the visual domain R). An adapter is a local dir or an s3://
+# prefix; "base" evaluates the base model. Per run: <out>/<tag>_<set>/metrics.jsonl, summarized by
+# scripts/libero_eval_summary.py. The server holds WORKERS x 2 task envs: 24 or more for the 48 tasks of a set, else
+# workers swap envs mid-episode (vlmrl/flexpi/server.py) and a rebuilt env does not reproduce the episode's state.
 # Env: GPU (vLLM + trainer, default 0), RENDER_GPUS (default 1), WORKERS (30), PORT (8795), VLLM_PORT (8011) or
 #      PORT_BASE (PORT_BASE and PORT_BASE + 1: jobs sharing a host need their own),
 #      MODEL (Qwen/Qwen3.5-4B), REASON (env_kwargs.reason, default none), MAX_NEW (max_new_tokens; 256 with a
@@ -88,6 +90,8 @@ for set in ${SETS//,/ }; do
   case $set in
     main)   start_server "$LIBERO_PRO" S "$OUT/server_main.log"
             for ta in "$@"; do vlm_eval "${ta%%=*}" "${ta#*=}" main 192 "" S; done; stop_server ;;
+    main96) start_server "$LIBERO_PRO" S "$OUT/server_main96.log"
+            for ta in "$@"; do vlm_eval "${ta%%=*}" "${ta#*=}" main96 96 "" S; done; stop_server ;;
     main_R) start_server "$LIBERO_PRO" R "$OUT/server_main_R.log"
             for ta in "$@"; do vlm_eval "${ta%%=*}" "${ta#*=}" main_R 192 "" R; done; stop_server ;;
     plus)   start_server "$LIBERO_PLUS" S "$OUT/server_plus.log"

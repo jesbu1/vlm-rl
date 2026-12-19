@@ -599,6 +599,42 @@ def test_when_needed_reasons_from_the_facts_at_decision_points():
     assert m["rollout/empty_turns"] == 1.0 and m["rollout/claims_hold_when_empty"] == 1.0
 
 
+def test_faithfulness_penalty_charges_contradicting_rationales():
+    """``faithfulness_penalty``: -0.05 per turn whose rationale contradicts the facts (a hold claimed while empty,
+    denied while held), at most -0.25 per episode; bare moves (``when_needed``) and non-reasoning interfaces cost
+    nothing; it agrees with the metric's count and needs the trainer's interface binding."""
+    from vlmrl.rewards import FaithfulnessPenalty, bind_reward, build_reward
+    from vlmrl.trainer import rationale_faithfulness
+    from vlmrl.types import Trajectory, Turn
+    empty = Obs(image=None, state=None, extras={"facts": pick_place_facts([0, 0, 10], BOWL, PLATE)})
+    held = Obs(image=None, state=None, extras={"facts": pick_place_facts([0, 0, 10], [0, 0, 8], PLATE, held=True)})
+    res = StepResult(obs=empty, reward=1.0, terminated=True, info={"goal_progress": 0.4, "success": True})
+    claim = "The gripper is closed on the bowl, off the table. Carry it.\n{}"
+    plain = "The gripper is open and empty; the bowl is ahead.\n{}"
+
+    def traj(*turns):
+        return Trajectory(group_id=0, start_state={}, turns=[Turn(obs=o, response=r, action=None, result=res)
+                                                             for o, r in turns])
+    lies = traj((empty, claim), (empty, plain), (held, plain), (held, claim), (empty, "{}"))   # 2 contradictions
+    honest = traj((empty, plain), (held, claim))
+    many = traj(*[(empty, claim)] * 7)                                                          # 7: capped
+    wn = LiberoTextInterface(reason="when_needed")
+    fn = build_reward("success+0.25*goal_progress+faithfulness_penalty")
+    with pytest.raises(RuntimeError):
+        fn([[lies]])                                                    # unbound: no reasoning mode known
+    bind_reward(fn, generator=None, interface=wn)
+    (a, b, c), = fn([[lies, honest, many]])
+    assert np.isclose(a, 1.0 + 0.1 - 0.10) and np.isclose(b, 1.1) and np.isclose(c, 1.1 - 0.25)
+    m = rationale_faithfulness([lies], wn, "rollout")
+    assert m["rollout/contradicting_turns"] == 2.0 and m["rollout/claims_hold_when_empty"] == 0.5
+    mo = FaithfulnessPenalty()
+    bind_reward(mo, interface=LiberoTextInterface(reason="motion"))
+    assert np.isclose(mo([[lies]])[0][0], -0.10)                       # "{}" claims nothing, empty: no contradiction
+    off = FaithfulnessPenalty()
+    bind_reward(off, interface=LiberoTextInterface())                  # answer only: nothing is checked
+    assert off([[lies, many]]) == [[0.0, 0.0]]
+
+
 def test_null_env_refuses_rollouts():
     from vlmrl.trainer import make_env_bundle
     b = make_env_bundle("none", {})
