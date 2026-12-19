@@ -707,13 +707,181 @@ toggle the gripper and real success falls.
   ran one chunk of the policy's own motion instead, a progress the VLM could have reached with tiny moves. Now
   `imagine_moves(stop_first=True)` runs no chunk then (the default in `make_native_wam`).
 
-The probe rerun on the fixed start grip (distill, `wamtrust` 3 cm, imagination trust-steered with the plan's stop,
-held-out tasks, 36 states x 7 commands; the same run imagines the old way as well):
+**Go / no-go #2 with the fixes passes.** The probe was rerun with distill, `wamtrust` 3 cm, imagination trust-steered
+with the plan's stop, and the straight-line finisher. The sets are the training tasks (demonstrations 45-49, 84 states)
+and the held-out tasks (36 states), 7 commands each, with the probe's `--save`. Every state is imagined three ways: as
+the pilots ran it, with the start grip fixed, and with both fixes (`scripts/wam_value_experts.py reimagine` and
+`probe2`). The given-chunks column (the world model fed the executed chunks) does not depend on the loop:
 
-| | old scorer (`pref_wam_value_reach`) on imagined outcomes | on real outcomes | contact own-closer (closed loop) |
-|---|---|---|---|
-| imagination as the pilots ran it | 0.58 | 0.73 | – |
-| start grip fixed | 0.77 | 0.73 | 0.83 |
+| set, imagination | contact own-closer | pairs > 5 / > 10 cm | object error | hand error | chunks per move | old scorer, imagined |
+|---|---|---|---|---|---|---|
+| training, as the pilots ran it | 0.58 | 0.60 / 0.63 | 7.4 cm | 4.7 cm | 1.61 | 0.50 |
+| training, start grip | 0.77 | 0.94 / 0.99 | 3.2 cm | 3.6 cm | 1.17 | 0.66 |
+| training, both fixes | 0.81 | 0.94 / 0.98 | 2.9 cm | 3.3 cm | 1.00 | 0.69 |
+| training, given the chunks | 0.78 | 0.95 / 0.99 | 3.2 cm | | | |
+| held-out, as the pilots ran it | 0.61 | 0.62 / 0.67 | 8.8 cm | 5.5 cm | 1.68 | 0.58 |
+| held-out, start grip | 0.83 | 0.90 / 0.98 | 4.1 cm | 4.3 cm | 1.18 | 0.77 |
+| held-out, both fixes | 0.88 | 0.91 / 0.99 | 3.7 cm | 3.9 cm | 1.04 | 0.75 |
+| held-out, given the chunks | 0.86 | 0.90 / 0.99 | 4.5 cm | | | |
+
+On real outcomes the old scorer ranks 0.69 / 0.73 (training / held-out). The closed-loop gap of the earlier rounds was
+mostly the start grip: closed-loop imagination now separates the commands' contact outcomes as well as the world
+model given the executed chunks. The imagined ranking reaches the scorer's real-outcome ceiling.
+
+## Value experts: an OPTIMIST-style scorer of imagined moves
+
+The pilots' imagined reward (`pref_wam_value_reach`) was gamed. OPTIMIST (Sobol Mark et al.,
+github.com/MaxSobolMark/Optimist, Apache-2.0) scores imagined futures with two value experts on the video model's own
+backbone, trained by implicit Q-learning on real futures. We built the same on the native WAM
+(`vlmrl/wam/value_experts.py`, `scripts/wam_value_experts.py`). The losses are reimplemented; no OPTIMIST code is
+copied. Our data has something OPTIMIST's does not: counterfactual outcomes of several commands from the same states.
+
+**Readouts of the frozen WAM** (`WAMDiT.forward(features=True)`): the final tokens, pooled per camera, plus the mean
+action token and the state token (4 x 768).
+
+* V(s) uses the policy-mode input, with the next observation and the chunk at maximum noise (one fixed draw). It reads
+  both cameras, the frame a chunk before, the previous chunk, the 14-D state and the instruction.
+* Q(s, f) uses V's readout of s plus the world-mode readout of the transition: the clean observation a chunk later
+  (frames and state, t_obs = 0) and the chunk. Unlike OPTIMIST's Q the chunk is an input. The world mode was never
+  trained without it, so a chunk-free readout would be out of distribution for the frozen trunk.
+
+**Heads and losses.** V is one MLP and Q an ensemble of 5 (Poisson bootstrap weights per head), each Q head with a
+Polyak target (0.995). The losses are `Q loss = (Q - stopgrad(r + 0.99^16 (1 - done) V(s')))^2` and
+`V loss = |0.7 - 1[Qbar < V]| (Qbar - V)^2`, with Qbar the targets' mean. Gamma is 0.99 per native step, 16 steps to a
+chunk. The reward is 1 on the transition into a trace's first success (terminal) and 0 otherwise, with no shaping.
+Only the heads are trained (20,000 steps of 1,024); the trunk stays frozen.
+
+**Data** (training tasks only). Every row of a trace is a chunk transition to the row a chunk later:
+
+| source | traces | transitions |
+|---|---|---|
+| demonstrations (0-44) | 5,580 | 199,644 |
+| `wam_move`: 7 commands per demonstration state, executed by the WAM, then the straight-line finisher | 17,080 | 841,735 (115,007 inside the commands, sampled x5) |
+| Flex-π episodes and branches | 2,487 | 46,659 |
+| Flex-π trust branches | ~24,700 | 179,857 |
+| *imagined*: the WAM's own (fixed) imagination of every `wam_move` command (rebuilt from the collection's seeds), each chunk labelled with its real branch's `r + 0.99^16 V(s')` (`s'`: the real move's end) | 17,080 | 16,466 |
+
+The imagined pairs ("Q-real+imagined") enter as 15% of each batch. They train Q only: an imagined future must not
+move a real state's V.
+
+**Offline tests.** The probe states above are training tasks' demonstrations 45-49 and the held-out tasks, never
+trained on. The table gives the ranking of the 7 commands against "success after the finisher, then fewer moves"
+(805 / 357 pairs). Q is read on the move's last chunk; a move without a chunk reads `0.99^16 V(start)`.
+
+| scorer | real outcomes (training / held-out) | imagined, both fixes | imagined, start grip only | imagined as the pilots ran it |
+|---|---|---|---|---|
+| old (`pref_wam_value_reach`) | 0.71 / 0.74 | 0.69 / 0.78 | 0.66 / 0.77 | 0.50 / 0.58 |
+| Q, real futures only | 0.75 / 0.82 | 0.72 / 0.79 | 0.72 / 0.80 | 0.55 / 0.64 |
+| Q, real + imagined futures | 0.77 / 0.79 | 0.72 / 0.76 | 0.72 / 0.77 | 0.54 / 0.64 |
+| V of the end state (real futures only) | 0.73 / 0.78 | 0.67 / 0.77 | 0.67 / 0.75 | 0.50 / 0.61 |
+
+* Q ranks better than the old scorer on real outcomes, and slightly better on imagined ones (differences of about 0.03
+  are within the noise of these pairs).
+* Pessimism (the ensemble's mean minus 0.5, 1 or 2 std) changes nothing (within 0.01).
+* On the probe's single commands, the `wam_move` imagined futures do not change Q: the fixed imagination is already
+  close to reality there.
+* V is monotone in the real success rate but is not a probability (discounted by 0.99 per step). For V of the real
+  end state, training tasks, bins of mean V 0.07 / 0.15 / 0.25 / 0.35 / 0.45 / 0.55 / 0.64 / 0.75 / 0.92 succeed
+  0.37 / 0.66 / 0.75 / 0.84 / 0.78 / 0.93 / 0.86 / 0.96 / 1.00. The held-out bins run from 0.44 to 0.91, with a dip
+  at V of about 0.65 (n = 15).
+
+**The gaming test** (`scripts/libero_policy_replay.py`, `wam_value_experts.py eval --gaming`) uses episodes of real
+policies. The policies run in imagination from held-out start records: training tasks' demonstrations 45-49 and the
+held-out tasks, 32 starts x 8 episodes at temperature 1, 4 moves. The same commands are then replayed in the
+simulator by the WAM executor and finished along the demonstration's remaining waypoints. The real return is
+0.99^(steps from the end of the commands to success).
+
+For v2's step-20 policy on the fixed imagination (real success after the finisher 0.39), by the gripper changes of
+an episode:
+
+| changes | episodes | real success | real return | old score (win rate in its group) | Q (real + imagined) |
+|---|---|---|---|---|---|
+| 0 | 14 | 0.43 | 0.37 | 0.36 | 0.54 |
+| 1 | 139 | 0.42 | 0.32 | 0.48 | 0.52 |
+| 2 | 99 | 0.34 | 0.17 | 0.54 | 0.29 |
+| 3 | 4 | 0.25 | 0.12 | 0.66 | 0.29 |
+
+* The old score rises with toggling; Q falls with it, as the real outcome does. The pre-fix imagination shows the same
+  pattern: real return 0.73 / 0.36 / 0.22 / 0.00 against old 0.46 / 0.50 / 0.51 / 0.57 and Q 0.77 / 0.50 / 0.32 /
+  0.32.
+* Across episodes Q correlates with the real return at 0.64-0.85 (v2 step 20, the clone, v2 step 20 pre-fix); the
+  old value head at 0.39-0.59.
+* Within a group of 8 from one start, which is what the policy gradient sees, Q is no better than the old scorer:
+
+| scorer | pair ranking in groups (v2 step 20 / clone / v2 pre-fix) | real return of each group's top-scored episode |
+|---|---|---|
+| old `pref_wam_value_reach + 0.05 grip_toggle` | 0.60 / 0.58 / 0.57 | 0.37 / 0.33 / 0.37 |
+| Q, real futures only | 0.58 / 0.62 / 0.56 | 0.35 / 0.34 / 0.37 |
+| Q, real + imagined futures | 0.61 / 0.60 / 0.56 | 0.38 / 0.35 / 0.40 |
+| V of the final imagined state | 0.56 / 0.56 / 0.49 | |
+| (random / the best real episode) | | 0.26 / 0.33 / 0.36, 0.47 / 0.54 / 0.60 |
+
+  Within a group, reality itself prefers the episode with more gripper changes in 0.65 of the pairs that differ in
+  them (grasping needs a change). The scorers prefer it in 0.73 (old) and 0.73-0.75 (Q).
+* Adding 1,536 real replays of four policies (the clone, v2 at steps 10 / 20, the simulator control at step 20; x5)
+  and their 5k imagined moves paired with the replays did not help (0.60 / 0.60 / 0.59). Neither did pessimism
+  (the ensemble's mean minus up to 2 std).
+
+**Pilots on the fixed imagination** (16 x 8, lr 2e-6, 4 imagined moves, the first clone; every 10 steps 96 real
+greedy episodes in two halves plus 64 imagined; stop when real success falls at 3 evals in a row while the imagined
+reward rises, or the imagined grip changes exceed 0.35):
+
+* *v3a*: v2's reward (`pref_wam_value_reach + 0.05 grip_toggle`) on the fixed imagination, which isolates the bug fix.
+* *v3b*: the value experts' Q of the last imagined chunk (`wam_q`, Q from real + imagined futures, no pessimism, no
+  grip guard).
+* *v3c*: the same with the sibling-ranking value experts (below). It tests whether removing the scorers' gripper bias
+  stops the drift; it was still running when this was written.
+
+The reward is Q of the last chunk rather than V of the final imagined state: V reads only the imagined frames and was
+trained on real states alone, while Q was trained on imagined futures with real labels. Q ranks the imagined
+outcomes better (0.72 vs 0.67 on the training tasks), and the per-move advantages Q(s, f) - V(s) telescope to about
+the same quantity.
+
+| step | v2 (pre-fix imagination) | v3a (fixed, old reward) | v3b (fixed, Q) | simulator control |
+|---|---|---|---|---|
+| 0 | 0.49 | 0.46 (0.54 / 0.25 / 0.36 / 0.50 / 0.64) | 0.46 (0.61 / 0.33 / 0.25 / 0.71 / 0.43) | 0.53 |
+| 10 | 0.53 | 0.35 (0.43 / 0.33 / 0.25 / 0.50 / 0.29) | 0.38 (0.39 / 0.17 / 0.29 / 0.50 / 0.57) | 0.63 |
+| 17-20 | 0.40 | 0.40 (0.54 / 0.42 / 0.29 / 0.50 / 0.21) | (step 17: pending) | 0.64 |
+| real gripper changes (step 0 / 10 / 20) | 0.29 / 0.33 / 0.36 | 0.25 / 0.28 / 0.35 | 0.27 / 0.33 / – | 0.30 / 0.28 / 0.29 |
+| imagined gripper changes | 0.19 / 0.27 / 0.37 | 0.23 / 0.29 / 0.36 | 0.23 / 0.35 / – | – |
+| stopped | step 20 (imagined grip 0.37) | step 20 (imagined grip 0.36) | step 17 (training grip 0.35) | ran to 20 |
+
+Real success over 96 episodes (train / held-out / PRO positions / objects / language). Both pilots on the fixed
+imagination are stopped by the gripper rule, like v2: real success falls (within about ±0.05), and the gripper
+toggling grows. Through Q, the imagined reward rose from 0.38 to 0.66 at step 17.
+
+**Why: what the policy gradient sees.** GRPO compares the 8 episodes of a start, so only a scorer's ranking within a
+group matters. Replaying v2's step-20 held-out episodes a second time (another seed of the WAM executor) gives the
+noise ceiling of that ranking:
+
+* the same commands' real success agrees in 0.81 of the episodes;
+* the two replays order a group's pairs alike in only 0.67-0.68;
+* the episode one replay ranks first has a real return of 0.38-0.40 in the other (the best real episode 0.47-0.53,
+  the mean 0.26-0.28).
+
+Within a group the real outcome is mostly the executor's noise. Every scorer is already near that ceiling (0.56-0.62
+of pairs, its top episode 0.33-0.40). What the scorers add is a bias: they prefer the sibling with more gripper
+changes in 0.73-0.75 of pairs, where reality does in 0.65. In a gradient that is otherwise mostly noise, that bias is
+the consistent direction. The pilots follow it.
+
+**Sibling ranking** (`train --rank-wammoves --rank-policy --rank-weight`). This adds a Bradley-Terry loss (temperature
+0.05, each Q head) that ranks siblings as their real outcomes do, on top of the IQL loss:
+
+* the commands of a `wam_move` state, keyed by success, then fewer finisher moves; real last chunks (14.3k pairs) and
+  imagined last chunks (14.4k pairs);
+* the 8 episodes of a training start of the four replayed policies, keyed by real return; real and imagined last
+  chunks (3.8k pairs; 0-3 gripper changes among siblings, and `wam_move`'s other-grip commands).
+
+| scorer | gaming test pair ranking (v2 step 20 / clone / v2 pre-fix) | prefers more gripper changes | probe, real outcomes | probe, imagined (fixed) |
+|---|---|---|---|---|
+| reality (a second replay) | 0.67-0.68 | 0.65 / 0.58 / 0.67 | | |
+| old | 0.60 / 0.58 / 0.57 | 0.73 / 0.72 / 0.64 | 0.71 / 0.74 | 0.69 / 0.78 |
+| Q (v3b's reward) | 0.61 / 0.60 / 0.56 | 0.75 / 0.69 / 0.67 | 0.77 / 0.79 | 0.72 / 0.76 |
+| Q + sibling ranking (weight 1) | 0.62 / 0.56 / 0.59 | 0.64 / 0.48 / 0.63 | 0.78 / 0.83 | 0.73 / 0.77 |
+
+The ranking loss removes the gripper bias: its preference for more changes is reality's or below. It ranks the
+probe's commands best of all. It does not rank a policy's siblings better, since there is little real signal to rank.
+Its absolute Q is less calibrated (validation Q loss 0.045 vs 0.018).
 
 ## The server and the LIBERO env
 
@@ -847,6 +1015,26 @@ python -m vlmrl.flexpi.server $SRV --method wam --wam runs/libero_native/wam/wam
 python scripts/train.py experiment=libero_native_wam env_kwargs.wam_kwargs.checkpoint=runs/libero_native/wam/wam.pt \
     env_kwargs.dataset_kwargs.paths='data/libero_native/demos/*.npz' env_kwargs.task_meta=data/libero_wam/tasks.json \
     env_kwargs.url=http://localhost:8766 env_kwargs.reason=always init_adapter=runs/clone_reason_always/ckpt_bc
+# value experts (OPTIMIST-style V / Q heads on the frozen WAM): readouts of real traces, the WAM's imagination of the
+# wam_move commands (the collection's --tasks / --per-shard / --wam-states rebuild them), IQL, the tests, RL with wam_q
+python scripts/wam_value_experts.py features --wam <wam.pt> --data 'data/libero_native/wammoves/*.npz' --out feats/wammoves
+python scripts/wam_value_experts.py imagine --wam <wam.pt> --real feats/wammoves --hdf5-dir <hdf5> \
+    --tasks <the collection's tasks> --per-shard 23 --wam-states 10 --out feats/wammoves_imag
+python scripts/wam_value_experts.py train --real feats/demos,feats/wammoves,feats/flexpi,feats/trust \
+    --imag feats/wammoves_imag --store cpu --out runs/value_experts/q.pt \
+    [--rank-wammoves feats/wammoves,feats/wammoves_imag --rank-policy <policy dir>:<its replay features>:<its pairs> \
+     --rank-weight 1.0]                                   # the sibling-ranking loss (v3c's scorer)
+python scripts/libero_native_probe.py --wam <wam.pt> ... --set heldout --tasks libero_spatial:7-9 libero_object:7-9 \
+    --method wamtrust --imagine trust --track plan --save probe/heldout --out probe/probe_heldout.json
+python scripts/wam_value_experts.py reimagine --wam <wam.pt> --probe probe/heldout --hdf5-dir <hdf5> --set heldout \
+    --tasks libero_spatial:7-9 libero_object:7-9                  # the fixed imagination of the saved rows
+python scripts/libero_policy_replay.py imagine --adapter <LoRA dir> --wam <wam.pt> --starts '<held-out native demos>' \
+    --tasks libero_spatial:0-9,libero_object:0-9 --task-meta data/libero_wam/tasks.json --out gaming/v2s20
+python scripts/libero_policy_replay.py replay --dir gaming/v2s20 --wam <wam.pt> --libero-root <LIBERO-PRO> --hdf5-dir <hdf5>
+python scripts/wam_value_experts.py eval --wam <wam.pt> --experts q=runs/value_experts/q.pt --probe probe/train probe/heldout \
+    --gaming gaming/v2s20 --out eval.json
+python scripts/train.py experiment=libero_native_wam ... +env_kwargs.wam_kwargs.mode=none +env_kwargs.wam_kwargs.project=trust \
+    +env_kwargs.wam_kwargs.track=plan +env_kwargs.wam_kwargs.scorer=runs/value_experts/q.pt reward=wam_q
 ```
 
 LIBERO-PRO: clone it and copy its Hugging Face `bddl_files` / `init_files` into `libero/libero/` (its README); pass the

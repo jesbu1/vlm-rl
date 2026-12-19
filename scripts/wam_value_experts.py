@@ -656,6 +656,127 @@ class FeatureSet:
                 "mc": T(r["mc"][k]), "disc": torch.full_like(rew, GAMMA ** 16)}
 
 
+def _last_tr_row(m, f0, k_end):
+    """The real transition that ends a command at row ``f0 + k_end`` (the last whole chunk before it, before the
+    trace's success), or None (the command did nothing)."""
+    R = int(m["R"])
+    r = f0 + max(k_end - R, 0)
+    while r >= f0 and not m["tr_ok"][r]:
+        r -= 1
+    return r if k_end > 0 and r >= f0 else None
+
+
+def sibling_sets(a) -> list:
+    """Groups of siblings (futures from the same state) with a real ordering, for the ranking loss: each set is
+    (fv [N, F], fw [N, F], key [N] (larger is better), group [N], name). ``wam_move``: the 7 commands of a state, keyed
+    by success after the finisher, then fewer finisher moves, on the real last chunk of each command and on its own
+    imagined last chunk; policy replays: the 8 episodes of a start, keyed by the real return, on the real last chunk
+    and on the imagined last chunk."""
+    out = []
+    if a.rank_wammoves:
+        real, imag = a.rank_wammoves.split(",")
+        m = dict(np.load(os.path.join(real, "meta.npz"), allow_pickle=False))
+        fv_m, fw_m = np.load(os.path.join(real, "fv.npy"), mmap_mode="r"), np.load(os.path.join(real, "fw.npy"),
+                                                                                  mmap_mode="r")
+        t_row = m["t"]
+        keys, groups, rows = {}, {}, {}
+        for e in range(len(m["ep_first"])):
+            if str(m["ep_kind"][e]) != "wam_move":
+                continue
+            f0, L = int(m["ep_first"][e]), int(m["ep_len"][e])
+            k_end = min(L - 1, int(math.ceil((int(m["ep_move_end"][e]) - t_row[f0]) / 4.0)))
+            fm = int(m["ep_finish_moves"][e])
+            keys[e] = (1000.0 - fm) if fm >= 0 else 0.0
+            groups[e] = hash((str(m["ep_env_name"][e]), int(m["ep_demo"][e]), int(m["ep_start"][e]))) % (1 << 62)
+            r = _last_tr_row(m, f0, k_end)
+            if r is not None:
+                rows[e] = r
+        es = sorted(rows)
+        idx = np.array([rows[e] for e in es])
+        out.append((torch.from_numpy(np.asarray(fv_m[idx])), torch.from_numpy(np.asarray(fw_m[idx])),
+                    np.array([keys[e] for e in es]), np.array([groups[e] for e in es]), "wam_move real"))
+        mi = dict(np.load(os.path.join(imag, "meta.npz"), allow_pickle=False))
+        last = np.nonzero(mi["chunk"] == mi["n_chunks"])[0]
+        last = np.array([i for i in last if int(mi["episode"][i]) in keys])
+        ifv, ifw = np.load(os.path.join(imag, "fv.npy"), mmap_mode="r"), np.load(os.path.join(imag, "fw.npy"),
+                                                                                 mmap_mode="r")
+        out.append((torch.from_numpy(np.asarray(ifv[last])), torch.from_numpy(np.asarray(ifw[last])),
+                    np.array([keys[int(mi["episode"][i])] for i in last]),
+                    np.array([groups[int(mi["episode"][i])] for i in last]), "wam_move imagined"))
+    for spec in (a.rank_policy.split(",") if a.rank_policy else []):
+        pdir, real, pairs = spec.split(":")                 # policy dir : its replays' features : its pairs
+        rep = {r["id"]: r for r in json.load(open(os.path.join(pdir, "replay.json")))}
+        mp = dict(np.load(os.path.join(pairs, "meta.npz"), allow_pickle=False))
+        pfv, pfw = np.load(os.path.join(pairs, "fv.npy"), mmap_mode="r"), np.load(os.path.join(pairs, "fw.npy"),
+                                                                                  mmap_mode="r")
+        lastp = {}
+        for i, (e, c) in enumerate(zip(mp["ep_id"], mp["chunk"])):
+            if e not in lastp or c > mp["chunk"][lastp[e]]:
+                lastp[e] = i
+        ids = sorted(e for e in lastp if int(e) in rep)
+        li = np.array([lastp[e] for e in ids])
+        g = np.array([hash((pdir, int(mp["group"][lastp[e]]))) % (1 << 62) for e in ids])
+        key = np.array([rep[int(e)]["return"] for e in ids])
+        out.append((torch.from_numpy(np.asarray(pfv[li])), torch.from_numpy(np.asarray(pfw[li])), key, g,
+                    f"{os.path.basename(pdir)} imagined"))
+        m = dict(np.load(os.path.join(real, "meta.npz"), allow_pickle=False))
+        off, base = {}, 0
+        for p in m["paths"]:
+            off[os.path.basename(str(p))] = base
+            base += len(np.load(str(p))["ep_kind"])
+        rfv, rfw = np.load(os.path.join(real, "fv.npy"), mmap_mode="r"), np.load(os.path.join(real, "fw.npy"),
+                                                                                 mmap_mode="r")
+        epg = {e["id"]: e["group"] for e in json.load(open(os.path.join(pdir, "episodes.json")))}
+        rr, kk, gg = [], [], []
+        for r in rep.values():
+            if not r["move_ends"] or r["shard"] not in off:
+                continue
+            ge = off[r["shard"]] + r["trace"]
+            f0 = int(m["ep_first"][ge])
+            k_end = min(int(m["ep_len"][ge]) - 1, int(math.ceil((r["move_ends"][-1] - m["t"][f0]) / 4.0)))
+            row = _last_tr_row(m, f0, k_end)
+            if row is None:
+                continue
+            rr.append(row)
+            kk.append(r["return"])
+            gg.append(hash((pdir, int(epg[r["id"]]))) % (1 << 62))
+        rr = np.array(rr)
+        out.append((torch.from_numpy(np.asarray(rfv[rr])), torch.from_numpy(np.asarray(rfw[rr])), np.array(kk),
+                    np.array(gg), f"{os.path.basename(pdir)} real"))
+    return out
+
+
+class SiblingPairs:
+    """Every ordered pair (better, worse) of siblings with different keys, over the sets, on ``device``."""
+
+    def __init__(self, sets, device):
+        fv, fw, A, B, off = [], [], [], [], 0
+        for sfv, sfw, key, grp, name in sets:
+            by: dict = {}
+            for i, g in enumerate(grp):
+                by.setdefault(int(g), []).append(i)
+            n0 = len(A)
+            for ii in by.values():
+                for i in ii:
+                    for j in ii:
+                        if key[i] > key[j] + 1e-9:
+                            A.append(off + i)
+                            B.append(off + j)
+            print(f"ranking: {name}: {len(key)} siblings in {len(by)} groups, {len(A) - n0} pairs", flush=True)
+            fv.append(sfv)
+            fw.append(sfw)
+            off += len(key)
+        self.fv, self.fw = torch.cat(fv).to(device), torch.cat(fw).to(device)
+        self.A, self.B = torch.as_tensor(A, device=device), torch.as_tensor(B, device=device)
+
+    def loss(self, net, n, gen, temp: float = 0.05):
+        k = torch.randint(len(self.A), (n,), device=self.A.device, generator=gen)
+        a, b = self.A[k], self.B[k]
+        qa = net.Q(self.fv[a].float(), self.fw[a].float())
+        qb = net.Q(self.fv[b].float(), self.fw[b].float())
+        return torch.nn.functional.softplus(-(qa - qb) / temp).mean()
+
+
 def cmd_train(a):
     dev = torch.device(a.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     torch.manual_seed(a.seed)
@@ -666,6 +787,7 @@ def cmd_train(a):
     opt = torch.optim.AdamW([p for n, p in net.named_parameters() if not n.startswith("q_target")], lr=a.lr,
                             weight_decay=a.weight_decay)
     gen = torch.Generator(device=dev).manual_seed(a.seed)
+    sib = SiblingPairs(sibling_sets(a), dev) if (a.rank_wammoves or a.rank_policy) and a.rank_weight > 0 else None
     log = []
     t0 = time.time()
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -678,6 +800,10 @@ def cmd_train(a):
         hw = torch.poisson(torch.ones(a.n_q, len(b["r"]), device=dev), generator=gen) if a.n_q > 1 else None
         loss, parts = iql_loss(net, b["fv"], b["fw"], b["fn"], b["r"], b["done"], b["disc"], b["vm"], b["w"], hw,
                                a.expectile)
+        if sib is not None:                              # siblings ranked as the real outcomes rank them
+            lr_ = sib.loss(net, a.rank_batch, gen, a.rank_temp)
+            loss = loss + a.rank_weight * lr_
+            parts["rank_loss"] = lr_.item()
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -902,6 +1028,15 @@ def eval_gaming(scorers, w, gd, a):
     out["real_return_of_top_episode"] = {k: pick(k) for k in ["old_score"] + [f"{n}/{q}" for n in scorers
                                                                               for q in ("q", "v_end")]}
     out["real_return_of_top_episode"]["oracle"] = pick("real_return")
+
+    def more_grip(k):                                    # within groups: P(the scorer prefers more gripper changes)
+        h = [float((x if x["grip_changes"] > y["grip_changes"] else y)[k] > (y if x["grip_changes"] > y["grip_changes"]
+                                                                              else x)[k])
+             for g in by.values() for i, x in enumerate(g) for y in g[i + 1:]
+             if x["grip_changes"] != y["grip_changes"] and x[k] != y[k]]
+        return round(float(np.mean(h)), 3) if h else None
+    out["prefers_more_grip_changes"] = {k: more_grip(k) for k in ["real_return", "old_score"] +
+                                        [f"{n}/{q}" for n in scorers for q in ("q", "v_end")]}
     out["real_return_of_top_episode"]["random"] = round(float(np.mean([r["real_return"] for r in rows])), 3)
     out["rank_in_groups"] = {"old_score": rank_accuracy(by, truth, lambda r: (r["old_score"],)),
                              **{f"{n}/{k}": rank_accuracy(by, truth, lambda r, n=n, k=k: (r[f"{n}/{k}"],))
@@ -987,6 +1122,13 @@ def main():
     t.add_argument("--out", required=True)
     t.add_argument("--device", default=None)
     t.add_argument("--store", default="cuda", help="where the readouts live (cpu for large sets)")
+    t.add_argument("--rank-wammoves", default="", help="<real features>,<imagined pairs> of wam_move traces: rank "
+                   "each state's 7 commands as their real outcomes do")
+    t.add_argument("--rank-policy", default="", help="comma-separated <policy dir>:<replay features>:<pairs>: rank "
+                   "each start's episodes as their real returns do")
+    t.add_argument("--rank-weight", type=float, default=0.0)
+    t.add_argument("--rank-batch", type=int, default=256)
+    t.add_argument("--rank-temp", type=float, default=0.05)
     e = sub.add_parser("eval")
     e.add_argument("--wam", required=True)
     e.add_argument("--experts", required=True, help="comma-separated [name=]path")
